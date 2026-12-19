@@ -51,7 +51,7 @@ def diagnose_environment(subnet=DEFAULT_SUBNET, interface=None):
     # ---------- Возможности ----------
     print(f"  WSL              : {'ДА' if in_wsl else 'нет'}")
     print(f"  Права root       : {'ДА' if has_root else 'НЕТ'}")
-    print(f"  Scapy            : OK")
+    print("  Scapy            : OK")
     print(f"  nmap             : {'OK' if HAS_NMAP else 'нет'}")
     print(f"  hostlens         : {'OK' if HAS_HOSTLENS else 'нет'}")
     print(f"  mac-vendor-lookup: {'OK' if HAS_MAC_VENDOR else 'нет'}")
@@ -82,7 +82,7 @@ def diagnose_environment(subnet=DEFAULT_SUBNET, interface=None):
     elif detection_ok:
         print(f"    [!] Ни один локальный интерфейс не входит в {subnet}")
     else:
-        print(f"    [i] Сверку с интерфейсами пропускаю (перечисление не удалось).")
+        print("    [i] Сверку с интерфейсами пропускаю (перечисление не удалось).")
 
     if interface:
         names = [i["name"] for i in interfaces] if interfaces else []

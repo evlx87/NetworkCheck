@@ -13,7 +13,6 @@ import platform
 import shutil
 import socket
 import subprocess
-import time
 import uuid
 from datetime import datetime, timezone
 from ipaddress import IPv4Address, ip_address

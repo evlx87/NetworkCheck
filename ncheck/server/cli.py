@@ -6,7 +6,7 @@ import argparse
 import logging
 import sys
 
-from ncheck import __version__, db
+from ncheck import __version__
 from ncheck.config import (
     DB_FILE,
     DEFAULT_ENRICH_MODE,

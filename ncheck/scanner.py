@@ -128,8 +128,10 @@ def build_snapshot(subnet, known_devices, enrich_mode="fast",
         extra = [x for x in (info["manufacturer"], info["device_type"]) if x]
         extra_str = f"  [{', '.join(extra)}]" if extra else ""
         tag_parts = []
-        if is_conflict:  tag_parts.append("КОНФЛИКТ")
-        if passive_only: tag_parts.append("только в трафике")
+        if is_conflict:
+            tag_parts.append("КОНФЛИКТ")
+        if passive_only:
+            tag_parts.append("только в трафике")
         tag = f"  [{' / '.join(tag_parts)}]" if tag_parts else ""
         print(f"    [{i:>3}/{total}] {ip:<15} -> {name_display}{extra_str}{tag}")
     print(f"    Готово за {time.time() - t0:.1f} с")
@@ -196,7 +198,7 @@ def build_snapshot(subnet, known_devices, enrich_mode="fast",
         print(f"    Готово за {time.time() - t0:.1f} с")
 
         # --- Фаза 3b: баннеры ---
-        print(f"[*] Фаза 3b: Сбор баннеров, TLS, SSDP, TTL")
+        print("[*] Фаза 3b: Сбор баннеров, TLS, SSDP, TTL")
         t0 = time.time()
 
         def _gather(dev):
@@ -223,7 +225,7 @@ def build_snapshot(subnet, known_devices, enrich_mode="fast",
               f"({time.time() - t0:.1f} с)")
 
         # --- Фаза 3c: SNMP, SMB, LLMNR ---
-        print(f"[*] Фаза 3c: SNMP, SMB, LLMNR")
+        print("[*] Фаза 3c: SNMP, SMB, LLMNR")
         t0 = time.time()
 
         def _snmp_smb_llmnr(dev):

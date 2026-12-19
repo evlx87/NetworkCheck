@@ -38,7 +38,7 @@
 
 ## Требования
 
-- Python **3.10+**.
+- Python **3.11+** (закреплённые зависимости требуют актуальных версий; CI проверяет 3.11–3.13).
 - Linux или WSL2. Для WSL2 рекомендуется mirrored networking.
 - `nmap` — для сканирования портов.
 - `nmblookup` из `samba-common-bin` — для NetBIOS-имён (опционально).
@@ -65,13 +65,16 @@ python -m pip install --upgrade pip
 pip install -e .
 ```
 
-Команда `pip install -e .` устанавливает зависимости из `requirements.txt` в редакторском режиме и создаёт консольную команду `ncheck`.
+Команда `pip install -e .` устанавливает зависимости из `requirements.txt` в редакторском режиме и создаёт консольные команды `ncheck`, `ncheck-server` и `ncheck-agent`. Для разработки и линтера: `pip install -e ".[dev]"`.
 
 Проверка установки:
 
 ```bash
 ncheck --help
+ncheck --version
 ncheck --show-config
+ncheck-server --version
+ncheck-agent --version
 ```
 
 Без активации окружения используйте `.venv/bin/ncheck` или `.venv/bin/python -m ncheck`.
@@ -442,8 +445,11 @@ NetworkCheck/
 # Быстрая проверка синтаксиса
 .venv/bin/python -m compileall -q ncheck tests
 
-# Регрессионные тесты (сейчас 15)
+# Регрессионные тесты (сейчас 16)
 .venv/bin/python -m unittest discover -s tests -v
+
+# Статический анализ (нужен ruff: pip install -e ".[dev]")
+.venv/bin/ruff check ncheck tests
 
 # Встроенные самопроверки модулей (не выполняют реальный скан сети)
 for module in classifier state reports db utils discovery enrichment inspect diagnose; do
@@ -451,7 +457,9 @@ for module in classifier state reports db utils discovery enrichment inspect dia
 done
 ```
 
-Регрессионные тесты используют временные файлы/БД и mock-сеть; они проверяют конфигурацию, HostLens API, таймауты сокетов, очистку реестра, статистику истории, подсчёт offline, экранирование HTML, CLI и UID в SQLite. При добавлении функциональности желательно добавлять тест в `tests/` и запускать обе проверки.
+Регрессионные тесты используют временные файлы/БД и mock-сеть; они проверяют конфигурацию, HostLens API, таймауты сокетов, очистку реестра, статистику истории, подсчёт offline, экранирование HTML, CLI и UID в SQLite. При добавлении функциональности желательно добавлять тест в `tests/` и запускать все проверки.
+
+Непрерывная интеграция описана в `.github/workflows/ci.yml` (GitHub Actions): Linux-матрица Python 3.11, 3.12 и 3.13 плюс job на windows-latest с Python 3.12. CI выполняет `compileall`, `unittest`, `ruff check` и smoke-проверку `--version` всех трёх точек входа.
 
 Структура зависимостей: `config.py` читает настройки при импорте; `scanner.py` не импортирует `cli.py`; `cli.py` — единственный общий оркестратор пользовательского сценария. Для отчётов и SQLite используйте временные пути в тестах, не рабочий `ncheck.db`.
 
@@ -488,7 +496,7 @@ done
 Текущая база уже покрывает сканирование, отчёты, SQLite и активы. Предлагаемые следующие шаги:
 
 - расширить тесты на сетевые фазы с подменой Scapy/nmap и сценариями DHCP-переназначения IP;
-- добавить единый `--version`, улучшить help и валидацию диапазонов портов/таймаутов;
+- улучшить help и валидацию диапазонов портов/таймаутов;
 - развивать веб-представление активов и истории либо экспорт в другие форматы;
 - добавить IPv6 и распознавание сервисов за пределами фиксированных списков портов;
-- подготовить упаковку/релизы и CI с запуском `unittest` и самопроверок.
+- подготовить публикацию релизов (теги, changelog) и расширить CI самопроверками модулей.

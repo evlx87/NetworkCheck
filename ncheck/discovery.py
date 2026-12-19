@@ -17,7 +17,6 @@ NetworkCheck — обнаружение хостов и сервисов.
   HAS_NMAP — установлен ли python-nmap
 """
 
-import time
 from concurrent.futures import ThreadPoolExecutor
 from ipaddress import IPv4Network, IPv4Address
 
@@ -249,7 +248,7 @@ def format_ports(ports):
 # ---------- Быстрая самопроверка ----------
 if __name__ == "__main__":
     print(f"HAS_NMAP = {HAS_NMAP}")
-    print(f"scapy    = OK (ARP, Ether, srp, sniff, IP, UDP импортированы)")
+    print("scapy    = OK (ARP, Ether, srp, sniff, IP, UDP импортированы)")
 
     # Формат портов
     assert format_ports([]) == "—"

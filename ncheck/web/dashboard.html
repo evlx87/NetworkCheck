@@ -1,0 +1,569 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>NetworkCheck — центр мониторинга</title>
+<style>
+  :root {
+    --bg: #09111f;
+    --bg-soft: #0f1a2d;
+    --panel: #111d31;
+    --panel-2: #17263e;
+    --border: #243651;
+    --text: #e7effb;
+    --muted: #91a4c0;
+    --accent: #2dd4bf;
+    --accent-2: #38bdf8;
+    --ok: #34d399;
+    --warn: #fbbf24;
+    --danger: #fb7185;
+    --shadow: 0 18px 45px rgba(0, 0, 0, .25);
+    --radius: 16px;
+  }
+  * { box-sizing: border-box; }
+  html { color-scheme: dark; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    color: var(--text);
+    background:
+      radial-gradient(1100px 500px at 8% -10%, rgba(45, 212, 191, .13), transparent 60%),
+      radial-gradient(900px 500px at 100% 0%, rgba(56, 189, 248, .11), transparent 55%),
+      var(--bg);
+  }
+  button, input { font: inherit; }
+  .shell { max-width: 1500px; margin: 0 auto; padding: 24px 28px 48px; }
+  .topbar { display: flex; gap: 20px; justify-content: space-between; align-items: center; margin-bottom: 24px; flex-wrap: wrap; }
+  .brand { display: flex; align-items: center; gap: 14px; }
+  .logo {
+    width: 46px; height: 46px; display: grid; place-items: center; border-radius: 13px;
+    background: linear-gradient(140deg, var(--accent), var(--accent-2));
+    color: #062029; font-size: 24px; font-weight: 900;
+    box-shadow: 0 8px 22px rgba(45, 212, 191, .25);
+  }
+  .brand h1 { margin: 0; font-size: 24px; letter-spacing: -.02em; }
+  .brand .sub { margin-top: 3px; font-size: 13px; color: var(--muted); }
+  .top-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .updated { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
+  .dot { width: 8px; height: 8px; border-radius: 999px; background: var(--ok); box-shadow: 0 0 0 4px rgba(52, 211, 153, .12); }
+  .dot.error { background: var(--danger); box-shadow: 0 0 0 4px rgba(251, 113, 133, .12); }
+  .btn {
+    border: 1px solid var(--border); border-radius: 9px; padding: 9px 15px;
+    background: var(--panel-2); color: var(--text); cursor: pointer;
+    transition: border-color .15s, transform .15s, background .15s;
+  }
+  .btn:hover:not(:disabled) { border-color: var(--accent); background: #1c304b; }
+  .btn:active:not(:disabled) { transform: translateY(1px); }
+  .btn:disabled { opacity: .55; cursor: wait; }
+  .btn-link { background: transparent; border: 1px solid transparent; color: var(--accent); padding: 5px 8px; }
+  .btn-link:hover:not(:disabled) { border-color: var(--border); background: var(--panel-2); }
+  .banner {
+    border: 1px solid rgba(251, 113, 133, .45); border-radius: 12px;
+    background: rgba(251, 113, 133, .10); color: #ffc5ce;
+    padding: 12px 16px; margin-bottom: 18px; font-size: 14px;
+  }
+  .hidden { display: none !important; }
+  .kpi-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 14px; margin-bottom: 20px; }
+  .kpi {
+    position: relative; overflow: hidden; background: linear-gradient(155deg, var(--panel), var(--bg-soft));
+    border: 1px solid var(--border); border-radius: var(--radius); padding: 18px 18px 16px;
+    box-shadow: var(--shadow); min-height: 132px;
+  }
+  .kpi::after { content: ""; position: absolute; width: 100px; height: 100px; border-radius: 50%; right: -40px; top: -45px; background: rgba(45, 212, 191, .08); }
+  .kpi.ok::before, .kpi.info::before, .kpi.warn::before, .kpi.danger::before, .kpi.neutral::before {
+    content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--accent);
+  }
+  .kpi.ok::before { background: var(--ok); }
+  .kpi.info::before { background: var(--accent-2); }
+  .kpi.warn::before { background: var(--warn); }
+  .kpi.danger::before { background: var(--danger); }
+  .kpi.neutral::before { background: #64748b; }
+  .kpi-label { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .09em; font-weight: 700; }
+  .kpi-value { font-size: 31px; font-weight: 800; margin-top: 10px; letter-spacing: -.03em; line-height: 1.1; }
+  .kpi-value.small { font-size: 20px; padding-top: 7px; }
+  .kpi-sub { color: var(--muted); margin-top: 9px; font-size: 12px; }
+  .panel { background: rgba(17, 29, 49, .94); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); margin-top: 20px; overflow: hidden; }
+  .panel-head { padding: 20px 22px 15px; display: flex; gap: 16px; justify-content: space-between; align-items: flex-end; flex-wrap: wrap; }
+  .panel-head h2 { margin: 0; font-size: 18px; display: flex; align-items: center; gap: 10px; }
+  .panel-head p { margin: 6px 0 0; font-size: 13px; color: var(--muted); max-width: 760px; line-height: 1.45; }
+  .pill { font-size: 11px; color: var(--accent); background: rgba(45, 212, 191, .10); border: 1px solid rgba(45, 212, 191, .25); padding: 3px 9px; border-radius: 999px; font-weight: 700; }
+  .search {
+    min-width: 250px; width: min(340px, 100%); border: 1px solid var(--border); border-radius: 9px;
+    background: var(--bg-soft); color: var(--text); padding: 9px 12px; outline: none;
+  }
+  .search:focus { border-color: var(--accent-2); box-shadow: 0 0 0 3px rgba(56, 189, 248, .11); }
+  .search::placeholder { color: #6e829f; }
+  .table-wrap { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th {
+    text-align: left; padding: 10px 16px; background: rgba(9, 17, 31, .52); color: var(--muted);
+    font-size: 10px; text-transform: uppercase; letter-spacing: .08em; white-space: nowrap; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border);
+  }
+  td { padding: 12px 16px; border-bottom: 1px solid rgba(36, 54, 81, .66); vertical-align: top; line-height: 1.4; }
+  tbody tr:last-child td { border-bottom: 0; }
+  tbody tr:hover { background: rgba(56, 189, 248, .035); }
+  .strong { font-weight: 650; color: #f4f8ff; }
+  .small { margin-top: 3px; color: var(--muted); font-size: 11.5px; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; }
+  .truncate { max-width: 310px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .badge { display: inline-flex; align-items: center; gap: 6px; padding: 4px 9px; border-radius: 999px; font-size: 11px; font-weight: 750; white-space: nowrap; border: 1px solid transparent; }
+  .badge::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+  .badge.ok { color: #6ee7b7; background: rgba(52, 211, 153, .10); border-color: rgba(52, 211, 153, .24); }
+  .badge.warn { color: #fde68a; background: rgba(251, 191, 36, .10); border-color: rgba(251, 191, 36, .24); }
+  .badge.danger { color: #fda4af; background: rgba(251, 113, 133, .11); border-color: rgba(251, 113, 133, .25); }
+  .badge.info { color: #7dd3fc; background: rgba(56, 189, 248, .11); border-color: rgba(56, 189, 248, .25); }
+  .badge.muted { color: #a7b4c8; background: rgba(148, 163, 184, .10); border-color: rgba(148, 163, 184, .22); }
+  .empty { color: var(--muted); text-align: center; padding: 34px 16px; font-size: 13px; }
+  footer { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; color: #6f829f; font-size: 12px; margin-top: 24px; padding: 0 4px; }
+  dialog {
+    width: min(860px, calc(100vw - 32px)); max-height: calc(100vh - 48px); overflow: auto;
+    color: var(--text); background: var(--panel); border: 1px solid var(--border); border-radius: 18px;
+    padding: 0; box-shadow: 0 30px 100px rgba(0, 0, 0, .55);
+  }
+  dialog::backdrop { background: rgba(2, 6, 14, .72); backdrop-filter: blur(3px); }
+  .dialog-head { position: sticky; top: 0; z-index: 2; display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; padding: 20px 22px; background: rgba(17, 29, 49, .98); border-bottom: 1px solid var(--border); }
+  .dialog-head h2 { margin: 0; font-size: 20px; overflow-wrap: anywhere; }
+  .dialog-head .small { margin-top: 5px; }
+  .dialog-body { padding: 20px 22px 24px; }
+  .details-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .detail { min-width: 0; border: 1px solid var(--border); background: var(--bg-soft); border-radius: 10px; padding: 10px 12px; }
+  .detail-label { color: var(--muted); font-size: 10px; text-transform: uppercase; letter-spacing: .07em; margin-bottom: 4px; }
+  .detail-value { font-size: 13px; overflow-wrap: anywhere; }
+  .dialog-body h3 { font-size: 13px; color: var(--muted); text-transform: uppercase; letter-spacing: .07em; margin: 22px 0 9px; }
+  .dialog-list { display: grid; gap: 7px; }
+  .dialog-row { display: flex; justify-content: space-between; gap: 16px; border-bottom: 1px dashed var(--border); padding: 7px 2px; font-size: 13px; flex-wrap: wrap; }
+  .dialog-row span:last-child { color: #c8d5e8; text-align: right; overflow-wrap: anywhere; }
+  .bar { height: 5px; margin-top: 6px; border-radius: 999px; background: #223451; overflow: hidden; }
+  .bar > div { height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--accent), var(--accent-2)); }
+  @media (max-width: 1150px) { .kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+  @media (max-width: 700px) {
+    .shell { padding: 18px 14px 36px; }
+    .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+    .kpi { min-height: 118px; padding: 15px; }
+    .kpi-value { font-size: 26px; }
+    .panel-head { padding: 16px 15px 12px; }
+    .search { width: 100%; min-width: 0; }
+    .details-grid { grid-template-columns: 1fr; }
+    .brand h1 { font-size: 21px; }
+  }
+</style>
+</head>
+<body>
+<div class="shell">
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo" aria-hidden="true">N</div>
+      <div>
+        <h1>NetworkCheck</h1>
+        <div class="sub">Центр мониторинга сети и инвентаризации компьютеров</div>
+      </div>
+    </div>
+    <div class="top-actions">
+      <span class="updated"><span id="status-dot" class="dot"></span><span id="updated-at">Загрузка…</span></span>
+      <button id="refresh-btn" class="btn" type="button">Обновить</button>
+    </div>
+  </header>
+
+  <div id="error-banner" class="banner hidden" role="alert"></div>
+
+  <section class="kpi-grid" aria-label="Сводка">
+    <article class="kpi info">
+      <div class="kpi-label">Устройств в базе</div>
+      <div class="kpi-value" id="kpi-devices">—</div>
+      <div class="kpi-sub" id="kpi-devices-sub">нет данных</div>
+    </article>
+    <article class="kpi ok">
+      <div class="kpi-label">В сети сейчас</div>
+      <div class="kpi-value" id="kpi-online">—</div>
+      <div class="kpi-sub" id="kpi-online-sub">по последнему скану и агентам</div>
+    </article>
+    <article class="kpi info">
+      <div class="kpi-label">Агенты</div>
+      <div class="kpi-value" id="kpi-agents">—</div>
+      <div class="kpi-sub" id="kpi-agents-sub">нет данных</div>
+    </article>
+    <article class="kpi danger">
+      <div class="kpi-label">Конфликты IP</div>
+      <div class="kpi-value" id="kpi-conflicts">—</div>
+      <div class="kpi-sub">несколько MAC на один адрес</div>
+    </article>
+    <article class="kpi warn">
+      <div class="kpi-label">Последнее сканирование</div>
+      <div class="kpi-value small" id="kpi-last-scan">—</div>
+      <div class="kpi-sub" id="kpi-last-scan-sub">нет данных</div>
+    </article>
+  </section>
+
+  <section class="panel" id="agents-section">
+    <div class="panel-head">
+      <div>
+        <h2>Компьютеры с агентами <span id="agents-count" class="pill">0</span></h2>
+        <p>Инвентарь, присланный Linux/Windows-агентами. Отображается последний полученный отчёт; статус «онлайн» зависит от давности связи.</p>
+      </div>
+      <input id="agent-search" class="search" type="search" placeholder="Поиск: имя, домен, ОС, IP, MAC…" aria-label="Поиск по агентам">
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr>
+          <th>Компьютер</th><th>Домен</th><th>ОС</th><th>Сеть</th><th>CPU / RAM</th><th>Последний отчёт</th><th>Статус</th><th></th>
+        </tr></thead>
+        <tbody id="agents-body"><tr><td class="empty" colspan="8">Загрузка…</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="panel" id="devices-section">
+    <div class="panel-head">
+      <div>
+        <h2>Устройства сети <span id="devices-count" class="pill">0</span></h2>
+        <p>Общая база из ARP/nmap-сканов сервера и отчётов агентов. Сетевой скан периодически обновляет присутствие устройств.</p>
+      </div>
+      <input id="device-search" class="search" type="search" placeholder="Поиск: IP, имя, MAC, производитель, ОС…" aria-label="Поиск по устройствам">
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr>
+          <th>IP-адрес</th><th>Статус</th><th>Имя</th><th>Тип</th><th>Производитель / модель</th><th>ОС</th><th>MAC</th><th>Последний раз</th><th>Актив</th>
+        </tr></thead>
+        <tbody id="devices-body"><tr><td class="empty" colspan="9">Загрузка…</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="panel" id="scans-section">
+    <div class="panel-head">
+      <div>
+        <h2>Сканирования сети <span id="scans-count" class="pill">0</span></h2>
+        <p>Последние запуски фонового сканера сервера: охват подсети, найденные хосты и конфликты.</p>
+      </div>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr>
+          <th>Время</th><th>Подсеть</th><th>Режим</th><th>Всего адресов</th><th>Онлайн</th><th>Не в сети</th><th>Конфликты</th><th>Длительность</th>
+        </tr></thead>
+        <tbody id="scans-body"><tr><td class="empty" colspan="8">Загрузка…</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <footer>
+    <span>NetworkCheck <span id="app-version"></span> · локальный центр мониторинга</span>
+    <span>Автообновление каждые 30 секунд</span>
+  </footer>
+</div>
+
+<dialog id="agent-dialog" aria-labelledby="agent-dialog-title">
+  <div class="dialog-head">
+    <div>
+      <h2 id="agent-dialog-title">Компьютер</h2>
+      <div class="small mono" id="agent-dialog-id"></div>
+    </div>
+    <button class="btn" id="agent-dialog-close" type="button">Закрыть</button>
+  </div>
+  <div class="dialog-body">
+    <div id="agent-details" class="details-grid"></div>
+    <h3>Диски</h3>
+    <div id="agent-disks" class="dialog-list"></div>
+    <h3>Сетевые интерфейсы</h3>
+    <div id="agent-interfaces" class="dialog-list"></div>
+  </div>
+</dialog>
+
+<script>
+'use strict';
+const state = { agents: [], devices: [], scans: [], busy: false };
+const $ = (id) => document.getElementById(id);
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined && text !== null) node.textContent = String(text);
+  return node;
+}
+function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); }
+function td(child, className) {
+  const cell = el('td', className || '');
+  if (typeof child === 'string' || typeof child === 'number') cell.textContent = String(child);
+  else if (child) cell.appendChild(child);
+  return cell;
+}
+function lines(primary, secondary, mono) {
+  const wrap = document.createDocumentFragment();
+  wrap.appendChild(el('div', 'strong' + (mono ? ' mono' : ''), primary || '—'));
+  if (secondary) wrap.appendChild(el('div', 'small', secondary));
+  return wrap;
+}
+function formatNumber(value) { return Number(value || 0).toLocaleString('ru-RU'); }
+function formatBytes(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return '—';
+  const units = ['Б', 'КБ', 'МБ', 'ГБ', 'ТБ', 'ПБ'];
+  let size = n, idx = 0;
+  while (size >= 1024 && idx < units.length - 1) { size /= 1024; idx++; }
+  return size.toFixed(idx >= 3 ? 1 : 0) + ' ' + units[idx];
+}
+function formatTime(value) {
+  if (!value) return '—';
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return String(value);
+  return d.toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+}
+function formatDuration(seconds) {
+  const n = Number(seconds);
+  if (!Number.isFinite(n) || n < 0) return '—';
+  if (n < 60) return n.toFixed(1) + ' с';
+  const mins = Math.floor(n / 60), sec = Math.round(n % 60);
+  if (mins < 60) return mins + ' мин ' + sec + ' с';
+  return Math.floor(mins / 60) + ' ч ' + (mins % 60) + ' мин';
+}
+function statusInfo(status) {
+  switch (status) {
+    case 'занят': case 'online': return { text: status === 'online' ? 'Онлайн' : 'В сети', kind: 'ok' };
+    case 'конфликт': return { text: 'Конфликт', kind: 'danger' };
+    case 'не в сети': return { text: 'Не в сети', kind: 'warn' };
+    case 'свободен': return { text: 'Свободен', kind: 'muted' };
+    case 'offline': return { text: 'Нет связи', kind: 'danger' };
+    case 'pending': return { text: 'Ожидает отчёт', kind: 'warn' };
+    default: return { text: status || 'Неизвестно', kind: 'muted' };
+  }
+}
+function badge(status) {
+  const info = statusInfo(status);
+  return el('span', 'badge ' + info.kind, info.text);
+}
+function showError(message) {
+  const banner = $('error-banner');
+  banner.textContent = 'Ошибка обновления: ' + message;
+  banner.classList.remove('hidden');
+  $('status-dot').classList.add('error');
+  $('updated-at').textContent = 'Нет связи с API';
+}
+function hideError() {
+  $('error-banner').classList.add('hidden');
+  $('status-dot').classList.remove('error');
+}
+async function getJSON(url) {
+  const response = await fetch(url, { cache: 'no-store', headers: { 'Accept': 'application/json' } });
+  if (!response.ok) {
+    let detail = 'HTTP ' + response.status;
+    try { const data = await response.json(); detail = data.error || detail; } catch (_) {}
+    throw new Error(detail);
+  }
+  return response.json();
+}
+
+function renderOverview(overview) {
+  $('kpi-devices').textContent = formatNumber(overview.devices.total);
+  $('kpi-devices-sub').textContent = 'В сети: ' + formatNumber(overview.devices.online) + ' · не в сети: ' + formatNumber(overview.devices.offline);
+  $('kpi-online').textContent = formatNumber(overview.devices.online);
+  $('kpi-agents').textContent = formatNumber(overview.agents.online) + ' / ' + formatNumber(overview.agents.total);
+  $('kpi-agents-sub').textContent = 'Онлайн: ' + formatNumber(overview.agents.online) + ' · нет связи: ' + formatNumber(overview.agents.offline) + ' · ожидают: ' + formatNumber(overview.agents.pending);
+  $('kpi-conflicts').textContent = formatNumber(overview.devices.conflict);
+  const last = overview.scans.last;
+  $('kpi-last-scan').textContent = last ? formatTime(last.finished_at || last.started_at) : 'Ещё не было';
+  $('kpi-last-scan-sub').textContent = last ? ('Всего запусков: ' + formatNumber(overview.scans.total) + ' · онлайн: ' + formatNumber(last.online_count)) : 'Запустите скан или включите auto_scan';
+}
+
+function renderAgents() {
+  const query = $('agent-search').value.trim().toLowerCase();
+  const body = $('agents-body');
+  clear(body);
+  $('agents-count').textContent = String(state.agents.length);
+  const rows = state.agents.filter((agent) => {
+    const inv = agent.inventory || {};
+    const hay = [agent.hostname, agent.agent_id, agent.last_ip, inv.hostname, inv.fqdn, inv.domain, inv.os_name, inv.os_version, inv.manufacturer, inv.model, inv.cpu_model, inv.primary_ip, (inv.macs || []).join(' ')].filter(Boolean).join(' ').toLowerCase();
+    return !query || hay.includes(query);
+  });
+  if (!rows.length) {
+    const tr = el('tr'); const cell = td(state.agents.length ? 'Ничего не найдено по запросу' : 'Агенты ещё не регистрировались. Выпустите токен командой ncheck-server token и выполните enroll на компьютере.', 'empty'); cell.colSpan = 8; tr.appendChild(cell); body.appendChild(tr); return;
+  }
+  rows.forEach((agent) => {
+    const inv = agent.inventory || {};
+    const tr = el('tr');
+    const name = inv.hostname || agent.hostname || 'Без имени';
+    tr.appendChild(td(lines(name, inv.fqdn && inv.fqdn !== name ? inv.fqdn : agent.agent_id, false)));
+    const domain = inv.domain || '—';
+    const domainSub = inv.domain ? (inv.part_of_domain ? 'Домен' : 'Рабочая группа / DNS-суффикс') : '';
+    tr.appendChild(td(lines(domain, domainSub, false)));
+    const osName = [inv.os_name, inv.os_version].filter(Boolean).join(' ') || '—';
+    tr.appendChild(td(lines(osName, [inv.architecture, inv.kernel].filter(Boolean).join(' · '), false)));
+    const ips = inv.primary_ip || agent.last_ip || '—';
+    const macs = (inv.macs || []).join(', ') || '—';
+    tr.appendChild(td(lines(ips, macs, true)));
+    const cpuWrap = el('div', 'truncate', inv.cpu_model || '—');
+    if (inv.cpu_model) cpuWrap.title = inv.cpu_model;
+    const cpuFrag = document.createDocumentFragment();
+    cpuFrag.appendChild(cpuWrap);
+    cpuFrag.appendChild(el('div', 'small', (inv.cpu_logical_count ? inv.cpu_logical_count + ' лог. ядер · ' : '') + 'ОЗУ ' + formatBytes(inv.memory_total_bytes)));
+    tr.appendChild(td(cpuFrag));
+    tr.appendChild(td(lines(formatTime(agent.last_seen), agent.latest_collected_at ? 'Собрано: ' + formatTime(agent.latest_collected_at) : 'Отчётов ещё нет', false)));
+    tr.appendChild(td(badge(agent.status)));
+    const actionCell = el('td');
+    const button = el('button', 'btn btn-link', 'Детали');
+    button.type = 'button';
+    button.addEventListener('click', () => openAgent(agent));
+    actionCell.appendChild(button);
+    tr.appendChild(actionCell);
+    body.appendChild(tr);
+  });
+}
+
+function renderDevices() {
+  const query = $('device-search').value.trim().toLowerCase();
+  const body = $('devices-body');
+  clear(body);
+  $('devices-count').textContent = String(state.devices.length);
+  const rows = state.devices.filter((device) => {
+    const hay = [device.ip, device.mac, device.hostname, device.friendly_name, device.device_type, device.manufacturer, device.model, device.os, device.inventory_number, device.location, device.responsible_person].filter(Boolean).join(' ').toLowerCase();
+    return !query || hay.includes(query);
+  });
+  if (!rows.length) {
+    const tr = el('tr'); const cell = td(state.devices.length ? 'Ничего не найдено по запросу' : 'В базе пока нет устройств. Запустите сетевое сканирование или зарегистрируйте агента.', 'empty'); cell.colSpan = 9; tr.appendChild(cell); body.appendChild(tr); return;
+  }
+  rows.forEach((device) => {
+    const tr = el('tr');
+    tr.appendChild(td(el('div', 'strong mono', device.ip || '—')));
+    tr.appendChild(td(badge(device.status)));
+    tr.appendChild(td(lines(device.friendly_name || device.hostname || '—', device.hostname && device.friendly_name ? device.hostname : '', false)));
+    tr.appendChild(td(el('div', '', device.device_type || '—')));
+    const vendor = device.manufacturer || '—';
+    tr.appendChild(td(lines(vendor, device.model || '', false)));
+    tr.appendChild(td(el('div', '', device.os || '—')));
+    tr.appendChild(td(el('div', 'mono', device.mac || '—')));
+    tr.appendChild(td(el('div', '', formatTime(device.last_seen))));
+    const assetBits = [device.inventory_number, device.location, device.responsible_person].filter(Boolean);
+    tr.appendChild(td(el('div', assetBits.length ? '' : 'small', assetBits.length ? assetBits.join(' · ') : 'Не заполнен')));
+    body.appendChild(tr);
+  });
+}
+
+function renderScans() {
+  const body = $('scans-body');
+  clear(body);
+  $('scans-count').textContent = String(state.scans.length);
+  if (!state.scans.length) {
+    const tr = el('tr'); const cell = td('Сетевые сканирования ещё не выполнялись.', 'empty'); cell.colSpan = 8; tr.appendChild(cell); body.appendChild(tr); return;
+  }
+  state.scans.forEach((scan) => {
+    const tr = el('tr');
+    tr.appendChild(td(el('div', '', formatTime(scan.finished_at || scan.started_at))));
+    tr.appendChild(td(el('div', 'mono', scan.subnet || '—')));
+    tr.appendChild(td(el('div', '', scan.mode || '—')));
+    tr.appendChild(td(el('div', '', formatNumber(scan.total_hosts))));
+    tr.appendChild(td(el('div', '', formatNumber(scan.online_count))));
+    tr.appendChild(td(el('div', '', formatNumber(scan.offline_count))));
+    const conflicts = el('span', 'badge ' + (scan.conflict_count ? 'danger' : 'muted'), formatNumber(scan.conflict_count));
+    tr.appendChild(td(conflicts));
+    tr.appendChild(td(el('div', '', formatDuration(scan.duration_sec))));
+    body.appendChild(tr);
+  });
+}
+
+function detail(label, value, mono) {
+  const wrapper = el('div', 'detail');
+  wrapper.appendChild(el('div', 'detail-label', label));
+  wrapper.appendChild(el('div', 'detail-value' + (mono ? ' mono' : ''), value || '—'));
+  return wrapper;
+}
+function listRow(label, value, mono) {
+  const row = el('div', 'dialog-row');
+  row.appendChild(el('span', '', label));
+  row.appendChild(el('span', mono ? 'mono' : '', value || '—'));
+  return row;
+}
+function openAgent(agent) {
+  const inv = agent.inventory || {};
+  $('agent-dialog-title').textContent = inv.hostname || agent.hostname || 'Компьютер';
+  $('agent-dialog-id').textContent = agent.agent_id;
+  const details = $('agent-details'); clear(details);
+  const items = [
+    ['Статус', statusInfo(agent.status).text],
+    ['FQDN', inv.fqdn],
+    ['Домен', inv.domain],
+    ['Участник домена', inv.part_of_domain ? 'Да' : 'Нет / не определено'],
+    ['ОС', [inv.os_name, inv.os_version].filter(Boolean).join(' ')],
+    ['Ядро / архитектура', [inv.kernel, inv.architecture].filter(Boolean).join(' · ')],
+    ['Производитель / модель', [inv.manufacturer, inv.model].filter(Boolean).join(' · ')],
+    ['CPU', inv.cpu_model],
+    ['Логических ядер', inv.cpu_logical_count == null ? '' : formatNumber(inv.cpu_logical_count)],
+    ['ОЗУ', formatBytes(inv.memory_total_bytes)],
+    ['Uptime', inv.uptime_seconds == null ? '' : formatDuration(inv.uptime_seconds)],
+    ['Hardware ID (SHA-256)', inv.hardware_id, true],
+    ['Последний отчёт серверу', formatTime(agent.last_seen)],
+    ['Собрано агентом', formatTime(agent.latest_collected_at)],
+    ['Версия агента', agent.agent_version],
+    ['Последний IP', agent.last_ip || inv.primary_ip],
+  ];
+  items.forEach((item) => details.appendChild(detail(item[0], item[1], item[2])));
+
+  const disks = $('agent-disks'); clear(disks);
+  const diskList = Array.isArray(inv.disks) ? inv.disks : [];
+  if (!diskList.length) disks.appendChild(el('div', 'small', 'Нет данных о дисках'));
+  diskList.forEach((disk) => {
+    const total = Number(disk.total_bytes || 0), used = Number(disk.used_bytes || 0);
+    const pct = total > 0 ? Math.min(100, Math.max(0, used * 100 / total)) : 0;
+    const row = el('div', 'dialog-row');
+    const left = el('span', '', (disk.mountpoint || '—') + ' · ' + formatBytes(used) + ' из ' + formatBytes(total) + ' (' + pct.toFixed(0) + '%)');
+    row.appendChild(left); row.appendChild(el('span', '', 'свободно ' + formatBytes(disk.free_bytes)));
+    const wrap = el('div'); wrap.style.width = '100%';
+    wrap.appendChild(row);
+    const bar = el('div', 'bar'); const fill = el('div'); fill.style.width = pct.toFixed(1) + '%'; bar.appendChild(fill); wrap.appendChild(bar);
+    disks.appendChild(wrap);
+  });
+
+  const ifaces = $('agent-interfaces'); clear(ifaces);
+  const ifaceList = Array.isArray(inv.network_interfaces) ? inv.network_interfaces : [];
+  if (!ifaceList.length) ifaces.appendChild(el('div', 'small', 'Нет данных о сетевых интерфейсах'));
+  ifaceList.forEach((iface) => {
+    const ips = Array.isArray(iface.ips) ? iface.ips.join(', ') : '';
+    ifaces.appendChild(listRow((iface.name || 'Интерфейс') + ' · ' + (iface.mac || 'без MAC'), ips || '—', true));
+  });
+  if (!Array.isArray(inv.network_interfaces) && inv.primary_ip) {
+    ifaces.appendChild(listRow('Основной IP', inv.primary_ip, true));
+  }
+
+  const dialog = $('agent-dialog');
+  if (typeof dialog.showModal === 'function') dialog.showModal();
+  else dialog.setAttribute('open', '');
+}
+
+async function loadAll(silent) {
+  if (state.busy) return;
+  state.busy = true;
+  $('refresh-btn').disabled = true;
+  if (!silent) $('updated-at').textContent = 'Обновление…';
+  try {
+    const [overview, agentsData, devicesData, scansData, health] = await Promise.all([
+      getJSON('/api/overview'), getJSON('/api/agents'), getJSON('/api/devices'), getJSON('/api/scans?limit=20'), getJSON('/api/health')
+    ]);
+    state.agents = agentsData.agents || [];
+    state.devices = devicesData.devices || [];
+    state.scans = scansData.scans || [];
+    renderOverview(overview);
+    renderAgents();
+    renderDevices();
+    renderScans();
+    $('app-version').textContent = health.version ? 'v' + health.version : '';
+    hideError();
+    $('updated-at').textContent = 'Обновлено ' + new Date().toLocaleTimeString('ru-RU');
+  } catch (error) {
+    showError(error.message || String(error));
+  } finally {
+    state.busy = false;
+    $('refresh-btn').disabled = false;
+  }
+}
+
+$('refresh-btn').addEventListener('click', () => loadAll(false));
+$('agent-search').addEventListener('input', renderAgents);
+$('device-search').addEventListener('input', renderDevices);
+$('agent-dialog-close').addEventListener('click', () => $('agent-dialog').close());
+$('agent-dialog').addEventListener('click', (event) => { if (event.target === $('agent-dialog')) $('agent-dialog').close(); });
+loadAll(false);
+setInterval(() => loadAll(true), 30000);
+</script>
+</body>
+</html>

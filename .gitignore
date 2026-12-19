@@ -5,6 +5,8 @@ __pycache__/
 .eggs/
 build/
 dist/
+.ruff_cache/
+.pytest_cache/
 
 # Виртуальные окружения
 .venv/
@@ -21,7 +23,7 @@ scan_history.json
 
 # Отчёты
 network_report.xlsx
-dashboard.html
+/dashboard.html
 *.log
 
 # Каталоги
@@ -32,9 +34,10 @@ data/
 # База данных NetworkCheck
 *.db
 ncheck.db
+*.db-wal
+*.db-shm
 
 # Экспорт активов
 assets.csv
 assets.json
 
-UPDATE_PLAN.md

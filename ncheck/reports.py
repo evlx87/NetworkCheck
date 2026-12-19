@@ -216,8 +216,10 @@ def compute_changes(prev, curr):
                 added   = sorted(c_ports - p_ports)
                 removed = sorted(p_ports - c_ports)
                 parts = []
-                if added:   parts.append(f"открылись: {', '.join(map(str, added))}")
-                if removed: parts.append(f"закрылись: {', '.join(map(str, removed))}")
+                if added:
+                    parts.append(f"открылись: {', '.join(map(str, added))}")
+                if removed:
+                    parts.append(f"закрылись: {', '.join(map(str, removed))}")
                 changes.append((ip, "Изменение портов",
                                 ", ".join(map(str, sorted(p_ports))) or "—",
                                 "; ".join(parts)))
@@ -914,7 +916,7 @@ if __name__ == "__main__":
             data = json.load(f)
         assert data["summary"]["online"] == 1
         assert data["summary"]["offline"] == 1
-        print(f"[✓] JSON: summary.online=1, offline=1")
+        print("[✓] JSON: summary.online=1, offline=1")
 
         write_html_dashboard(fake_snapshot, [fake_snapshot], html, known_count=2)
         with open(html, "r", encoding="utf-8") as f:
@@ -927,7 +929,7 @@ if __name__ == "__main__":
         # Сравнение двух снимков
         changes = compute_changes(fake_snapshot, fake_snapshot)
         assert changes == []
-        print(f"[✓] compute_changes(одинаковые снимки) → 0 изменений")
+        print("[✓] compute_changes(одинаковые снимки) → 0 изменений")
 
         # Изменим снимок — должно появиться изменение
         modified = {
@@ -936,6 +938,6 @@ if __name__ == "__main__":
         }
         changes = compute_changes(fake_snapshot, modified)
         assert any("Забыто" in c[1] for c in changes)
-        print(f"[✓] compute_changes(устройство пропало) → «Забыто»")
+        print("[✓] compute_changes(устройство пропало) → «Забыто»")
 
         print("\nВсе проверки reports.py пройдены.")

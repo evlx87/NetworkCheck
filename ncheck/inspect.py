@@ -29,7 +29,6 @@ from ncheck.discovery import (
     arp_probe_single,
     passive_watch_ip,
     scan_ports,
-    format_ports,
 )
 from ncheck.enrichment import (
     HAS_SNMPGET,
@@ -66,7 +65,7 @@ def inspect_one_ip(ip, subnet, known_devices, history, passive_timeout,
     print(f"{'=' * 64}")
 
     # ---------- 1. ARP ----------
-    print(f"[*] 1/5: ARP-проверка")
+    print("[*] 1/5: ARP-проверка")
     macs = arp_probe_single(ip)
     is_online = bool(macs)
     is_conflict = len(macs) > 1
@@ -84,7 +83,7 @@ def inspect_one_ip(ip, subnet, known_devices, history, passive_timeout,
                                         timeout=passive_timeout)
         print(f"    Замечен в трафике: {'ДА' if passive_seen else 'нет'}")
     else:
-        print(f"[i] 2/5: Пассивное прослушивание отключено (--passive-timeout 0)")
+        print("[i] 2/5: Пассивное прослушивание отключено (--passive-timeout 0)")
 
     # ---------- 3. Обогащение ----------
     print(f"[*] 3/5: Обогащение профиля (режим: {enrich_mode})")
@@ -111,7 +110,7 @@ def inspect_one_ip(ip, subnet, known_devices, history, passive_timeout,
     # ---------- 4. Порты ----------
     print(f"[*] 4/5: Сканирование портов ({ports_range})")
     if not HAS_NMAP:
-        print(f"    nmap не установлен — пропущено")
+        print("    nmap не установлен — пропущено")
         open_ports = []
     else:
         t0 = time.time()
@@ -123,7 +122,7 @@ def inspect_one_ip(ip, subnet, known_devices, history, passive_timeout,
                                  if x)
                 print(f"    {p['port']:<6} {desc:<12} {extra}")
         else:
-            print(f"    Открытых портов не обнаружено")
+            print("    Открытых портов не обнаружено")
         print(f"    Готово за {time.time() - t0:.1f} с")
 
     # Баннеры (имеют смысл только при открытых портах)
@@ -182,7 +181,7 @@ def inspect_one_ip(ip, subnet, known_devices, history, passive_timeout,
         print(f"    Тип (по портам/OUI): {dtype}  (уверенность: {conf:.2f})")
 
     # ---------- Итоговый профиль ----------
-    print(f"    Итоговый профиль:")
+    print("    Итоговый профиль:")
     printed = False
     for key, label in [
         ("manufacturer",  "Производитель "),
@@ -199,11 +198,11 @@ def inspect_one_ip(ip, subnet, known_devices, history, passive_timeout,
         print(f"      Уверенность   : {info['confidence']:.2f}")
         printed = True
     if not printed:
-        print(f"      Профиль пуст — устройство не ответило ни на один "
-              f"протокол обогащения")
+        print("      Профиль пуст — устройство не ответило ни на один "
+              "протокол обогащения")
 
     # ---------- 5. История ----------
-    print(f"[*] 5/5: История появлений")
+    print("[*] 5/5: История появлений")
     stats = ip_history_stats(ip, history)
     if stats["appeared"] == 0:
         print(f"    В истории нет записей о {ip}")
@@ -224,7 +223,7 @@ def inspect_one_ip(ip, subnet, known_devices, history, passive_timeout,
         print(f"    В реестре        : да "
               f"(с {known_entry.get('first_seen', '?')})")
     else:
-        print(f"    В реестре        : нет (устройство новое для сканера)")
+        print("    В реестре        : нет (устройство новое для сканера)")
 
     return {
         "ip":            ip,

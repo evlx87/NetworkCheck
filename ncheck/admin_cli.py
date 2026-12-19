@@ -128,7 +128,7 @@ def cmd_db_migrate(args):
 
     count = db.migrate_known_devices_to_db(known)
 
-    print(f"[+] Миграция завершена.")
+    print("[+] Миграция завершена.")
     print(f"[+] Устройств перенесено: {count}")
     print(f"[+] База данных: {DB_FILE}")
 

@@ -272,6 +272,16 @@ class ReportTests(unittest.TestCase):
 
 
 class CliTests(unittest.TestCase):
+    def test_version_flag_prints_package_version(self):
+        from ncheck import __version__
+
+        parser = cli._build_parser()
+        with redirect_stdout(io.StringIO()) as out:
+            with self.assertRaises(SystemExit) as raised:
+                parser.parse_args(["--version"])
+        self.assertEqual(raised.exception.code, 0)
+        self.assertEqual(out.getvalue().strip(), f"{parser.prog} {__version__}")
+
     @unittest.skipIf(os.name == "nt", "проверка ветки geteuid для POSIX")
     def test_non_root_syn_scan_is_switched_to_connect_scan(self):
         args = cli._build_parser().parse_args([

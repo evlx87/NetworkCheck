@@ -31,7 +31,6 @@ import shutil
 import socket
 import ssl
 import subprocess
-import sys
 
 from ncheck.config import HOSTNAME_TIMEOUT, NETBIOS_MAX_WORKERS
 from ncheck.utils import _safe_attr, is_wsl
@@ -338,10 +337,10 @@ def grab_http_info(ip, port, timeout=2):
         text = data.decode("utf-8", errors="replace")
         head, _, body = text.partition("\r\n\r\n")
         for line in head.splitlines():
-            l = line.lower()
-            if l.startswith("server:"):
+            low = line.lower()
+            if low.startswith("server:"):
                 info["server"] = line.split(":", 1)[1].strip()[:200]
-            elif l.startswith("www-authenticate:"):
+            elif low.startswith("www-authenticate:"):
                 info["auth_realm"] = line.split(":", 1)[1].strip()[:200]
         m = re.search(r"<title[^>]*>(.*?)</title>", body,
                       re.IGNORECASE | re.DOTALL)
@@ -453,12 +452,12 @@ def grab_ssdp(ip, timeout=2):
             s.close()
         text = data.decode("utf-8", errors="replace")
         for line in text.splitlines():
-            l = line.lower()
-            if l.startswith("server:"):
+            low = line.lower()
+            if low.startswith("server:"):
                 result["server"] = line.split(":", 1)[1].strip()
-            elif l.startswith("location:"):
+            elif low.startswith("location:"):
                 result["location"] = line.split(":", 1)[1].strip()
-            elif l.startswith("st:"):
+            elif low.startswith("st:"):
                 result["st"] = line.split(":", 1)[1].strip()
     except Exception:
         return result
@@ -590,8 +589,10 @@ def format_banners_for_excel(banners):
     http_parts = []
     for port, info in banners.get("http", {}).items():
         bits = []
-        if info.get("server"):     bits.append(f"Server={info['server']}")
-        if info.get("title"):      bits.append(f"Title={info['title']}")
+        if info.get("server"):
+            bits.append(f"Server={info['server']}")
+        if info.get("title"):
+            bits.append(f"Title={info['title']}")
         if info.get("auth_realm"):
             bits.append(f"Auth={info['auth_realm'][:60]}")
         http_parts.append(f"{port}: " + "; ".join(bits))
@@ -600,11 +601,14 @@ def format_banners_for_excel(banners):
     tls_parts = []
     for port, info in banners.get("tls", {}).items():
         bits = []
-        if info.get("subject"):   bits.append(f"CN={info['subject']}")
-        if info.get("issuer"):    bits.append(f"Issuer={info['issuer']}")
+        if info.get("subject"):
+            bits.append(f"CN={info['subject']}")
+        if info.get("issuer"):
+            bits.append(f"Issuer={info['issuer']}")
         if info.get("san"):
             bits.append("SAN=" + ",".join(info["san"][:3]))
-        if info.get("not_after"): bits.append(f"до {info['not_after']}")
+        if info.get("not_after"):
+            bits.append(f"до {info['not_after']}")
         tls_parts.append(f"{port}: " + "; ".join(bits))
     out["tls"] = " | ".join(tls_parts)
 

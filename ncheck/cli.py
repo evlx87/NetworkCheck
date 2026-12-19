@@ -18,7 +18,7 @@ import os
 import sys
 from datetime import datetime
 
-from ncheck import settings
+from ncheck import __version__, settings
 from ncheck.config import (
     DEFAULT_SUBNET,
     HISTORY_FILE,
@@ -102,6 +102,9 @@ def _build_parser():
                              f"Пример: --log scan.log → {LOGS_DIR}/scan.log")
     parser.add_argument("--show-config", action="store_true",
                         help="Показать активную конфигурацию и выйти")
+    parser.add_argument("--version", action="version",
+                        version=f"%(prog)s {__version__}",
+                        help="Показать версию и выйти")
 
     return parser
 

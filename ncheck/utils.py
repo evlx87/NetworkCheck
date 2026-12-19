@@ -112,7 +112,8 @@ def get_local_interfaces():
 
     # --- Метод 1: ioctl через socket + fcntl ---
     try:
-        import struct, fcntl
+        import struct
+        import fcntl
         SIOCGIFADDR = 0x8915
         SIOCGIFNETMASK = 0x891B
         SIOCGIFHWADDR = 0x8927
@@ -258,7 +259,7 @@ def check_subnet_matches(subnet, interfaces=None):
 # ---------- Быстрая самопроверка ----------
 if __name__ == "__main__":
     print(f"is_wsl()          : {is_wsl()}")
-    print(f"local interfaces  :")
+    print("local interfaces  :")
     for i in get_local_interfaces():
         print(f"  {i['name']:<12} {i['ip']:<15} net={i['network']:<20} mac={i['mac']}")
     print(f"_progress_bar     : {_progress_bar(128, 254)}")
