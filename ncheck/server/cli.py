@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""CLI центрального сервера NetworkCheck."""
+
+import argparse
+import logging
+import sys
+
+from ncheck import __version__, db
+from ncheck.config import (
+    DB_FILE,
+    DEFAULT_ENRICH_MODE,
+    DEFAULT_NMAP_ARGS,
+    DEFAULT_PASSIVE_TIMEOUT,
+    DEFAULT_PORT_RANGE,
+    DEFAULT_SUBNET,
+    SERVER_AGENT_STALE_AFTER,
+    SERVER_AUTO_SCAN,
+    SERVER_HOST,
+    SERVER_PORT,
+    SERVER_REPORT_HISTORY_LIMIT,
+    SERVER_SCAN_INTERVAL,
+)
+from ncheck.server import store
+from ncheck.server.app import create_app
+from ncheck.server.scheduler import NetworkScanScheduler
+from ncheck.server.scan_service import run_network_scan
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(
+        prog="ncheck-server",
+        description="Центральный сервер NetworkCheck: API агентов, "
+                    "периодический сетевой скан и веб-дашборд.",
+    )
+    parser.add_argument("--version", action="version",
+                        version=f"%(prog)s {__version__}")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    sub.add_parser("init-db", help="Создать/обновить схему SQLite")
+
+    token = sub.add_parser(
+        "token", help="Выпустить токен регистрации агента"
+    )
+    token.add_argument("--label", default="",
+                       help="Метка назначения токена")
+    token.add_argument("--expires-minutes", type=int, default=60,
+                       help="Срок действия в минутах (по умолчанию 60)")
+    token.add_argument("--max-uses", type=int, default=1,
+                       help="Сколько агентов можно зарегистрировать (по умолчанию 1)")
+
+    serve = sub.add_parser("serve", help="Запустить API и веб-дашборд")
+    serve.add_argument("--host", default=SERVER_HOST)
+    serve.add_argument("--port", type=int, default=SERVER_PORT)
+    serve.add_argument("--no-scheduler", action="store_true",
+                       help="Не запускать фоновый сетевой скан")
+    serve.add_argument("--cert", help="PEM-сертификат для встроенного HTTPS")
+    serve.add_argument("--key", help="Приватный ключ для встроенного HTTPS")
+
+    scan = sub.add_parser("scan-once", help="Выполнить один сетевой скан и выйти")
+    scan.add_argument("-s", "--subnet", default=DEFAULT_SUBNET)
+    scan.add_argument("--enrich-mode", choices=["fast", "normal", "deep"],
+                      default=DEFAULT_ENRICH_MODE)
+    scan.add_argument("--passive-timeout", type=int,
+                      default=DEFAULT_PASSIVE_TIMEOUT)
+    scan.add_argument("--iface", default=None)
+    scan.add_argument("--enable-ports", action="store_true")
+    scan.add_argument("--ports", default=DEFAULT_PORT_RANGE)
+    scan.add_argument("--nmap-args", default=DEFAULT_NMAP_ARGS)
+    scan.add_argument("--report", default=None,
+                      help="Дополнительно сохранить Excel-отчёт")
+
+    return parser
+
+
+def main(argv=None):
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+
+    if args.command == "init-db":
+        store.init_server_db()
+        print(f"[+] Схема БД готова: {DB_FILE}")
+        return 0
+
+    if args.command == "token":
+        store.init_server_db()
+        conn = store.get_server_connection()
+        try:
+            token, expires_at = store.create_enrollment_token(
+                conn,
+                label=args.label,
+                ttl_minutes=args.expires_minutes,
+                max_uses=args.max_uses,
+            )
+        except ValueError as exc:
+            parser.error(str(exc))
+        finally:
+            conn.close()
+        print("[+] Токен регистрации агента:")
+        print(f"    {token}")
+        print(f"    Действует до: {expires_at}")
+        print(f"    Лимит регистраций: {args.max_uses}")
+        print("[!] Токен показывается один раз; в БД хранится только его хеш.")
+        return 0
+
+    if args.command == "scan-once":
+        store.init_server_db()
+        try:
+            snapshot = run_network_scan(
+                subnet=args.subnet,
+                db_path=DB_FILE,
+                enrich_mode=args.enrich_mode,
+                passive_timeout=args.passive_timeout,
+                interface=args.iface,
+                enable_ports=args.enable_ports,
+                ports_range=args.ports,
+                nmap_args=args.nmap_args,
+                report_path=args.report,
+            )
+        except Exception as exc:
+            print(f"[!] Ошибка сканирования: {exc}", file=sys.stderr)
+            return 1
+        print(
+            f"[+] Скан сохранён: online={snapshot['online_count']}, "
+            f"offline={snapshot['offline_count']}, "
+            f"всего адресов={snapshot['total_hosts']}"
+        )
+        return 0
+
+    if args.command == "serve":
+        if bool(args.cert) != bool(args.key):
+            parser.error("--cert и --key нужно указывать вместе")
+        store.init_server_db()
+        app = create_app(
+            db_path=DB_FILE,
+            stale_after_seconds=SERVER_AGENT_STALE_AFTER,
+            history_limit=SERVER_REPORT_HISTORY_LIMIT,
+        )
+        scheduler = None
+        if SERVER_AUTO_SCAN and not args.no_scheduler:
+            scheduler = NetworkScanScheduler(
+                interval_seconds=SERVER_SCAN_INTERVAL,
+                scan_func=lambda: run_network_scan(db_path=DB_FILE),
+                run_immediately=True,
+            )
+            scheduler.start()
+
+        scheme = "https" if args.cert else "http"
+        print(f"[*] NetworkCheck {__version__}")
+        print(f"[*] Дашборд и API: {scheme}://{args.host}:{args.port}/")
+        print(f"[*] SQLite: {DB_FILE}")
+        if scheduler is not None:
+            print(f"[*] Фоновый скан каждые {SERVER_SCAN_INTERVAL} с")
+        else:
+            print("[i] Фоновый сетевой скан отключён")
+        ssl_context = (args.cert, args.key) if args.cert else None
+        try:
+            app.run(host=args.host, port=args.port, debug=False,
+                    use_reloader=False, threaded=True,
+                    ssl_context=ssl_context)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            if scheduler is not None:
+                scheduler.stop()
+        return 0
+
+    parser.print_help()
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

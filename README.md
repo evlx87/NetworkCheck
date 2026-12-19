@@ -1,0 +1,494 @@
+# NetworkCheck
+
+**NetworkCheck** — консольный сканер локальной IPv4-сети для инвентаризации устройств, наблюдения за изменениями и формирования отчётов.
+
+Пакет умеет обнаруживать хосты через ARP и пассивный трафик, обогащать профили устройств, сканировать порты и баннеры, классифицировать оборудование, вести реестр и историю сканов, строить Excel/JSON/HTML-отчёты, а также хранить устройства и их активы в SQLite.
+
+> Версия: `2.1.0.dev1` (активная разработка). Основная среда — Linux и WSL2 с mirrored-сетью.
+
+## Возможности
+
+- **ARP-обнаружение** хостов в IPv4-подсети: сканирование чанками, определение нескольких MAC на одном IP (конфликт адресов).
+- **Пассивное обнаружение** по mDNS, SSDP, LLMNR и NetBIOS.
+- **Обогащение профиля**: HostLens, OUI-производитель по MAC, reverse DNS, Windows DNS и NetBIOS в WSL.
+- **Сканирование портов** через `python-nmap`, включая параллельный batch-режим.
+- **Баннеры и сервисы**: HTTP, TLS-сертификаты, SSH/FTP/SMTP/VNC/MySQL, SSDP/UPnP, TTL, SNMP v2c, SMB.
+- **Классификация устройств** по открытым портам и производителю с оценкой уверенности.
+- **Реестр и история**: `known_devices.json` и `scan_history.json`.
+- **Отчёты**: Excel, JSON и автономный HTML-дашборд; сравнение с предыдущим сканом.
+- **Инспекция одного или нескольких IP** без изменения реестра и истории.
+- **SQLite и активы**: учёт устройств, инвентарные номера, кабинеты, ответственные, экспорт CSV/JSON.
+
+## Содержание
+
+- [Требования](#требования)
+- [Установка](#установка)
+- [Быстрый старт](#быстрый-старт)
+- [WSL2](#wsl2)
+- [Команды CLI](#команды-cli)
+- [Конфигурация](#конфигурация)
+- [Файлы и данные](#файлы-и-данные)
+- [Отчёты](#отчёты)
+- [SQLite и активы](#sqlite-и-активы)
+- [Архитектура](#архитектура)
+- [Разработка и тесты](#разработка-и-тесты)
+- [Ограничения](#ограничения)
+- [Диагностика проблем](#диагностика-проблем)
+- [Направления развития](#направления-развития)
+
+## Требования
+
+- Python **3.10+**.
+- Linux или WSL2. Для WSL2 рекомендуется mirrored networking.
+- `nmap` — для сканирования портов.
+- `nmblookup` из `samba-common-bin` — для NetBIOS-имён (опционально).
+- `snmpget` из `snmp` — для SNMP-опроса (опционально).
+- PowerShell в Windows — для DNS-резолвинга из WSL (опционально).
+- Права root (`sudo`) — для ARP и SYN-сканирования.
+
+## Установка
+
+### Debian/Ubuntu и WSL2
+
+```bash
+sudo apt update
+sudo apt install -y python3 python3-venv python3-pip nmap samba-common-bin snmp iproute2
+```
+
+### Виртуальное окружение
+
+```bash
+cd /path/to/NetworkCheck
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+pip install -e .
+```
+
+Команда `pip install -e .` устанавливает зависимости из `requirements.txt` в редакторском режиме и создаёт консольную команду `ncheck`.
+
+Проверка установки:
+
+```bash
+ncheck --help
+ncheck --show-config
+```
+
+Без активации окружения используйте `.venv/bin/ncheck` или `.venv/bin/python -m ncheck`.
+
+## Быстрый старт
+
+1. Проверьте окружение. Диагностика делает пробный ARP-запрос к первому хосту подсети:
+
+```bash
+sudo .venv/bin/python run.py --check
+```
+
+2. Посмотрите итоговую конфигурацию:
+
+```bash
+.venv/bin/python run.py --show-config
+```
+
+3. Запустите полный скан с портами, пассивным наблюдением и отчётами:
+
+```bash
+mkdir -p reports
+sudo .venv/bin/python run.py \
+  --subnet 172.30.96.0/20 \
+  --passive-timeout 15 \
+  --enable-ports \
+  --output reports/network_report.xlsx \
+  --json reports/report.json \
+  --html reports/dashboard.html \
+  --log scan.log
+```
+
+Результаты по умолчанию:
+
+| Результат | Путь |
+|---|---|
+| Excel-отчёт | `network_report.xlsx` или путь из `--output` |
+| JSON | только при указании `--json` |
+| HTML-дашборд | только при указании `--html` |
+| Реестр устройств | `known_devices.json` |
+| История сканов | `scan_history.json` |
+| База SQLite | `ncheck.db` |
+| Лог | только при указании `--log`; имя без пути → `logs/` |
+
+Флаг `--log scan.log` создаёт `logs/scan.log`. Явный путь с каталогом создаёт этот каталог.
+
+## WSL2
+
+Для ARP-сканирования реальной локальной сети виртуальный интерфейс WSL должен видеть тот же L2-сегмент. В WSL2 с NAT обычно видны только виртуальные адреса, поэтому используйте mirrored networking.
+
+В Windows создайте или измените `%UserProfile%\.wslconfig`:
+
+```ini
+[wsl2]
+networkingMode=mirrored
+```
+
+Затем перезапустите WSL из Windows:
+
+```powershell
+wsl --shutdown
+```
+
+После запуска WSL снова проверьте окружение:
+
+```bash
+sudo .venv/bin/python run.py --check
+```
+
+Особенности WSL:
+
+- Broadcast-трафик для пассивного обнаружения может не доходить до виртуального интерфейса — это ограничение платформы, а не ошибка сканера.
+- Windows DNS через `Resolve-DnsName` и NetBIOS через `nmblookup` используются как fallback при незаполненном имени хоста.
+- `--iface` влияет на пассивное прослушивание. Маршрутизацию ARP/Scapy и HostLens нужно проверять через `--check`.
+
+## Команды CLI
+
+Точки входа эквивалентны: `ncheck`, `.venv/bin/ncheck`, `.venv/bin/python -m ncheck`, `.venv/bin/python run.py`.
+
+### Полный скан подсети
+
+```bash
+sudo .venv/bin/python run.py --subnet 192.168.1.0/24
+sudo .venv/bin/python run.py -s 192.168.1.0/24 --enable-ports --passive-timeout 10
+```
+
+Основные параметры:
+
+| Параметр | По умолчанию | Назначение |
+|---|---|---|
+| `-s`, `--subnet CIDR` | `scan.subnet` = `172.30.96.0/20` | Сканируемая IPv4-подсеть |
+| `-f`, `--history-file FILE` | `scan_history.json` | Файл истории |
+| `-k`, `--known-file FILE` | `known_devices.json` | Реестр известных устройств |
+| `-o`, `--output FILE` | `network_report.xlsx` | Основной Excel-отчёт |
+| `--enrich-mode {fast,normal,deep}` | `fast` | Глубина обогащения HostLens |
+| `--passive-timeout N` | `0` | Секунд пассивного прослушивания; `0` — выключено |
+| `--iface IFACE` | авто | Интерфейс для пассивного обнаружения |
+| `--enable-ports` | выключено | Включить nmap, баннеры, SNMP, SMB, LLMNR |
+| `--ports RANGE` | `1-1000` | Диапазон портов для nmap |
+| `--nmap-args ARGS` | `-T4 -sS` | Дополнительные аргументы nmap |
+| `--no-save` | выключено | Не обновлять реестр, историю и SQLite |
+| `--json FILE` | — | Дополнительный JSON-отчёт |
+| `--html FILE` | — | Дополнительный HTML-дашборд |
+| `--log FILE` | — | Дублировать вывод в лог |
+| `--check` | — | Диагностика окружения и выход |
+| `--show-config` | — | Показать активную конфигурацию и выход |
+
+Без `--enable-ports` выполняются ARP, пассивное обнаружение, обогащение профилей и резолвинг имён. Сканирование портов, сбор баннеров, SNMP, SMB и LLMNR в полном скане выполняются только с `--enable-ports`.
+
+Без root CLI автоматически заменяет SYN-скан `-sS` на TCP-connect `-sT`, если находит его в `--nmap-args`.
+
+При обычном полном скане без `--no-save`:
+
+1. Из реестра удаляются записи старше срока хранения.
+2. После скана обновляется `known_devices.json`, а снимок сохраняется в SQLite (`scan_runs`, `scan_devices`, `events`).
+3. Строятся отчёты; сравнение делается с последним снимком из истории до добавления текущего.
+4. Текущий снимок добавляется в `scan_history.json`.
+
+С `--no-save` отчёты всё равно формируются, но реестр, история и база не изменяются.
+
+### Инспекция IP
+
+```bash
+sudo .venv/bin/python run.py --ip 192.168.1.10
+sudo .venv/bin/python run.py 192.168.1.10,192.168.1.20 \
+  --output reports/inspect.xlsx \
+  --json reports/inspect.json
+```
+
+Можно указать один адрес позиционно, через `--ip` или несколько адресов через запятую. Инспекция:
+
+- делает ARP-проверку и пассивное прослушивание;
+- обогащает профиль, ищет имена через DNS/NetBIOS/LLMNR;
+- сканирует порты и собирает баннеры, SNMP, SMB;
+- классифицирует устройство и показывает статистику по IP из истории;
+- сохраняет Excel-лист «Инспекция IP» и, при `--json`, JSON.
+
+Инспекция **не изменяет** `known_devices.json`, `scan_history.json` и SQLite. HTML в этом режиме не формируется.
+
+Особенности режима: значение `fast` для `--enrich-mode` автоматически повышается до `deep`; диапазон портов, совпадающий с обычным значением по умолчанию (`scan.ports`), заменяется на `scan.inspect_ports` (`1-65535`). Чтобы ограничить порты, укажите явный диапазон, отличный от обычного default, например `--ports 1-500`. Без root `-sS` также заменяется на `-sT`.
+
+Некорректный IP не прерывает обработку остальных адресов: в отчёте для него будет строка с ошибкой.
+
+### Служебные команды
+
+```bash
+.venv/bin/python run.py --help
+.venv/bin/python run.py --show-config
+sudo .venv/bin/python run.py --check
+```
+
+`--check` возвращает код 0, если пробный ARP-запрос получил ответ, и 1 иначе.
+
+## Конфигурация
+
+Конфигурация ищется в порядке:
+
+1. Путь, явно переданный в `settings.load_config(path)` / `find_config_file(path)`.
+2. `NCHECK_CONFIG`.
+3. `./config.toml`.
+4. `$CWD/config.toml`.
+5. `~/.config/ncheck/config.toml`.
+
+Если явно переданный путь не существует, выбрасывается `FileNotFoundError`. Пример конфигурации — `config.toml.example`. Скопируйте его в `config.toml` и измените значения. Относительные пути в конфигурации разрешаются от текущего рабочего каталога.
+
+Приоритет значений: встроенные значения → `config.toml` → переменные окружения → аргументы CLI.
+
+Пример `config.toml`:
+
+```toml
+[scan]
+subnet = "172.30.96.0/20"
+passive_timeout = 0
+ports = "1-1000"
+nmap_args = "-T4 -sS"
+inspect_ports = "1-65535"
+enrich_mode = "fast"
+
+[storage]
+history_file = "scan_history.json"
+known_devices_file = "known_devices.json"
+logs_dir = "logs"
+database = "ncheck.db"
+
+[reports]
+default_excel = "network_report.xlsx"
+
+[retention]
+known_retention_days = 90
+
+[limits]
+chunk_size = 64
+chunk_timeout = 1.0
+hostname_timeout = 1
+netbios_max_workers = 20
+```
+
+Переменные окружения:
+
+| Переменная | Параметр |
+|---|---|
+| `NCHECK_CONFIG` | Путь к файлу конфигурации |
+| `NCHECK_SUBNET` | `scan.subnet` |
+| `NCHECK_PASSIVE_TIMEOUT` | `scan.passive_timeout` |
+| `NCHECK_PORTS` | `scan.ports` |
+| `NCHECK_NMAP_ARGS` | `scan.nmap_args` |
+| `NCHECK_INSPECT_PORTS` | `scan.inspect_ports` |
+| `NCHECK_ENRICH_MODE` | `scan.enrich_mode` |
+| `NCHECK_HISTORY_FILE` | `storage.history_file` |
+| `NCHECK_KNOWN_FILE` | `storage.known_devices_file` |
+| `NCHECK_LOGS_DIR` | `storage.logs_dir` |
+| `NCHECK_DB` | `storage.database` |
+| `NCHECK_DEFAULT_REPORT` | `reports.default_excel` |
+| `NCHECK_RETENTION_DAYS` | `retention.known_retention_days` |
+| `NCHECK_CHUNK_SIZE` | `limits.chunk_size` |
+| `NCHECK_CHUNK_TIMEOUT` | `limits.chunk_timeout` |
+| `NCHECK_HOSTNAME_TIMEOUT` | `limits.hostname_timeout` |
+| `NCHECK_NETBIOS_MAX_WORKERS` | `limits.netbios_max_workers` |
+
+## Файлы и данные
+
+- `known_devices.json` — словарь `{ip: запись}`. Хранит MAC-адреса, имена, производителя, тип, модель, ОС, уверенность, порты, баннеры, SNMP, SMB, `first_seen` и `last_seen`. Устаревшие записи удаляются по `known_retention_days` (по умолчанию 90 дней) во время полного скана с сохранением.
+- `scan_history.json` — список снимков; по умолчанию хранятся последние 100. Используется для сравнения и временной шкалы HTML.
+- `ncheck.db` — SQLite-база устройств, активов, событий и запусков сканирования.
+- `reports/`, `network_report.xlsx`, `dashboard.html`, `assets.csv`, `assets.json`, `*.log`, `logs/` — результаты и журналы.
+- `config.toml` и файлы состояния исключены в `.gitignore`; не коммитьте реальные данные сети.
+
+Снимок содержит `timestamp`, `subnet`, `devices`, `online_count`, `offline_count`, `passive_count`, `total_hosts`. В `offline_devices` попадают только записи реестра из сканируемой подсети.
+
+## Отчёты
+
+### Excel
+
+Excel — основной отчёт, создаётся всегда при обычном скане. Листы:
+
+- **Сводка** — подсеть, время, количество адресов, online/offline/свободные, конфликты, размер реестра.
+- **Все IP** — все адреса подсети, включая свободные; MAC, производитель, тип, модель, ОС, имена, уверенность, порты, HTTP/TLS/простые баннеры, SSDP, TTL, SNMP, SMB, последний контакт и примечание.
+- **Сравнение** — добавляется при наличии предыдущего снимка: новые/ушедшие/вернувшиеся устройства, смена MAC, имени, портов, появление и устранение конфликта.
+- **Статистика** — распределение по типам, производителям и статусам.
+
+Лист инспекции называется «Инспекция IP».
+
+### JSON
+
+При `--json FILE` сохраняется структура:
+
+```json
+{
+  "timestamp": "...",
+  "subnet": "...",
+  "summary": {
+    "total_hosts": 4094,
+    "online": 10,
+    "offline": 2,
+    "passive_only": 1,
+    "free": 4082,
+    "conflicts": 0,
+    "known_in_registry": 12
+  },
+  "devices": [],
+  "changes": []
+}
+```
+
+### HTML-дашборд
+
+При `--html FILE` создаётся автономная HTML-страница без внешних ресурсов: KPI-карточки, диаграммы по типам/производителям/портам, таблица с поиском и фильтрами, последние изменения между снимками. Имена и другие данные из сети экранируются; в JSON внутри страницы безопасно кодируются символы `<`, `>`, `&` и разделители строк.
+
+## SQLite и активы
+
+База создаётся автоматически при обычном полном скане с сохранением, при обращении к командам `assets` или командой `db init`. Путь задаётся `storage.database` / `NCHECK_DB`, по умолчанию `ncheck.db` относительно текущего каталога.
+
+Таблицы:
+
+| Таблица | Назначение |
+|---|---|
+| `devices` | Устройства: UID, основной MAC, текущий IP, профиль, статус, `first_seen`/`last_seen` |
+| `mac_addresses` | Все MAC-адреса устройства с временем наблюдения |
+| `assets` | Инвентарные данные, связанные с устройством |
+| `labels` | Метки `key/value` для устройства |
+| `events` | События, в частности `IP_CONFLICT` |
+| `scan_runs` | Заголовки запусков сканирования |
+| `scan_devices` | Привязка устройств к запуску и полный исходный JSON устройства |
+
+Идентификация в `upsert_device`: сначала по MAC, затем по текущему IP. При смене основного MAC UID синхронизируется с ним. При сохранении полного снимка конфликтные устройства создают событие `IP_CONFLICT`.
+
+### Команды базы
+
+```bash
+.venv/bin/ncheck db init
+.venv/bin/ncheck db status
+.venv/bin/ncheck db migrate --known-file known_devices.json
+```
+
+`db migrate` переносит устройства из JSON-реестра в SQLite и создаёт для них пустые карточки активов. История сканов при этом не мигрирует.
+
+### Активы
+
+```bash
+.venv/bin/ncheck assets list
+.venv/bin/ncheck assets list --status занят --location "Офис 2" --format json
+.venv/bin/ncheck assets list --unregistered
+.venv/bin/ncheck assets show 192.168.1.10
+.venv/bin/ncheck assets edit 192.168.1.10 \
+  --inventory-number INV-001 \
+  --location "Офис 2" \
+  --room 204 \
+  --department "Бухгалтерия" \
+  --responsible "Иванов И.И." \
+  --category "Рабочая станция" \
+  --usage-status "В эксплуатации" \
+  --purchase-date 2025-03-12 \
+  --notes "Основной ПК"
+.venv/bin/ncheck assets export --format csv --output reports/assets.csv
+.venv/bin/ncheck assets export --format json --output reports/assets.json
+```
+
+`<target>` в `show`/`edit` — ID, IP, MAC, hostname или friendly name; поиск по id имеет приоритет для числовых строк. При пустом значении параметра поле актива очищается. Доступные поля: `inventory_number`, `location`, `room`, `department`, `responsible_person`, `device_category`, `usage_status`, `purchase_date`, `writeoff_date`, `notes`.
+
+Фильтры `list`/`export`: `--search`, `--status`, `--location`, `--responsible`, `--category`, `--unregistered`. `--search` ищет по IP, hostname, friendly name, производителю, типу и полям актива (инвентарный номер, ответственный, расположение). `--unregistered` выбирает устройства без инвентарного номера. Экспорт по умолчанию: `assets.csv` для CSV (UTF-8 с BOM) или `assets.json` для JSON.
+
+## Архитектура
+
+```text
+NetworkCheck/
+├── run.py                       # тонкая точка входа
+├── pyproject.toml               # метаданные пакета и entrypoint ncheck
+├── requirements.txt             # зафиксированные зависимости
+├── config.toml.example          # пример конфигурации
+├── ncheck/
+│   ├── __init__.py              # __version__
+│   ├── __main__.py              # python -m ncheck
+│   ├── config.py                # константы и стили Excel из настроек
+│   ├── settings.py              # TOML, env, поиск и слияние конфигурации
+│   ├── utils.py                 # Tee, прогресс-бар, сигналы, интерфейсы, WSL
+│   ├── classifier.py            # правила классификации по портам/OUI
+│   ├── discovery.py             # ARP, пассивный захват, nmap
+│   ├── enrichment.py            # HostLens, DNS, NetBIOS, LLMNR, баннеры, SNMP, SMB
+│   ├── state.py                 # реестр устройств и история снимков
+│   ├── scanner.py               # build_snapshot — оркестратор полного скана
+│   ├── inspect.py               # инспекция одного/нескольких IP
+│   ├── diagnose.py              # diagnose_environment / --check
+│   ├── reports.py               # Excel, JSON, HTML, сравнение, лист инспекции
+│   ├── db.py                    # SQLite-схема, upsert, миграция, сохранение снимка
+│   ├── assets.py                # поиск устройств и CRUD активов
+│   ├── admin_cli.py             # команды db/assets
+│   └── cli.py                   # argparse, main(), маршрутизация команд
+├── tests/
+│   └── test_regressions.py      # регрессионные тесты без реального сетевого скана
+├── reports/                     # создаваемые отчёты
+└── logs/                        # журналы
+```
+
+### Этапы полного скана
+
+1. **ARP** — `scanner.build_snapshot()` вызывает `arp_scan()`; ответы группируются по IP, несколько MAC означают конфликт.
+2. **Пассивное обнаружение** (`passive_timeout > 0`) — ищутся IP целевой сети в mDNS/SSDP/LLMNR/NetBIOS; адреса без ARP-ответа помечаются `passive_only`.
+3. **Обогащение** — `enrich_device()`: HostLens в выбранном режиме, затем reverse DNS и OUI как fallback.
+4. **Имена в WSL** — Windows DNS, затем NetBIOS для неразрешённых адресов.
+5. **Порты и классификация** — при `--enable-ports` и наличии nmap; `classify_device()` объединяет порт-правила и OUI.
+6. **Баннеры** — HTTP/TLS/простые баннеры, SSDP, ICMP TTL и оценка ОС.
+7. **SNMP/SMB/LLMNR** — при включённых портах; SMB только для открытого 445, LLMNR для устройств без имени.
+8. **Сборка снимка** — online-устройства и offline-записи реестра текущей подсети; затем CLI сохраняет состояние и формирует отчёты.
+
+## Разработка и тесты
+
+```bash
+# Быстрая проверка синтаксиса
+.venv/bin/python -m compileall -q ncheck tests
+
+# Регрессионные тесты (сейчас 15)
+.venv/bin/python -m unittest discover -s tests -v
+
+# Встроенные самопроверки модулей (не выполняют реальный скан сети)
+for module in classifier state reports db utils discovery enrichment inspect diagnose; do
+  .venv/bin/python -m "ncheck.$module" || break
+done
+```
+
+Регрессионные тесты используют временные файлы/БД и mock-сеть; они проверяют конфигурацию, HostLens API, таймауты сокетов, очистку реестра, статистику истории, подсчёт offline, экранирование HTML, CLI и UID в SQLite. При добавлении функциональности желательно добавлять тест в `tests/` и запускать обе проверки.
+
+Структура зависимостей: `config.py` читает настройки при импорте; `scanner.py` не импортирует `cli.py`; `cli.py` — единственный общий оркестратор пользовательского сценария. Для отчётов и SQLite используйте временные пути в тестах, не рабочий `ncheck.db`.
+
+## Ограничения
+
+- Поддерживается только **IPv4** и IPv4 CIDR.
+- ARP и SYN-сканирование требуют root; без него CLI переключает `-sS` на `-sT`, но ARP-скан может не работать.
+- В WSL2 без mirrored networking ARP вернёт 0 устройств; пассивный broadcast может не доходить даже в mirrored.
+- `--check` проверяет первый хост подсети; если он выключен, диагностика может сообщить о проблеме при работоспособной сети.
+- Без `--enable-ports` фазы портов, баннеров, SNMP, SMB и LLMNR полного скана пропускаются.
+- `--iface` используется пассивным прослушиванием, а не выбирает интерфейс для всех сетевых библиотек.
+- Классификация и TTL — эвристики; уверенность является оценкой, а не гарантией.
+- SNMP использует v2c и стандартные community; SMB-опрос анонимный и может не вернуть шары.
+- В режиме инспекции `--enrich-mode fast` повышается до `deep`, а диапазон портов, совпадающий с default обычного скана, заменяется на `inspect_ports`.
+- Полный скан не является фоновым демоном и не имеет веб-интерфейса; HTML-дашборд статический.
+- Сканируйте только сети, на которые у вас есть разрешение.
+
+## Диагностика проблем
+
+| Симптом | Что проверить |
+|---|---|
+| `ARP-скан вернул 0 устройств` | Запуск через `sudo`, правильная подсеть, WSL2 в mirrored networking |
+| `--check` возвращает 1 | Проверьте интерфейсы, firewall, доступность выбранного хоста; попробуйте другой IP вручную |
+| Порты пустые без root | Запустите `sudo` или укажите `--nmap-args="-T4 -sT"` |
+| `python-nmap` не найден | `sudo apt install nmap`, затем `pip install -e .` |
+| PowerShell не найден | Установите PowerShell или проверьте `/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe` |
+| Нет `snmpget`/`nmblookup` | Установите `snmp` / `samba-common-bin`; без них соответствующие проверки просто пропускаются |
+| Ошибка конфигурации TOML | Проверьте синтаксис `config.toml`; путь можно задать через `NCHECK_CONFIG` |
+| Нет доступа к файлам состояния | Запускайте из каталога с правами на запись или задайте абсолютные пути в конфигурации |
+| Отчёт не создан | Убедитесь, что каталог назначения существует; ошибки Excel/JSON/HTML выводятся в stderr |
+
+## Направления развития
+
+Текущая база уже покрывает сканирование, отчёты, SQLite и активы. Предлагаемые следующие шаги:
+
+- расширить тесты на сетевые фазы с подменой Scapy/nmap и сценариями DHCP-переназначения IP;
+- добавить единый `--version`, улучшить help и валидацию диапазонов портов/таймаутов;
+- развивать веб-представление активов и истории либо экспорт в другие форматы;
+- добавить IPv6 и распознавание сервисов за пределами фиксированных списков портов;
+- подготовить упаковку/релизы и CI с запуском `unittest` и самопроверок.

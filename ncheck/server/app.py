@@ -1,0 +1,204 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Flask-приложение: API агентов, чтение базы и веб-дашборд."""
+
+import logging
+from pathlib import Path
+
+from flask import Flask, Response, jsonify, request
+
+from ncheck import __version__
+from ncheck.agent_schema import ReportValidationError
+from ncheck.config import (
+    DB_FILE,
+    SERVER_AGENT_STALE_AFTER,
+    SERVER_REPORT_HISTORY_LIMIT,
+)
+from ncheck.server import store
+
+
+logger = logging.getLogger(__name__)
+_DASHBOARD_FILE = Path(__file__).resolve().parent.parent / "web" / "dashboard.html"
+
+
+def _error(message, status):
+    return jsonify({"ok": False, "error": message}), status
+
+
+def _bearer_token():
+    header = request.headers.get("Authorization", "")
+    parts = header.split(None, 1)
+    if len(parts) == 2 and parts[0].lower() == "bearer":
+        return parts[1].strip()
+    return ""
+
+
+def create_app(db_path=None, stale_after_seconds=SERVER_AGENT_STALE_AFTER,
+               history_limit=SERVER_REPORT_HISTORY_LIMIT,
+               dashboard_path=None):
+    """Создаёт приложение. Для тестов можно передать временный путь БД."""
+    app = Flask(__name__)
+    app.config["MAX_CONTENT_LENGTH"] = 1024 * 1024
+    app.config["JSON_AS_ASCII"] = False
+
+    store_path = str(db_path or DB_FILE)
+    store.init_server_db(store_path)
+    dashboard_file = Path(dashboard_path or _DASHBOARD_FILE)
+
+    def connect():
+        return store.get_server_connection(store_path)
+
+    @app.after_request
+    def security_headers(response):
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        if request.path.startswith("/api/"):
+            response.headers.setdefault("Cache-Control", "no-store")
+        else:
+            response.headers.setdefault("Cache-Control", "no-cache")
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'self'; style-src 'self' 'unsafe-inline'; "
+            "script-src 'self' 'unsafe-inline'; connect-src 'self'; "
+            "img-src 'self' data:; frame-ancestors 'none'",
+        )
+        return response
+
+    @app.get("/")
+    def dashboard():
+        try:
+            html = dashboard_file.read_text(encoding="utf-8")
+        except OSError:
+            logger.exception("Не найден файл дашборда: %s", dashboard_file)
+            return Response(
+                "Файл веб-дашборда не найден", status=500,
+                mimetype="text/plain",
+            )
+        return Response(html, mimetype="text/html")
+
+    @app.get("/favicon.ico")
+    def favicon():
+        return Response(status=204)
+
+    @app.get("/api/health")
+    def health():
+        return jsonify({
+            "ok": True,
+            "status": "ok",
+            "version": __version__,
+            "time": store.iso_utc(store.utc_now()),
+        })
+
+    @app.get("/api/overview")
+    def overview():
+        conn = connect()
+        try:
+            return jsonify(store.build_overview(
+                conn, stale_after_seconds=stale_after_seconds
+            ))
+        finally:
+            conn.close()
+
+    @app.get("/api/agents")
+    def agents():
+        conn = connect()
+        try:
+            items = store.list_agents(conn, stale_after_seconds=stale_after_seconds)
+            return jsonify({"agents": items, "count": len(items)})
+        finally:
+            conn.close()
+
+    @app.get("/api/devices")
+    def devices():
+        conn = connect()
+        try:
+            items = store.list_devices(conn)
+            return jsonify({"devices": items, "count": len(items)})
+        finally:
+            conn.close()
+
+    @app.get("/api/scans")
+    def scans():
+        try:
+            limit = int(request.args.get("limit", "20"))
+        except ValueError:
+            return _error("Параметр limit должен быть целым числом", 400)
+        conn = connect()
+        try:
+            items = store.list_scan_runs(conn, limit=limit)
+            return jsonify({"scans": items, "count": len(items)})
+        finally:
+            conn.close()
+
+    @app.post("/api/v1/agents/enroll")
+    def enroll():
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return _error("Ожидался JSON-объект", 400)
+        token = data.get("token")
+        name = data.get("name", "")
+        if not isinstance(token, str) or not token.strip():
+            return _error("Не указан токен регистрации", 400)
+        if not isinstance(name, str):
+            return _error("Поле name должно быть строкой", 400)
+
+        conn = connect()
+        try:
+            result = store.enroll_agent(
+                conn, token.strip(), name=name,
+                remote_ip=request.remote_addr or "",
+            )
+        except store.EnrollmentError:
+            return _error("Токен регистрации недействителен или истёк", 401)
+        finally:
+            conn.close()
+        result["ok"] = True
+        return jsonify(result), 201
+
+    @app.post("/api/v1/agents/report")
+    def report():
+        token = _bearer_token()
+        if not token:
+            return _error("Требуется Authorization: Bearer <токен агента>", 401)
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return _error("Ожидался JSON-объект", 400)
+
+        conn = connect()
+        try:
+            agent = store.authenticate_agent(conn, token)
+            if agent is None:
+                return _error("Неизвестный токен агента", 401)
+            result = store.record_agent_report(
+                conn,
+                agent,
+                data,
+                remote_ip=request.remote_addr or "",
+                history_limit=history_limit,
+            )
+        except ReportValidationError as exc:
+            return _error(str(exc), 400)
+        finally:
+            conn.close()
+        result["ok"] = True
+        return jsonify(result), 200
+
+    @app.errorhandler(404)
+    def not_found(_exc):
+        if request.path.startswith("/api/"):
+            return _error("Маршрут API не найден", 404)
+        return Response("Не найдено", status=404, mimetype="text/plain")
+
+    @app.errorhandler(405)
+    def method_not_allowed(_exc):
+        if request.path.startswith("/api/"):
+            return _error("Метод не поддерживается", 405)
+        return Response("Метод не поддерживается", status=405,
+                        mimetype="text/plain")
+
+    @app.errorhandler(413)
+    def too_large(_exc):
+        return _error("Отчёт слишком большой (лимит 1 МБ)", 413)
+
+    return app

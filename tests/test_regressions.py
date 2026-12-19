@@ -1,0 +1,361 @@
+import io
+import json
+import os
+import socket
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+from ncheck import cli, db, enrichment, scanner, settings, state
+from ncheck import reports as reports_mod
+from ncheck.config import STATUS_CONFLICT, STATUS_OFFLINE, STATUS_OCCUPIED
+
+
+EMPTY_PROFILE = {
+    "hostname": "",
+    "friendly_name": "",
+    "manufacturer": "",
+    "device_type": "",
+    "model": "",
+    "os": "",
+    "confidence": None,
+}
+
+
+def make_device(ip, status=STATUS_OCCUPIED, **overrides):
+    device = {
+        "ip": ip,
+        "status": status,
+        "macs": ["AA:BB:CC:DD:EE:01"],
+        "manufacturer": "",
+        "device_type": "",
+        "model": "",
+        "os": "",
+        "hostname": "",
+        "friendly_name": "",
+        "confidence": None,
+        "open_ports": [],
+        "banners": {},
+        "snmp": {},
+        "smb": None,
+        "conflict": status == STATUS_CONFLICT,
+        "online": status != STATUS_OFFLINE,
+        "passive_only": False,
+        "last_seen": "2026-12-18T11:00:00",
+    }
+    device.update(overrides)
+    return device
+
+
+def make_snapshot(devices, timestamp="2026-12-18T12:00:00",
+                  subnet="192.168.0.0/24", total_hosts=254):
+    online = [d for d in devices
+              if d["status"] in (STATUS_OCCUPIED, STATUS_CONFLICT)]
+    offline = [d for d in devices if d["status"] == STATUS_OFFLINE]
+    return {
+        "timestamp": timestamp,
+        "subnet": subnet,
+        "devices": devices,
+        "online_count": len(online),
+        "offline_count": len(offline),
+        "passive_count": 0,
+        "total_hosts": total_hosts,
+    }
+
+
+class SettingsTests(unittest.TestCase):
+    def test_explicit_missing_config_does_not_fall_back_to_project_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = os.path.join(tmp, "missing.toml")
+            with self.assertRaises(FileNotFoundError):
+                settings.find_config_file(missing)
+
+
+class EnrichmentTests(unittest.TestCase):
+    @unittest.skipUnless(enrichment.HAS_HOSTLENS, "hostlens не установлен")
+    def test_hostlens_wrapper_uses_client_api_and_forwards_mode(self):
+        self.assertTrue(hasattr(enrichment, "_HostLens"))
+        calls = {}
+
+        class FakeHostLens:
+            async def identify(self, target, *, mode="normal"):
+                calls["target"] = target
+                calls["mode"] = mode
+                return SimpleNamespace(hostname="host", confidence=0.8)
+
+        with mock.patch.object(enrichment, "_HostLens", FakeHostLens):
+            profile = enrichment._hl_identify("192.0.2.10", mode="deep")
+
+        self.assertEqual(calls, {"target": "192.0.2.10", "mode": "deep"})
+        self.assertEqual(profile.hostname, "host")
+
+    def test_ssdp_location_with_file_scheme_is_not_opened(self):
+        class FakeSocket:
+            def settimeout(self, timeout):
+                pass
+
+            def sendto(self, data, address):
+                pass
+
+            def recvfrom(self, size):
+                return (
+                    b"HTTP/1.1 200 OK\r\n"
+                    b"Location: file:///etc/passwd\r\n"
+                    b"ST: upnp:rootdevice\r\n\r\n",
+                    ("192.168.0.10", 1900),
+                )
+
+            def close(self):
+                pass
+
+        with mock.patch.object(enrichment.socket, "socket",
+                               return_value=FakeSocket()), \
+                mock.patch("urllib.request.urlopen") as urlopen:
+            result = enrichment.grab_ssdp("192.168.0.10", timeout=0.01)
+
+        urlopen.assert_not_called()
+        self.assertEqual(result["location"], "file:///etc/passwd")
+
+    def test_reverse_dns_does_not_leak_global_socket_timeout(self):
+        previous = socket.getdefaulttimeout()
+        try:
+            socket.setdefaulttimeout(None)
+            with mock.patch.object(enrichment, "HAS_HOSTLENS", False), \
+                    mock.patch.object(enrichment, "HAS_MAC_VENDOR", False), \
+                    mock.patch.object(socket, "gethostbyaddr",
+                                      side_effect=OSError("no PTR")):
+                profile = enrichment.enrich_device("192.0.2.10", [])
+            self.assertEqual(profile["hostname"], "")
+            self.assertIsNone(socket.getdefaulttimeout())
+        finally:
+            socket.setdefaulttimeout(previous)
+
+
+class StateTests(unittest.TestCase):
+    def test_cleanup_handles_aware_and_naive_timestamps(self):
+        now = datetime.now(timezone.utc)
+        old_z = (now - timedelta(days=120)).isoformat().replace("+00:00", "Z")
+        recent = (now - timedelta(days=1)).isoformat()
+        future_tz = datetime.now().astimezone() + timedelta(days=1)
+        known = {
+            "192.168.0.1": {"last_seen": old_z},
+            "192.168.0.2": {"last_seen": recent},
+            "192.168.0.3": {"last_seen": future_tz.isoformat()},
+            "192.168.0.4": {"last_seen": "not-a-date"},
+        }
+
+        with redirect_stdout(io.StringIO()):
+            result = state.cleanup_known_devices(known, retention_days=90)
+
+        self.assertNotIn("192.168.0.1", result)
+        self.assertIn("192.168.0.2", result)
+        self.assertIn("192.168.0.3", result)
+        self.assertIn("192.168.0.4", result)
+
+    def test_history_stats_collects_friendly_name_and_hostname(self):
+        history = [{
+            "timestamp": "2026-12-18T12:00:00",
+            "devices": [{
+                "ip": "192.168.0.10",
+                "status": STATUS_CONFLICT,
+                "hostname": "host-10",
+                "friendly_name": "Бухгалтерия",
+                "macs": ["AA:BB:CC:DD:EE:10"],
+            }],
+        }]
+
+        stats = state.ip_history_stats("192.168.0.10", history)
+
+        self.assertEqual(stats["hostnames_seen"], ["host-10", "Бухгалтерия"])
+        self.assertEqual(stats["conflict_count"], 1)
+
+    def test_save_snapshot_respects_zero_and_rejects_negative_limit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            history_file = os.path.join(tmp, "history.json")
+            state.save_snapshot({"timestamp": "t1"}, history_file, max_entries=0)
+            self.assertEqual(state.load_full_history(history_file), [])
+            with self.assertRaises(ValueError):
+                state.save_snapshot({"timestamp": "t2"}, history_file,
+                                    max_entries=-1)
+
+    def test_non_object_registry_is_ignored(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "known.json")
+            Path(path).write_text(json.dumps(["not", "a", "registry"]),
+                                  encoding="utf-8")
+            with mock.patch("sys.stderr", new=io.StringIO()):
+                self.assertEqual(state.load_known_devices(path), {})
+
+
+class ScannerTests(unittest.TestCase):
+    def test_offline_registry_is_limited_to_scanned_subnet(self):
+        known = {
+            "192.168.0.50": {"macs": ["AA:BB:CC:DD:EE:50"],
+                             "last_seen": "2026-12-17T10:00:00"},
+            "10.0.0.7": {"macs": ["AA:BB:CC:DD:EE:07"],
+                         "last_seen": "2026-12-17T10:00:00"},
+            "not-an-ip": {"macs": [], "last_seen": "2026-12-17T10:00:00"},
+        }
+        with mock.patch.object(scanner, "arp_scan",
+                               return_value={"192.168.0.10": ["AA:BB:CC:DD:EE:10"]}), \
+                mock.patch.object(scanner, "enrich_device",
+                                  return_value=dict(EMPTY_PROFILE)), \
+                mock.patch.object(scanner, "is_wsl", return_value=False), \
+                redirect_stdout(io.StringIO()):
+            snapshot, _ = scanner.build_snapshot(
+                "192.168.0.0/24", known, enable_ports=False
+            )
+
+        offline = [d["ip"] for d in snapshot["devices"]
+                   if d["status"] == STATUS_OFFLINE]
+        self.assertEqual(offline, ["192.168.0.50"])
+        self.assertEqual(snapshot["online_count"], 1)
+        self.assertEqual(snapshot["offline_count"], 1)
+        self.assertEqual(snapshot["total_hosts"] - snapshot["online_count"]
+                         - snapshot["offline_count"], 252)
+
+
+class ReportTests(unittest.TestCase):
+    def test_pie_legend_escapes_labels(self):
+        markup = reports_mod._svg_pie_chart(
+            {'<img src=x onerror="alert(1)">': 1}
+        )
+        self.assertNotIn("<img src=x", markup)
+        self.assertIn("&lt;img src=x onerror=&quot;alert(1)&quot;&gt;", markup)
+
+    def test_dashboard_escapes_network_data_and_json(self):
+        host = "</script><script>alert(1)</script>\u2028line"
+        dtype = '<img src=x onerror="alert(2)">'
+        vendor = '<svg onload="alert(3)">'
+        snapshot = make_snapshot([make_device(
+            "192.168.0.10", hostname=host, device_type=dtype,
+            manufacturer=vendor,
+        )])
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "dashboard.html"
+            reports_mod.write_html_dashboard(snapshot, [], str(output))
+            text = output.read_text(encoding="utf-8")
+
+        self.assertNotIn("</script><script>alert(1)", text)
+        self.assertNotIn("<img src=x onerror=", text)
+        self.assertNotIn("<svg onload=", text)
+        self.assertIn("\\u003c/script\\u003e", text)
+        self.assertNotIn("\u2028", text)
+        self.assertIn("\\u2028", text)
+        self.assertIn("&lt;img src=x onerror=&quot;alert(2)&quot;&gt;", text)
+
+    def test_dashboard_timeline_includes_transition_to_current_snapshot(self):
+        previous = make_snapshot([
+            make_device("192.168.0.10", hostname="old-host"),
+        ], timestamp="2026-12-18T11:00:00")
+        current = make_snapshot([
+            make_device("192.168.0.10", hostname="old-host"),
+            make_device("192.168.0.20", hostname="new-host"),
+        ], timestamp="2026-12-18T12:00:00")
+        history = [previous]
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "dashboard.html"
+            reports_mod.write_html_dashboard(current, history, str(output))
+            text = output.read_text(encoding="utf-8")
+
+        self.assertEqual(history, [previous])
+        self.assertIn("Последние изменения", text)
+        self.assertIn(
+            "<tr><td>2026-12-18T12:00:00</td><td>1</td>"
+            "<td>Новое устройство</td></tr>",
+            text,
+        )
+
+
+class CliTests(unittest.TestCase):
+    @unittest.skipIf(os.name == "nt", "проверка ветки geteuid для POSIX")
+    def test_non_root_syn_scan_is_switched_to_connect_scan(self):
+        args = cli._build_parser().parse_args([
+            "--enable-ports", "--nmap-args=-T4 -sS -Pn",
+        ])
+        with mock.patch.object(cli.os, "geteuid", return_value=1000):
+            changed = cli._downgrade_syn_scan_for_non_root(args)
+        self.assertTrue(changed)
+        self.assertEqual(args.nmap_args, "-T4 -sT -Pn")
+
+        root_args = cli._build_parser().parse_args(["--enable-ports"])
+        with mock.patch.object(cli.os, "geteuid", return_value=0):
+            self.assertFalse(cli._downgrade_syn_scan_for_non_root(root_args))
+        self.assertIn("-sS", root_args.nmap_args)
+
+    @unittest.skipIf(os.name == "nt", "проверка ветки geteuid для POSIX")
+    def test_main_passes_connect_scan_args_to_snapshot(self):
+        snapshot = make_snapshot([
+            make_device("192.168.0.10", hostname="old-host"),
+        ], timestamp="2026-12-18T12:00:00")
+        captured = {}
+
+        def fake_build_snapshot(subnet, known, **kwargs):
+            captured.update({"subnet": subnet, **kwargs})
+            return snapshot, list(snapshot["devices"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cwd = os.getcwd()
+            os.chdir(tmp)
+            try:
+                argv = [
+                    "--known-file", os.path.join(tmp, "known.json"),
+                    "--history-file", os.path.join(tmp, "history.json"),
+                    "--output", os.path.join(tmp, "report.xlsx"),
+                    "--html", os.path.join(tmp, "dashboard.html"),
+                    "--json", os.path.join(tmp, "report.json"),
+                    "--enable-ports", "--nmap-args=-T4 -sS",
+                ]
+                with mock.patch.object(cli.os, "geteuid", return_value=1000), \
+                        mock.patch.object(cli, "build_snapshot",
+                                          side_effect=fake_build_snapshot), \
+                        mock.patch.object(cli, "check_subnet_matches",
+                                          return_value=[]), \
+                        mock.patch.object(cli, "_install_signal_handler"), \
+                        redirect_stdout(io.StringIO()), \
+                        mock.patch("sys.stderr", new=io.StringIO()):
+                    cli.main(argv)
+
+                self.assertEqual(captured["nmap_args"], "-T4 -sT")
+                self.assertTrue(Path(tmp, "report.xlsx").is_file())
+                self.assertTrue(Path(tmp, "dashboard.html").is_file())
+                self.assertTrue(Path(tmp, "report.json").is_file())
+                self.assertTrue(Path(tmp, "history.json").is_file())
+                self.assertTrue(Path(tmp, "ncheck.db").is_file())
+            finally:
+                os.chdir(cwd)
+
+
+class DatabaseTests(unittest.TestCase):
+    def test_uid_tracks_changed_primary_mac(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "test.db")
+            db.init_db(path)
+            conn = db.get_connection(path)
+            try:
+                first_id = db.upsert_device(
+                    conn, "192.168.0.10", ["aa:bb:cc:dd:ee:01"],
+                    {"hostname": "old"}, timestamp="2026-12-18T10:00:00",
+                )
+                second_id = db.upsert_device(
+                    conn, "192.168.0.10", ["aa:bb:cc:dd:ee:02"],
+                    {"hostname": "new"}, timestamp="2026-12-18T11:00:00",
+                )
+                conn.commit()
+                row = conn.execute(
+                    "SELECT uid, primary_mac FROM devices WHERE id = ?",
+                    (first_id,),
+                ).fetchone()
+                self.assertEqual(second_id, first_id)
+                self.assertEqual(row["primary_mac"], "AA:BB:CC:DD:EE:02")
+                self.assertEqual(row["uid"], "mac:AA:BB:CC:DD:EE:02")
+            finally:
+                conn.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

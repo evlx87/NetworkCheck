@@ -1,0 +1,594 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+NetworkCheck — работа с базой данных SQLite.
+
+Этот модуль отвечает за:
+• схему базы данных;
+• подключение;
+• апсерт устройств;
+• сохранение результатов сканирования;
+• миграцию из known_devices.json.
+"""
+
+import json
+import sqlite3
+from datetime import datetime
+from pathlib import Path
+
+from ncheck.config import (
+    DB_FILE,
+    STATUS_OFFLINE,
+)
+
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS devices (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    uid TEXT NOT NULL UNIQUE,
+    primary_mac TEXT,
+    current_ip TEXT,
+    hostname TEXT DEFAULT '',
+    friendly_name TEXT DEFAULT '',
+    manufacturer TEXT DEFAULT '',
+    device_type TEXT DEFAULT '',
+    model TEXT DEFAULT '',
+    os TEXT DEFAULT '',
+    confidence REAL,
+    first_seen TEXT,
+    last_seen TEXT,
+    status TEXT DEFAULT '',
+    notes TEXT DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_devices_current_ip
+    ON devices(current_ip);
+
+CREATE INDEX IF NOT EXISTS idx_devices_primary_mac
+    ON devices(primary_mac);
+
+
+CREATE TABLE IF NOT EXISTS mac_addresses (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    mac TEXT NOT NULL,
+    first_seen TEXT,
+    last_seen TEXT,
+    UNIQUE(device_id, mac)
+);
+
+CREATE INDEX IF NOT EXISTS idx_mac_addresses_mac
+    ON mac_addresses(mac);
+
+
+CREATE TABLE IF NOT EXISTS assets (
+    device_id INTEGER PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE,
+    inventory_number TEXT DEFAULT '',
+    location TEXT DEFAULT '',
+    room TEXT DEFAULT '',
+    department TEXT DEFAULT '',
+    responsible_person TEXT DEFAULT '',
+    device_category TEXT DEFAULT '',
+    usage_status TEXT DEFAULT '',
+    purchase_date TEXT DEFAULT '',
+    writeoff_date TEXT DEFAULT '',
+    notes TEXT DEFAULT '',
+    updated_at TEXT
+);
+
+
+CREATE TABLE IF NOT EXISTS labels (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    key TEXT NOT NULL,
+    value TEXT DEFAULT '',
+    UNIQUE(device_id, key)
+);
+
+
+CREATE TABLE IF NOT EXISTS events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at TEXT DEFAULT (datetime('now')),
+    event_type TEXT NOT NULL,
+    device_id INTEGER,
+    ip TEXT,
+    details TEXT
+);
+
+
+CREATE TABLE IF NOT EXISTS scan_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    started_at TEXT,
+    finished_at TEXT,
+    subnet TEXT,
+    mode TEXT,
+    total_hosts INTEGER,
+    online_count INTEGER,
+    offline_count INTEGER,
+    conflict_count INTEGER,
+    duration_sec REAL
+);
+
+
+CREATE TABLE IF NOT EXISTS scan_devices (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id INTEGER NOT NULL REFERENCES scan_runs(id) ON DELETE CASCADE,
+    device_id INTEGER REFERENCES devices(id) ON DELETE SET NULL,
+    ip TEXT,
+    status TEXT,
+    raw_json TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_scan_devices_run
+    ON scan_devices(run_id);
+
+CREATE INDEX IF NOT EXISTS idx_scan_devices_ip
+    ON scan_devices(ip);
+"""
+
+
+def now_iso():
+    """Текущее время в формате, совместимом с ISO."""
+    return datetime.now().isoformat(timespec="seconds")
+
+
+def get_db_path(db_path=None):
+    """Возвращает путь к файлу базы данных."""
+    return Path(db_path or DB_FILE)
+
+
+def get_connection(db_path=None):
+    """Возвращает подключение к SQLite.
+
+    Автоматически включает foreign keys.
+    """
+    path = get_db_path(db_path)
+
+    if path.parent and not path.parent.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+
+    conn = sqlite3.connect(str(path))
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+
+    return conn
+
+
+def init_db(db_path=None):
+    """Создаёт схему базы данных, если её ещё нет."""
+    conn = get_connection(db_path)
+
+    try:
+        conn.executescript(SCHEMA)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def ensure_db(db_path=None):
+    """Псевдоним для инициализации БД."""
+    init_db(db_path)
+
+
+def table_counts(conn, tables):
+    """Возвращает количество строк в таблицах."""
+    result = {}
+
+    for table in tables:
+        try:
+            row = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()
+            result[table] = row[0]
+        except Exception as e:
+            result[table] = f"ошибка: {e}"
+
+    return result
+
+
+def _normalize_macs(macs):
+    """Нормализует список MAC-адресов, сохраняя исходный порядок."""
+    if not macs:
+        return []
+
+    seen = set()
+    normalized = []
+
+    for mac in macs:
+        if not mac:
+            continue
+
+        mac = str(mac).strip().upper().replace("-", ":")
+
+        if mac not in seen:
+            seen.add(mac)
+            normalized.append(mac)
+
+    return normalized
+
+
+def upsert_device(
+    conn,
+    ip,
+    macs=None,
+    profile=None,
+    status="online",
+    timestamp=None,
+    first_seen=None,
+):
+    """Создаёт или обновляет устройство в базе.
+
+    Логика идентификации:
+    1. Если есть MAC, устройство ищем по первому MAC.
+    2. Если MAC нет или не нашли, ищем по текущему IP.
+    3. Если не нашли, создаём новое устройство.
+
+    Возвращает device_id.
+    """
+    profile = profile or {}
+    ts = timestamp or now_iso()
+    macs = _normalize_macs(macs)
+
+    primary_mac = macs[0] if macs else None
+
+    row = None
+
+    # Сначала ищем устройство по MAC, если он есть
+    if primary_mac:
+        row = conn.execute(
+            """
+            SELECT d.*
+            FROM devices d
+            JOIN mac_addresses m ON m.device_id = d.id
+            WHERE m.mac = ?
+            ORDER BY d.last_seen DESC
+            LIMIT 1
+            """,
+            (primary_mac,),
+        ).fetchone()
+
+    # Если по MAC не нашли, ищем по IP
+    if row is None:
+        row = conn.execute(
+            """
+            SELECT *
+            FROM devices
+            WHERE current_ip = ?
+            ORDER BY last_seen DESC
+            LIMIT 1
+            """,
+            (ip,),
+        ).fetchone()
+
+    hostname = profile.get("hostname") or ""
+    friendly_name = profile.get("friendly_name") or ""
+    manufacturer = profile.get("manufacturer") or ""
+    device_type = profile.get("device_type") or ""
+    model = profile.get("model") or ""
+    os_name = profile.get("os") or ""
+    confidence = profile.get("confidence")
+
+    if row:
+        device_id = row["id"]
+        uid = row["uid"]
+
+        # uid должен соответствовать primary_mac. Раньше при смене основного
+        # MAC (например, IP перешёл другому устройству) primary_mac менялся,
+        # а uid оставался mac:старого адреса.
+        if primary_mac:
+            uid = f"mac:{primary_mac}"
+
+        conn.execute(
+            """
+            UPDATE devices
+            SET
+                uid = ?,
+                primary_mac = COALESCE(?, primary_mac),
+                current_ip = ?,
+                hostname = COALESCE(NULLIF(?, ''), hostname),
+                friendly_name = COALESCE(NULLIF(?, ''), friendly_name),
+                manufacturer = COALESCE(NULLIF(?, ''), manufacturer),
+                device_type = COALESCE(NULLIF(?, ''), device_type),
+                model = COALESCE(NULLIF(?, ''), model),
+                os = COALESCE(NULLIF(?, ''), os),
+                confidence = COALESCE(?, confidence),
+                last_seen = ?,
+                status = ?
+            WHERE id = ?
+            """,
+            (
+                uid,
+                primary_mac,
+                ip,
+                hostname,
+                friendly_name,
+                manufacturer,
+                device_type,
+                model,
+                os_name,
+                confidence,
+                ts,
+                status or "",
+                device_id,
+            ),
+        )
+
+    else:
+        uid = f"mac:{primary_mac}" if primary_mac else f"ip:{ip}"
+        first = first_seen or ts
+
+        cur = conn.execute(
+            """
+            INSERT INTO devices (
+                uid,
+                primary_mac,
+                current_ip,
+                hostname,
+                friendly_name,
+                manufacturer,
+                device_type,
+                model,
+                os,
+                confidence,
+                first_seen,
+                last_seen,
+                status,
+                notes
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                uid,
+                primary_mac,
+                ip,
+                hostname,
+                friendly_name,
+                manufacturer,
+                device_type,
+                model,
+                os_name,
+                confidence,
+                first,
+                ts,
+                status or "",
+                "",
+            ),
+        )
+
+        device_id = cur.lastrowid
+
+    # Обновляем MAC-адреса устройства
+    for mac in macs:
+        conn.execute(
+            """
+            INSERT INTO mac_addresses (
+                device_id,
+                mac,
+                first_seen,
+                last_seen
+            )
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(device_id, mac)
+            DO UPDATE SET
+                last_seen = excluded.last_seen
+            """,
+            (device_id, mac, ts, ts),
+        )
+
+    return device_id
+
+
+def save_snapshot_to_db(snapshot, db_path=None, mode="scan"):
+    """Сохраняет снимок сети в базу данных.
+
+    Создаёт:
+    • запись в scan_runs;
+    • устройства в devices;
+    • привязку устройств к скану в scan_devices;
+    • события конфликтов, если они есть.
+    """
+    init_db(db_path)
+
+    conn = get_connection(db_path)
+
+    try:
+        ts = snapshot.get("timestamp") or now_iso()
+        devices = snapshot.get("devices", [])
+
+        total_hosts = snapshot.get("total_hosts", 0)
+        online_count = snapshot.get("online_count", 0)
+        offline_count = snapshot.get("offline_count", 0)
+        conflict_count = sum(1 for d in devices if d.get("conflict"))
+
+        cur = conn.execute(
+            """
+            INSERT INTO scan_runs (
+                started_at,
+                finished_at,
+                subnet,
+                mode,
+                total_hosts,
+                online_count,
+                offline_count,
+                conflict_count,
+                duration_sec
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                ts,
+                ts,
+                snapshot.get("subnet", ""),
+                mode,
+                total_hosts,
+                online_count,
+                offline_count,
+                conflict_count,
+                None,
+            ),
+        )
+
+        run_id = cur.lastrowid
+
+        for dev in devices:
+            ip = dev.get("ip", "")
+            macs = dev.get("macs", [])
+            status = dev.get("status", "")
+
+            device_timestamp = dev.get("last_seen") or ts
+
+            device_id = upsert_device(
+                conn,
+                ip=ip,
+                macs=macs,
+                profile=dev,
+                status=status,
+                timestamp=device_timestamp,
+            )
+
+            raw_json = json.dumps(dev, ensure_ascii=False)
+
+            conn.execute(
+                """
+                INSERT INTO scan_devices (
+                    run_id,
+                    device_id,
+                    ip,
+                    status,
+                    raw_json
+                )
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (run_id, device_id, ip, status, raw_json),
+            )
+
+            if dev.get("conflict"):
+                details = json.dumps(
+                    {"macs": macs},
+                    ensure_ascii=False,
+                )
+
+                conn.execute(
+                    """
+                    INSERT INTO events (
+                        event_type,
+                        device_id,
+                        ip,
+                        details
+                    )
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    ("IP_CONFLICT", device_id, ip, details),
+                )
+
+        conn.commit()
+
+        return run_id
+
+    finally:
+        conn.close()
+
+
+def migrate_known_devices_to_db(known_devices, db_path=None):
+    """Мигрирует known_devices.json в SQLite.
+
+    known_devices — словарь вида:
+        {
+            "172.30.96.10": {
+                "macs": [...],
+                "hostname": "...",
+                ...
+            },
+            ...
+        }
+    """
+    init_db(db_path)
+
+    conn = get_connection(db_path)
+
+    try:
+        count = 0
+
+        for ip, entry in known_devices.items():
+            if not isinstance(entry, dict):
+                continue
+
+            last_seen = entry.get("last_seen") or now_iso()
+            first_seen = entry.get("first_seen")
+
+            device_id = upsert_device(
+                conn,
+                ip=ip,
+                macs=entry.get("macs", []),
+                profile=entry,
+                status=STATUS_OFFLINE,
+                timestamp=last_seen,
+                first_seen=first_seen,
+            )
+
+            # Создаём пустую карточку актива, если её ещё нет
+            conn.execute(
+                """
+                INSERT INTO assets (
+                    device_id,
+                    updated_at
+                )
+                VALUES (?, ?)
+                ON CONFLICT(device_id)
+                DO UPDATE SET
+                    updated_at = excluded.updated_at
+                """,
+                (device_id, now_iso()),
+            )
+
+            count += 1
+
+        conn.commit()
+
+        return count
+
+    finally:
+        conn.close()
+
+
+# ---------- Быстрая самопроверка ----------
+if __name__ == "__main__":
+    import tempfile
+    import os
+
+    with tempfile.TemporaryDirectory() as tmp:
+        test_db = os.path.join(tmp, "test.db")
+
+        init_db(test_db)
+
+        conn = get_connection(test_db)
+
+        device_id = upsert_device(
+            conn,
+            ip="192.168.1.10",
+            macs=["aa:bb:cc:dd:ee:ff"],
+            profile={
+                "hostname": "test-pc",
+                "manufacturer": "Dell",
+                "device_type": "windows_pc",
+            },
+            status="занят",
+        )
+
+        conn.commit()
+        conn.close()
+
+        conn = get_connection(test_db)
+        row = conn.execute(
+            "SELECT * FROM devices WHERE id = ?",
+            (device_id,),
+        ).fetchone()
+
+        assert row is not None
+        assert row["hostname"] == "test-pc"
+        assert row["primary_mac"] == "AA:BB:CC:DD:EE:FF"
+
+        print("[✓] db.py: init/upsert — OK")
+        print(f"[✓] test device id = {device_id}")
+
+        conn.close()
+
+    print("\nВсе проверки db.py пройдены.")

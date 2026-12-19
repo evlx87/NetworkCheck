@@ -1,0 +1,866 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+NetworkCheck — обогащение данных о хостах.
+
+Содержит:
+  • enrich_device                      — hostlens + reverse DNS + OUI
+  • resolve_hostnames_via_windows      — DNS PTR через PowerShell (WSL)
+  • resolve_hostnames_via_netbios      — NetBIOS через nmblookup (параллельно)
+  • llmnr_probe                        — LLMNR PTR-запрос (multicast)
+  • grab_http_info / grab_tls_info / grab_banner_simple
+  • grab_ssdp / ping_ttl / ttl_to_os
+  • gather_banners                     — собирает всё в один dict
+  • format_banners_for_excel           — сжатые строки для Excel
+  • snmp_probe / format_snmp_for_excel — SNMP v2c (snmpget)
+  • smb_probe  / format_smb_for_excel  — SMB / CIFS (impacket)
+
+Флаги (экспортируются для других модулей):
+  HAS_HOSTLENS      — установлен ли hostlens
+  HAS_MAC_VENDOR    — установлен ли mac-vendor-lookup
+  HAS_SNMPGET       — есть ли системный snmpget
+  HAS_IMPACKET      — установлен ли impacket
+
+Все внешние зависимости опциональны: если чего-то нет —
+соответствующие функции тихо возвращают пустой результат.
+"""
+
+import asyncio
+import re
+import shutil
+import socket
+import ssl
+import subprocess
+import sys
+
+from ncheck.config import HOSTNAME_TIMEOUT, NETBIOS_MAX_WORKERS
+from ncheck.utils import _safe_attr, is_wsl
+
+
+# ---------- Опциональные зависимости ----------
+try:
+    from hostlens import HostLens as _HostLens
+    HAS_HOSTLENS = True
+except Exception:
+    _HostLens = None
+    HAS_HOSTLENS = False
+
+
+def _hl_identify(ip, mode="fast"):
+    """Вызывает HostLens с поддержкой режима сканирования.
+
+    Модульная функция hostlens.identify() не принимает mode, поэтому
+    нужен клиент HostLens. Его асинхронный API запускаем из синхронного кода.
+    """
+    return asyncio.run(_HostLens().identify(ip, mode=mode))
+
+try:
+    from mac_vendor_lookup import MacLookup as _MacLookup
+    _mac_lookup = _MacLookup()
+    try:
+        _mac_lookup.lookup("00:00:00:00:00:00")
+    except Exception:
+        pass
+    HAS_MAC_VENDOR = True
+except Exception:
+    _mac_lookup = None
+    HAS_MAC_VENDOR = False
+
+try:
+    from impacket.smbconnection import SMBConnection as _SMBConnection
+    HAS_IMPACKET = True
+except Exception:
+    _SMBConnection = None
+    HAS_IMPACKET = False
+
+HAS_SNMPGET = bool(shutil.which("snmpget"))
+
+
+# ---------- Обогащение: hostlens + reverse DNS + OUI ----------
+def enrich_device(ip, macs, mode="fast"):
+    """Базовое обогащение одного устройства.
+
+    Источники (по порядку):
+      1. hostlens (режим fast/normal/deep) — friendly_name, manufacturer,
+         device_type, model, os, confidence, hostname
+      2. reverse DNS через socket.gethostbyaddr — если hostlens не дал имени
+      3. mac-vendor-lookup по MAC — если hostlens не дал производителя
+
+    Возвращает dict с ключами:
+        hostname, friendly_name, manufacturer, device_type, model, os, confidence
+    Все поля гарантированно присутствуют (пустые строки / None).
+    """
+    profile = {
+        "hostname":      "",
+        "friendly_name": "",
+        "manufacturer":  "",
+        "device_type":   "",
+        "model":         "",
+        "os":            "",
+        "confidence":    None,
+    }
+
+    # 1) hostlens
+    if HAS_HOSTLENS:
+        try:
+            dev = _hl_identify(ip, mode=mode)
+            profile["hostname"]      = _safe_attr(dev, "hostname", "")      or ""
+            profile["friendly_name"] = _safe_attr(dev, "friendly_name", "") or ""
+            profile["manufacturer"]  = _safe_attr(dev, "manufacturer", "")  or ""
+            profile["device_type"]   = _safe_attr(dev, "device_type", "")   or ""
+            profile["model"]         = _safe_attr(dev, "model", "")         or ""
+            profile["os"]            = _safe_attr(dev, "os", "")            or ""
+            conf = _safe_attr(dev, "confidence", None)
+            profile["confidence"] = float(conf) if conf is not None else None
+        except Exception:
+            pass
+
+    # 2) reverse DNS — fallback для имени
+    if not profile["hostname"]:
+        previous_timeout = socket.getdefaulttimeout()
+        try:
+            socket.setdefaulttimeout(HOSTNAME_TIMEOUT)
+            hostname, _, _ = socket.gethostbyaddr(ip)
+            profile["hostname"] = hostname or ""
+        except Exception:
+            pass
+        finally:
+            # Не оставляем процессу изменённый глобальный таймаут сокетов.
+            socket.setdefaulttimeout(previous_timeout)
+
+    # 3) OUI — fallback для производителя
+    if not profile["manufacturer"] and macs and HAS_MAC_VENDOR:
+        try:
+            org = _mac_lookup.lookup(macs[0])
+            if org:
+                profile["manufacturer"] = org
+        except Exception:
+            pass
+
+    return profile
+
+
+# ---------- Резолвинг имён: Windows DNS, NetBIOS, LLMNR ----------
+_powershell_warned = False
+
+
+def _find_powershell():
+    """Ищет PowerShell, доступный из WSL.
+    Под sudo PATH пересоздаётся, поэтому сначала ищем по абсолютным путям.
+    """
+    for name in ("powershell.exe", "pwsh.exe"):
+        try:
+            found = shutil.which(name)
+            if found:
+                return found
+        except Exception:
+            pass
+    for path in (
+        "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe",
+        "/mnt/c/Program Files/PowerShell/7/pwsh.exe",
+        "/mnt/c/Program Files/PowerShell/7-preview/pwsh.exe",
+        "/mnt/c/Program Files (x86)/PowerShell/7/pwsh.exe",
+    ):
+        import os
+        if os.path.exists(path):
+            return path
+    return None
+
+
+def resolve_hostnames_via_windows(ips, timeout=120):
+    """Резолвит PTR-записи через Windows DNS (Resolve-DnsName).
+
+    Быстро, но работает только если в сети есть зона обратного просмотра
+    или DNS-сервер (AD) отвечает на PTR-запросы.
+
+    Возвращает {ip: hostname}; пустой dict, если PowerShell недоступен
+    или DNS ничего не вернул.
+    """
+    global _powershell_warned
+    if not is_wsl() or not ips:
+        return {}
+
+    ps_exe = _find_powershell()
+    if ps_exe is None:
+        if not _powershell_warned:
+            print("    [!] PowerShell не найден ни в PATH, ни в /mnt/c/...")
+            _powershell_warned = True
+        return {}
+
+    ips_ps = ",".join(f"'{ip}'" for ip in ips)
+    ps_script = (
+        f"$ips = @({ips_ps});"
+        f"$r = @{{}};"
+        f"foreach ($ip in $ips) {{"
+        f"  try {{"
+        f"    $rec = Resolve-DnsName -Name $ip -Type PTR -DnsOnly "
+        f"-QuickTimeout -ErrorAction Stop;"
+        f"    if ($rec -and $rec[0].NameHost) {{ $r[$ip] = $rec[0].NameHost }}"
+        f"  }} catch {{ }}"
+        f"}};"
+        f"if ($r.Count -gt 0) {{ $r | ConvertTo-Json -Compress }} else {{ '{{}}' }}"
+    )
+    try:
+        out = subprocess.check_output(
+            [ps_exe, "-NoProfile", "-NonInteractive",
+             "-ExecutionPolicy", "Bypass", "-Command", ps_script],
+            stderr=subprocess.DEVNULL, timeout=timeout, text=True,
+        ).strip()
+        if not out or out == "{}":
+            return {}
+        import json
+        data = json.loads(out)
+        return data if isinstance(data, dict) else {}
+    except subprocess.TimeoutExpired:
+        print(f"    [!] Windows-резолвер: таймаут ({timeout} с)")
+        return {}
+    except Exception as e:
+        print(f"    [!] Windows-резолвер: {e}")
+        return {}
+
+
+def resolve_hostnames_via_netbios(ips, timeout=2, max_workers=NETBIOS_MAX_WORKERS):
+    """Резолвит NetBIOS-имена через `nmblookup -A` (параллельно).
+
+    Работает поверх UDP 137, не требует DNS. Покрывает Windows-ПК,
+    контроллеры домена и большинство принтеров.
+
+    Возвращает {ip: hostname}. Требует пакет `samba-common-bin`.
+    """
+    if not shutil.which("nmblookup") or not ips:
+        return {}
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    def probe_one(ip):
+        try:
+            proc = subprocess.run(
+                ["nmblookup", "-A", ip],
+                capture_output=True, text=True, timeout=timeout,
+            )
+            if proc.returncode != 0:
+                return ip, None
+            for line in proc.stdout.splitlines():
+                parts = line.strip().split()
+                if len(parts) < 2:
+                    continue
+                # parts[0] = имя, parts[1] = тип (<00>, <20>, <1c>...)
+                # Берём УНИКАЛЬНУЮ запись <00>, без <GROUP>
+                if parts[1] == "<00>" and "<GROUP>" not in parts:
+                    name = parts[0].strip()
+                    if name and name != ip and "<" not in name:
+                        return ip, name
+        except Exception:
+            return ip, None
+        return ip, None
+
+    result = {}
+    workers = min(max_workers, max(1, len(ips)))
+    try:
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            for ip, name in ex.map(probe_one, ips):
+                if name:
+                    result[ip] = name
+    except Exception as e:
+        print(f"    [!] Параллельный NetBIOS: {e}")
+    return result
+
+
+def llmnr_probe(ip, timeout=2):
+    """LLMNR PTR-запрос (multicast 224.0.0.252:5355).
+
+    В WSL mirrored может не работать (multicast через виртуальный интерфейс
+    часто не проходит). Не критично — используется как третий fallback.
+    """
+    try:
+        from scapy.all import IP, UDP, DNS, DNSQR, send, sniff
+        from threading import Thread
+    except Exception:
+        return ""
+
+    rev = ".".join(reversed(ip.split("."))) + ".in-addr.arpa"
+    found = {"name": ""}
+
+    def _listener():
+        try:
+            pkts = sniff(
+                filter="udp port 5355", timeout=timeout, store=True,
+                lfilter=lambda p: p.haslayer(DNS) and p[DNS].ancount > 0,
+            )
+            for pkt in pkts:
+                try:
+                    dns = pkt[DNS]
+                    for i in range(dns.ancount):
+                        ans = dns.an[i]
+                        if ans.type == 12 and hasattr(ans, "rdata"):
+                            found["name"] = str(ans.rdata).rstrip(".")
+                            return
+                except Exception:
+                    continue
+        except Exception:
+            pass
+
+    listener = Thread(target=_listener, daemon=True)
+    listener.start()
+    try:
+        pkt = (
+            IP(dst="224.0.0.252", ttl=1)
+            / UDP(sport=5355, dport=5355)
+            / DNS(id=0, qr=0, opcode=0, rd=1,
+                  qd=DNSQR(qname=rev, qtype="PTR"))
+        )
+        send(pkt, verbose=False)
+        listener.join(timeout + 1)
+    except Exception:
+        pass
+    return found["name"]
+
+
+# ---------- Баннеры: HTTP, TLS, SSH/FTP/VNC, SSDP, TTL ----------
+def grab_http_info(ip, port, timeout=2):
+    """GET / → server, title, auth_realm (из первого 8 КБ ответа)."""
+    info = {"server": "", "title": "", "auth_realm": ""}
+    try:
+        with socket.create_connection((ip, port), timeout=timeout) as s:
+            s.sendall(
+                f"GET / HTTP/1.0\r\nHost: {ip}\r\n"
+                f"User-Agent: NetworkCheck/1.0\r\n\r\n".encode()
+            )
+            data = b""
+            while len(data) < 8192:
+                try:
+                    chunk = s.recv(4096)
+                except socket.timeout:
+                    break
+                if not chunk:
+                    break
+                data += chunk
+        text = data.decode("utf-8", errors="replace")
+        head, _, body = text.partition("\r\n\r\n")
+        for line in head.splitlines():
+            l = line.lower()
+            if l.startswith("server:"):
+                info["server"] = line.split(":", 1)[1].strip()[:200]
+            elif l.startswith("www-authenticate:"):
+                info["auth_realm"] = line.split(":", 1)[1].strip()[:200]
+        m = re.search(r"<title[^>]*>(.*?)</title>", body,
+                      re.IGNORECASE | re.DOTALL)
+        if m:
+            info["title"] = re.sub(r"\s+", " ", m.group(1).strip())[:200]
+    except Exception:
+        pass
+    return info
+
+
+def grab_tls_info(ip, port, timeout=3):
+    """Извлекает subject/issuer/SAN/notAfter из TLS-сертификата."""
+    info = {"subject": "", "issuer": "", "san": [], "not_after": ""}
+
+    try:
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+
+        with socket.create_connection((ip, port), timeout=timeout) as sock:
+            with ctx.wrap_socket(sock, server_hostname=ip) as ssock:
+                der_cert = ssock.getpeercert(binary_form=True)
+
+        if not der_cert:
+            return info
+
+        try:
+            from cryptography import x509
+            from cryptography.x509.oid import NameOID
+
+            cert = x509.load_der_x509_certificate(der_cert)
+
+            try:
+                attrs = cert.subject.get_attributes_for_oid(NameOID.COMMON_NAME)
+                if attrs:
+                    info["subject"] = attrs[0].value
+            except Exception:
+                pass
+
+            try:
+                attrs = cert.issuer.get_attributes_for_oid(NameOID.COMMON_NAME)
+                if attrs:
+                    info["issuer"] = attrs[0].value
+            except Exception:
+                pass
+
+            try:
+                not_after = getattr(cert, "not_valid_after_utc", None)
+
+                if not_after is None:
+                    not_after = getattr(cert, "not_valid_after", None)
+
+                if not_after:
+                    info["not_after"] = not_after.strftime("%Y-%m-%d %H:%M:%S")
+            except Exception:
+                pass
+
+            try:
+                ext = cert.extensions.get_extension_for_class(
+                    x509.SubjectAlternativeName
+                )
+                info["san"] = ext.value.get_values_for_type(x509.DNSName)
+            except Exception:
+                pass
+
+        except Exception:
+            pass
+
+    except Exception:
+        pass
+
+    return info
+
+
+def grab_banner_simple(ip, port, timeout=2):
+    """Баннер для SSH/FTP/SMTP/VNC — просто читаем что прислали."""
+    try:
+        with socket.create_connection((ip, port), timeout=timeout) as s:
+            data = s.recv(1024)
+        return data.decode("utf-8", errors="replace").strip()[:200]
+    except Exception:
+        return ""
+
+
+def grab_ssdp(ip, timeout=2):
+    """SSDP M-SEARCH → парсим ответ (Location, Server, ST),
+    затем GET Location (UPnP XML) — модель, friendlyName, serialNumber.
+    """
+    result = {
+        "server": "", "location": "", "st": "",
+        "model": "", "friendly_name": "", "manufacturer": "",
+        "serial": "", "udn": "",
+    }
+    try:
+        msg = (
+            "M-SEARCH * HTTP/1.1\r\n"
+            "HOST: 239.255.255.250:1900\r\n"
+            "MAN: \"ssdp:discover\"\r\n"
+            "MX: 2\r\n"
+            "ST: upnp:rootdevice\r\n"
+            "\r\n"
+        ).encode()
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.settimeout(timeout)
+        try:
+            s.sendto(msg, (ip, 1900))
+            data, _ = s.recvfrom(4096)
+        finally:
+            s.close()
+        text = data.decode("utf-8", errors="replace")
+        for line in text.splitlines():
+            l = line.lower()
+            if l.startswith("server:"):
+                result["server"] = line.split(":", 1)[1].strip()
+            elif l.startswith("location:"):
+                result["location"] = line.split(":", 1)[1].strip()
+            elif l.startswith("st:"):
+                result["st"] = line.split(":", 1)[1].strip()
+    except Exception:
+        return result
+
+    if result["location"]:
+        try:
+            import urllib.request
+            from urllib.parse import urlparse
+
+            # Location приходит из недоверенного ответа устройства:
+            # читать по нему локальные file:/// и подобные URL нельзя.
+            if urlparse(result["location"]).scheme.lower() not in ("http", "https"):
+                raise ValueError("SSDP Location: поддерживаются только HTTP(S)")
+
+            with urllib.request.urlopen(result["location"],
+                                        timeout=timeout) as resp:
+                xml = resp.read(8192).decode("utf-8", errors="replace")
+            for tag, key in [
+                ("modelName",    "model"),
+                ("friendlyName", "friendly_name"),
+                ("manufacturer", "manufacturer"),
+                ("serialNumber", "serial"),
+                ("UDN",          "udn"),
+            ]:
+                m = re.search(rf"<{tag}[^>]*>(.*?)</{tag}>", xml,
+                              re.IGNORECASE | re.DOTALL)
+                if m:
+                    result[key] = m.group(1).strip()[:200]
+        except Exception:
+            pass
+    return result
+
+
+def ping_ttl(ip, timeout=1.0):
+    """Возвращает TTL из ICMP-ответа (через Scapy). None при недоступности."""
+    try:
+        from scapy.all import IP, ICMP, sr1
+        reply = sr1(IP(dst=ip) / ICMP(), timeout=timeout, verbose=False)
+        if reply and reply.haslayer(IP):
+            return reply[IP].ttl
+    except Exception:
+        pass
+    return None
+
+
+def ttl_to_os(ttl):
+    """Грубая оценка ОС по TTL (стандартные значения 64/128/255)."""
+    if ttl is None:
+        return ""
+    if ttl <= 64:
+        return "Linux/Unix"
+    if ttl <= 128:
+        return "Windows"
+    if ttl <= 255:
+        return "Network device / Unix"
+    return ""
+
+
+def gather_banners(ip, open_ports, timeout=2):
+    """Собирает баннеры со всех открытых портов + SSDP + TTL.
+
+    Возвращает dict:
+        http    {port: {server, title, auth_realm}}
+        tls     {port: {subject, issuer, san, not_after}}
+        simple  {port: "строка баннера"}
+        ssdp    {…} | None
+        ttl     int | None
+        os_guess str
+    """
+    banners = {
+        "http":     {},
+        "tls":      {},
+        "simple":   {},
+        "ssdp":     None,
+        "ttl":      None,
+        "os_guess": "",
+    }
+    ports = [p["port"] for p in open_ports if isinstance(p, dict)]
+
+    # HTTP
+    for port in ports:
+        if port in (80, 8000, 8080, 8888):
+            info = grab_http_info(ip, port, timeout)
+            if any(info.values()):
+                banners["http"][port] = info
+
+    # HTTPS / TLS
+    for port in ports:
+        if port in (443, 8443, 9443):
+            info = grab_tls_info(ip, port, timeout)
+            if any(info.values()):
+                banners["tls"][port] = info
+
+    # Простые баннеры (SSH/FTP/SMTP/VNC/MySQL)
+    for port in ports:
+        if port in (21, 22, 25, 110, 143, 587, 993, 995, 3306, 5900):
+            b = grab_banner_simple(ip, port, timeout)
+            if b:
+                banners["simple"][port] = b
+
+    # SSDP — независимо от портов
+    try:
+        ssdp = grab_ssdp(ip, timeout)
+        if any(v for v in ssdp.values()):
+            banners["ssdp"] = ssdp
+    except Exception:
+        pass
+
+    # TTL (ICMP)
+    try:
+        ttl = ping_ttl(ip, timeout)
+        banners["ttl"] = ttl
+        banners["os_guess"] = ttl_to_os(ttl)
+    except Exception:
+        pass
+
+    return banners
+
+
+def format_banners_for_excel(banners):
+    """Сжимает словарь баннеров в короткие строки для Excel-столбцов."""
+    if not banners:
+        return {
+            "http": "", "tls": "", "simple": "",
+            "ssdp": "", "ttl": "", "os_guess": "",
+        }
+    out = {}
+
+    http_parts = []
+    for port, info in banners.get("http", {}).items():
+        bits = []
+        if info.get("server"):     bits.append(f"Server={info['server']}")
+        if info.get("title"):      bits.append(f"Title={info['title']}")
+        if info.get("auth_realm"):
+            bits.append(f"Auth={info['auth_realm'][:60]}")
+        http_parts.append(f"{port}: " + "; ".join(bits))
+    out["http"] = " | ".join(http_parts)
+
+    tls_parts = []
+    for port, info in banners.get("tls", {}).items():
+        bits = []
+        if info.get("subject"):   bits.append(f"CN={info['subject']}")
+        if info.get("issuer"):    bits.append(f"Issuer={info['issuer']}")
+        if info.get("san"):
+            bits.append("SAN=" + ",".join(info["san"][:3]))
+        if info.get("not_after"): bits.append(f"до {info['not_after']}")
+        tls_parts.append(f"{port}: " + "; ".join(bits))
+    out["tls"] = " | ".join(tls_parts)
+
+    simple_parts = []
+    for port, b in banners.get("simple", {}).items():
+        line = b.replace("\r", "").replace("\n", " ")[:100]
+        simple_parts.append(f"{port}: {line}")
+    out["simple"] = " | ".join(simple_parts)
+
+    ssdp = banners.get("ssdp")
+    if ssdp:
+        bits = []
+        for key, label in [
+            ("friendly_name", "Name"),
+            ("model",         "Model"),
+            ("manufacturer",  "Mfr"),
+            ("server",        "Server"),
+            ("serial",        "SN"),
+            ("location",      "Location"),
+        ]:
+            if ssdp.get(key):
+                bits.append(f"{label}={ssdp[key]}")
+        out["ssdp"] = "; ".join(bits)
+    else:
+        out["ssdp"] = ""
+
+    ttl = banners.get("ttl")
+    out["ttl"] = str(ttl) if ttl is not None else ""
+    out["os_guess"] = banners.get("os_guess", "")
+    return out
+
+
+# ---------- SNMP v2c ----------
+_SNMP_OIDS = [
+    (".1.3.6.1.2.1.1.1.0", "sysDescr"),
+    (".1.3.6.1.2.1.1.5.0", "sysName"),
+    (".1.3.6.1.2.1.1.2.0", "sysObjectID"),
+    (".1.3.6.1.2.1.1.6.0", "sysLocation"),
+    (".1.3.6.1.2.1.1.3.0", "sysUpTime"),
+]
+
+
+def snmp_probe(ip, communities=("public", "private", ""), timeout=2):
+    """SNMP v2c через `snmpget` (subprocess).
+
+    Пробует community по очереди. Возвращает dict с полями
+        sysDescr, sysName, sysObjectID, sysLocation, sysUpTime, community
+    или None, если snmpget недоступен / устройство не отвечает.
+    """
+    if not HAS_SNMPGET:
+        return None
+
+    oids = [oid for oid, _ in _SNMP_OIDS]
+    oid_map = dict(_SNMP_OIDS)
+
+    for community in communities:
+        if not community:
+            continue
+        try:
+            proc = subprocess.run(
+                ["snmpget", "-v2c", "-On",
+                 f"-c{community}", f"-t{timeout}", "-r0",
+                 ip] + oids,
+                capture_output=True, text=True, timeout=timeout + 3,
+                errors="replace",
+            )
+        except (subprocess.TimeoutExpired, Exception):
+            return None
+
+        if proc.returncode != 0 or not proc.stdout:
+            continue
+
+        result = {}
+        for line in proc.stdout.splitlines():
+            if " = " not in line:
+                continue
+            key_part, _, value_part = line.partition(" = ")
+            key_part = key_part.strip()
+            if key_part not in oid_map:
+                continue
+            key = oid_map[key_part]
+
+            value = value_part
+            for prefix in ("STRING:", "Hex-STRING:", "INTEGER:", "Timeticks:",
+                           "OID:", "Gauge32:", "Counter32:", "Counter64:",
+                           "IpAddress:", "Network Address:", "Opaque:"):
+                if value.startswith(prefix):
+                    value = value[len(prefix):].strip()
+                    break
+            if value.startswith('"') and value.endswith('"'):
+                value = value[1:-1]
+            if not value or "No Such Object" in value:
+                continue
+            result[key] = value[:200]
+
+        if result:
+            result["community"] = community
+            return result
+
+    return None
+
+
+def format_snmp_for_excel(snmp):
+    """SNMP-данные → короткая строка для Excel-столбца «SNMP»."""
+    if not snmp:
+        return ""
+    parts = []
+    if snmp.get("sysDescr"):
+        parts.append(f"Descr: {snmp['sysDescr'][:100]}")
+    if snmp.get("sysName"):
+        parts.append(f"Name: {snmp['sysName']}")
+    if snmp.get("sysLocation"):
+        parts.append(f"Loc: {snmp['sysLocation'][:60]}")
+    if snmp.get("sysObjectID"):
+        parts.append(f"OID: {snmp['sysObjectID']}")
+    return "; ".join(parts)
+
+
+# ---------- SMB / CIFS ----------
+def smb_probe(ip, timeout=3):
+    """SMB-проба через impacket (анонимно).
+
+    Возвращает dict с полями:
+        server_name  — NetBIOS-имя сервера
+        domain       — домен (если удалось получить)
+        os           — строка ОС (Windows 10, Server 2019…)
+        shares       — список SMB-шар (часто пустой на анонимных)
+    или None, если подключиться не удалось.
+    """
+    if not HAS_IMPACKET:
+        return None
+
+    result = {}
+    conn = None
+    try:
+        conn = _SMBConnection("*SMBSERVER", ip, sess_port=445, timeout=timeout)
+
+        for getter, key in [
+            ("getServerName",   "server_name"),
+            ("getServerDomain", "domain"),
+            ("getServerOS",     "os"),
+        ]:
+            try:
+                v = getattr(conn, getter)() or ""
+                if v:
+                    result[key] = str(v).strip()
+            except Exception:
+                pass
+
+        # Список шар — часто access denied на анонимных подключениях
+        try:
+            shares_raw = conn.listShares()
+            share_list = []
+            for share in shares_raw:
+                try:
+                    name = share["shi1_netname"]
+                    if isinstance(name, bytes):
+                        name = name.decode("utf-8", errors="ignore")
+                    name = name.rstrip("\x00").strip()
+                    remark = share.get("shi1_remark", "")
+                    if isinstance(remark, bytes):
+                        remark = remark.decode("utf-8", errors="ignore")
+                    remark = remark.rstrip("\x00").strip()
+                    if name:
+                        share_list.append(
+                            f"{name}" + (f" ({remark})" if remark else "")
+                        )
+                except Exception:
+                    continue
+            if share_list:
+                result["shares"] = share_list[:15]
+        except Exception:
+            pass
+    except Exception:
+        return None
+    finally:
+        if conn is not None:
+            try:
+                conn.logoff()
+            except Exception:
+                pass
+
+    return result if result else None
+
+
+def format_smb_for_excel(smb):
+    """SMB-данные → короткая строка для Excel-столбца «SMB»."""
+    if not smb:
+        return ""
+    parts = []
+    if smb.get("server_name"):
+        parts.append(f"NetBIOS: {smb['server_name']}")
+    if smb.get("domain"):
+        parts.append(f"Domain: {smb['domain']}")
+    if smb.get("os"):
+        parts.append(f"OS: {smb['os'][:60]}")
+    if smb.get("shares"):
+        shares_str = ", ".join(smb["shares"][:5])
+        if len(smb["shares"]) > 5:
+            shares_str += f" (+{len(smb['shares']) - 5})"
+        parts.append(f"Shares: {shares_str}")
+    return "; ".join(parts)
+
+
+# ---------- Быстрая самопроверка ----------
+if __name__ == "__main__":
+    print(f"HAS_HOSTLENS      = {HAS_HOSTLENS}")
+    print(f"HAS_MAC_VENDOR    = {HAS_MAC_VENDOR}")
+    print(f"HAS_SNMPGET       = {HAS_SNMPGET}")
+    print(f"HAS_IMPACKET      = {HAS_IMPACKET}")
+    print(f"PowerShell        = {_find_powershell() or 'НЕ НАЙДЕН'}")
+
+    # Форматтеры на пустых данных
+    b = format_banners_for_excel({})
+    assert b == {"http": "", "tls": "", "simple": "",
+                 "ssdp": "", "ttl": "", "os_guess": ""}
+    print("[✓] format_banners_for_excel({}) — OK")
+
+    assert format_snmp_for_excel(None) == ""
+    assert format_snmp_for_excel({}) == ""
+    assert "Descr: Test" in format_snmp_for_excel(
+        {"sysDescr": "Test Router", "sysName": "r1"}
+    )
+    print("[✓] format_snmp_for_excel — OK")
+
+    assert format_smb_for_excel(None) == ""
+    assert "NetBIOS: SRV01" in format_smb_for_excel(
+        {"server_name": "SRV01", "shares": ["C$", "IPC$"]}
+    )
+    print("[✓] format_smb_for_excel — OK")
+
+    # TTL → OS
+    assert ttl_to_os(64) == "Linux/Unix"
+    assert ttl_to_os(128) == "Windows"
+    assert ttl_to_os(None) == ""
+    print("[✓] ttl_to_os — OK")
+
+    # Форматтеры баннеров на реалистичном примере
+    demo = {
+        "http": {"80": {"server": "nginx", "title": "Welcome",
+                        "auth_realm": ""}},
+        "tls":  {"443": {"subject": "example.local",
+                         "issuer": "Example CA",
+                         "san": ["example.local", "www.example.local"],
+                         "not_after": "Dec 31 23:59:59 2027 GMT"}},
+        "simple": {"22": "SSH-2.0-OpenSSH_9.6p1", "5900": "RFB 003.008"},
+        "ssdp": {"friendly_name": "Printer", "model": "LaserJet 4100"},
+        "ttl": 64,
+        "os_guess": "Linux/Unix",
+    }
+    out = format_banners_for_excel(demo)
+    assert "Server=nginx" in out["http"]
+    assert "CN=example.local" in out["tls"]
+    assert "SSH-2.0-OpenSSH_9.6p1" in out["simple"]
+    assert "Model=LaserJet 4100" in out["ssdp"]
+    assert out["ttl"] == "64"
+    print("[✓] format_banners_for_excel (реалистичный пример) — OK")
+
+    print("\nВсе проверки enrichment.py пройдены.")

@@ -1,0 +1,40 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+
+# Виртуальные окружения
+.venv/
+venv/
+env/
+.idea/
+
+# Локальная конфигурация
+config.toml
+
+# Состояние NetworkCheck
+known_devices.json
+scan_history.json
+
+# Отчёты
+network_report.xlsx
+dashboard.html
+*.log
+
+# Каталоги
+logs/
+reports/
+data/
+
+# База данных NetworkCheck
+*.db
+ncheck.db
+
+# Экспорт активов
+assets.csv
+assets.json
+
+UPDATE_PLAN.md

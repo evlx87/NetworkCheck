@@ -1,0 +1,405 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+NetworkCheck — административные команды.
+
+Команды:
+    ncheck db init
+    ncheck db status
+    ncheck db migrate
+
+    ncheck assets list
+    ncheck assets show <target>
+    ncheck assets edit <target>
+    ncheck assets export
+"""
+
+import argparse
+import csv
+import json
+import sys
+from pathlib import Path
+
+from ncheck import db
+from ncheck import assets as assets_mod
+from ncheck.config import (
+    DB_FILE,
+    KNOWN_DEVICES_FILE,
+)
+from ncheck.state import load_known_devices
+
+
+TABLE_COLUMNS = [
+    "id",
+    "ip",
+    "hostname",
+    "friendly_name",
+    "device_type",
+    "inventory_number",
+    "location",
+    "responsible_person",
+    "usage_status",
+    "last_seen",
+]
+
+
+def _cell(value):
+    """Безопасное преобразование значения ячейки в строку."""
+    if value is None:
+        return ""
+    return str(value)
+
+
+def _print_table(rows, columns):
+    """Простой табличный вывод."""
+    data = [dict(row) for row in rows]
+
+    if not data:
+        print("Нет данных.")
+        return
+
+    widths = {}
+
+    for col in columns:
+        widths[col] = len(col)
+
+        for row in data:
+            widths[col] = max(widths[col], len(_cell(row.get(col))))
+
+    header = " | ".join(col.ljust(widths[col]) for col in columns)
+    separator = "-+-".join("-" * widths[col] for col in columns)
+
+    print(header)
+    print(separator)
+
+    for row in data:
+        print(" | ".join(_cell(row.get(col)).ljust(widths[col]) for col in columns))
+
+
+# ---------- db ----------
+def cmd_db_init(args):
+    db.init_db()
+    print(f"[+] База данных инициализирована: {DB_FILE}")
+    return 0
+
+
+def cmd_db_status(args):
+    db_path = db.get_db_path()
+
+    print(f"Файл БД: {db_path}")
+
+    if not db_path.exists():
+        print("База данных ещё не создана.")
+        print("Создайте командой: ncheck db init")
+        return 0
+
+    conn = db.get_connection()
+
+    try:
+        tables = [
+            "devices",
+            "mac_addresses",
+            "assets",
+            "labels",
+            "events",
+            "scan_runs",
+            "scan_devices",
+        ]
+
+        counts = db.table_counts(conn, tables)
+
+        print("\nТаблицы:")
+
+        for table, count in counts.items():
+            print(f"  {table:<15} : {count}")
+
+    finally:
+        conn.close()
+
+    return 0
+
+
+def cmd_db_migrate(args):
+    known = load_known_devices(args.known_file)
+
+    if not known:
+        print(f"[i] В файле {args.known_file} нет устройств.")
+        return 0
+
+    count = db.migrate_known_devices_to_db(known)
+
+    print(f"[+] Миграция завершена.")
+    print(f"[+] Устройств перенесено: {count}")
+    print(f"[+] База данных: {DB_FILE}")
+
+    return 0
+
+
+# ---------- assets ----------
+def cmd_assets_list(args):
+    db.ensure_db()
+    conn = db.get_connection()
+
+    try:
+        rows = assets_mod.list_assets(
+            conn,
+            search=args.search,
+            status=args.status,
+            location=args.location,
+            responsible=args.responsible,
+            category=args.category,
+            unregistered=args.unregistered,
+        )
+
+        if args.format == "json":
+            print(json.dumps([dict(r) for r in rows], ensure_ascii=False, indent=2))
+        else:
+            _print_table(rows, TABLE_COLUMNS)
+
+    finally:
+        conn.close()
+
+    return 0
+
+
+def cmd_assets_show(args):
+    db.ensure_db()
+    conn = db.get_connection()
+
+    try:
+        device = assets_mod.find_device(conn, args.target)
+
+        if not device:
+            print(f"[!] Устройство не найдено: {args.target}")
+            return 1
+
+        asset = assets_mod.get_asset(conn, device["id"])
+
+        print(json.dumps(dict(asset), ensure_ascii=False, indent=2))
+
+    finally:
+        conn.close()
+
+    return 0
+
+
+def cmd_assets_edit(args):
+    db.ensure_db()
+    conn = db.get_connection()
+
+    try:
+        device = assets_mod.find_device(conn, args.target)
+
+        if not device:
+            print(f"[!] Устройство не найдено: {args.target}")
+            return 1
+
+        fields = {}
+
+        for field in assets_mod.ASSET_FIELDS:
+            value = getattr(args, field, None)
+
+            if value is not None:
+                fields[field] = value
+
+        if not fields:
+            print("[i] Не указано ни одного поля для обновления.")
+            print("Используйте --help для списка доступных параметров.")
+            return 1
+
+        assets_mod.set_asset(conn, device["id"], fields)
+
+        asset = assets_mod.get_asset(conn, device["id"])
+
+        print(f"[+] Актив обновлён для устройства: {device['current_ip']}")
+        print(json.dumps(dict(asset), ensure_ascii=False, indent=2))
+
+    finally:
+        conn.close()
+
+    return 0
+
+
+def cmd_assets_export(args):
+    db.ensure_db()
+    conn = db.get_connection()
+
+    try:
+        rows = assets_mod.list_assets(
+            conn,
+            search=args.search,
+            status=args.status,
+            location=args.location,
+            responsible=args.responsible,
+            category=args.category,
+            unregistered=args.unregistered,
+        )
+
+        output = args.output
+
+        if not output:
+            output = "assets.json" if args.format == "json" else "assets.csv"
+
+        output_path = Path(output)
+
+        if output_path.parent and not output_path.parent.exists():
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+
+        if args.format == "json":
+            with open(output_path, "w", encoding="utf-8") as f:
+                json.dump(
+                    [dict(r) for r in rows],
+                    f,
+                    ensure_ascii=False,
+                    indent=2,
+                )
+        else:
+            with open(output_path, "w", encoding="utf-8-sig", newline="") as f:
+                writer = csv.DictWriter(
+                    f,
+                    fieldnames=assets_mod.LIST_FIELDS,
+                    extrasaction="ignore",
+                )
+
+                writer.writeheader()
+
+                for row in rows:
+                    writer.writerow(dict(row))
+
+        print(f"[+] Экспорт завершён: {output_path}")
+
+    finally:
+        conn.close()
+
+    return 0
+
+
+# ---------- parser ----------
+def add_asset_filters(parser):
+    """Общие фильтры для list/export."""
+    parser.add_argument("--search", help="Поиск по любым полям")
+    parser.add_argument("--status", help="Статус устройства")
+    parser.add_argument("--location", help="Расположение")
+    parser.add_argument("--responsible", help="Ответственный")
+    parser.add_argument("--category", help="Категория устройства")
+    parser.add_argument(
+        "--unregistered",
+        action="store_true",
+        help="Только устройства без инвентарного номера",
+    )
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(
+        prog="ncheck",
+        description="Административные команды NetworkCheck: база данных и активы.",
+    )
+
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    # ---------- db ----------
+    db_parser = sub.add_parser("db", help="Работа с базой данных")
+    db_sub = db_parser.add_subparsers(dest="db_command", required=True)
+
+    db_sub.add_parser("init", help="Создать схему базы данных")
+    db_sub.add_parser("status", help="Показать состояние базы данных")
+
+    db_migrate = db_sub.add_parser(
+        "migrate",
+        help="Миграция known_devices.json в SQLite",
+    )
+    db_migrate.add_argument(
+        "--known-file",
+        default=KNOWN_DEVICES_FILE,
+        help="Путь к known_devices.json",
+    )
+
+    # ---------- assets ----------
+    assets_parser = sub.add_parser("assets", help="Работа с активами")
+    assets_sub = assets_parser.add_subparsers(dest="assets_command", required=True)
+
+    # assets list
+    assets_list = assets_sub.add_parser("list", help="Список активов")
+    add_asset_filters(assets_list)
+    assets_list.add_argument(
+        "--format",
+        choices=["table", "json"],
+        default="table",
+        help="Формат вывода",
+    )
+
+    # assets show
+    assets_show = assets_sub.add_parser("show", help="Показать актив")
+    assets_show.add_argument(
+        "target",
+        help="ID, IP или MAC устройства",
+    )
+
+    # assets edit
+    assets_edit = assets_sub.add_parser("edit", help="Редактировать актив")
+    assets_edit.add_argument(
+        "target",
+        help="ID, IP или MAC устройства",
+    )
+
+    assets_edit.add_argument("--inventory-number", dest="inventory_number")
+    assets_edit.add_argument("--location", dest="location")
+    assets_edit.add_argument("--room", dest="room")
+    assets_edit.add_argument("--department", dest="department")
+    assets_edit.add_argument("--responsible", dest="responsible_person")
+    assets_edit.add_argument("--category", dest="device_category")
+    assets_edit.add_argument("--usage-status", dest="usage_status")
+    assets_edit.add_argument("--purchase-date", dest="purchase_date")
+    assets_edit.add_argument("--writeoff-date", dest="writeoff_date")
+    assets_edit.add_argument("--notes", dest="notes")
+
+    # assets export
+    assets_export = assets_sub.add_parser("export", help="Экспорт активов")
+    add_asset_filters(assets_export)
+    assets_export.add_argument(
+        "--format",
+        choices=["csv", "json"],
+        default="csv",
+        help="Формат экспорта",
+    )
+    assets_export.add_argument(
+        "--output",
+        help="Имя выходного файла",
+    )
+
+    return parser
+
+
+def main(argv=None):
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    if args.command == "db":
+        if args.db_command == "init":
+            return cmd_db_init(args)
+
+        if args.db_command == "status":
+            return cmd_db_status(args)
+
+        if args.db_command == "migrate":
+            return cmd_db_migrate(args)
+
+    if args.command == "assets":
+        if args.assets_command == "list":
+            return cmd_assets_list(args)
+
+        if args.assets_command == "show":
+            return cmd_assets_show(args)
+
+        if args.assets_command == "edit":
+            return cmd_assets_edit(args)
+
+        if args.assets_command == "export":
+            return cmd_assets_export(args)
+
+    parser.print_help()
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

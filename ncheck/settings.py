@@ -1,0 +1,312 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+NetworkCheck — загрузка конфигурации.
+
+Поддерживаются:
+• встроенные значения по умолчанию;
+• файл config.toml;
+• переменные окружения;
+• явное указание файла конфигурации через NCHECK_CONFIG.
+
+Приоритет:
+    встроенные значения -> config.toml -> переменные окружения
+
+Аргументы CLI имеют приоритет над конфигурацией, так как передаются
+в argparse отдельно.
+"""
+
+import copy
+import os
+from pathlib import Path
+
+try:
+    import tomllib
+except ModuleNotFoundError:
+    try:
+        import tomli as tomllib
+    except ModuleNotFoundError:
+        tomllib = None
+
+
+DEFAULT_CONFIG = {
+    "scan": {
+        "subnet": "172.30.96.0/20",
+        "passive_timeout": 0,
+        "ports": "1-1000",
+        "nmap_args": "-T4 -sS",
+        "inspect_ports": "1-65535",
+        "enrich_mode": "fast",
+    },
+    "storage": {
+        "history_file": "scan_history.json",
+        "known_devices_file": "known_devices.json",
+        "logs_dir": "logs",
+        "database": "ncheck.db",
+    },
+    "reports": {
+        "default_excel": "network_report.xlsx",
+    },
+    "server": {
+        "host": "127.0.0.1",
+        "port": 8080,
+        "scan_interval_seconds": 600,
+        "agent_stale_after_seconds": 900,
+        "auto_scan": True,
+        "report_history_limit": 100,
+    },
+    "retention": {
+        "known_retention_days": 90,
+    },
+    "limits": {
+        "chunk_size": 64,
+        "chunk_timeout": 1.0,
+        "hostname_timeout": 1,
+        "netbios_max_workers": 20,
+    },
+}
+
+
+_CONFIG = None
+_CONFIG_PATH = None
+
+
+def _merge(base, override):
+    """Рекурсивно объединяет словари.
+
+    Значения из override заменяют значения из base.
+    Вложенные словари объединяются.
+    """
+    result = copy.deepcopy(base)
+
+    for key, value in override.items():
+        if isinstance(value, dict) and isinstance(result.get(key), dict):
+            result[key] = _merge(result[key], value)
+        else:
+            result[key] = copy.deepcopy(value)
+
+    return result
+
+
+def _set_nested(cfg, path, value):
+    """Устанавливает значение во вложенном словаре.
+
+    Пример:
+        _set_nested(cfg, ("scan", "subnet"), "10.0.0.0/24")
+    """
+    node = cfg
+
+    for key in path[:-1]:
+        node = node.setdefault(key, {})
+
+    node[path[-1]] = value
+
+
+def _to_bool(value):
+    """Преобразует строку из переменной окружения в bool."""
+    return str(value).strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+        "y",
+    }
+
+
+def _apply_env(cfg):
+    """Применяет переменные окружения к конфигурации."""
+    mapping = {
+        "NCHECK_SUBNET": (("scan", "subnet"), str),
+        "NCHECK_PASSIVE_TIMEOUT": (("scan", "passive_timeout"), int),
+        "NCHECK_PORTS": (("scan", "ports"), str),
+        "NCHECK_NMAP_ARGS": (("scan", "nmap_args"), str),
+        "NCHECK_INSPECT_PORTS": (("scan", "inspect_ports"), str),
+        "NCHECK_ENRICH_MODE": (("scan", "enrich_mode"), str),
+
+        "NCHECK_HISTORY_FILE": (("storage", "history_file"), str),
+        "NCHECK_KNOWN_FILE": (("storage", "known_devices_file"), str),
+        "NCHECK_LOGS_DIR": (("storage", "logs_dir"), str),
+        "NCHECK_DB": (("storage", "database"), str),
+
+        "NCHECK_DEFAULT_REPORT": (("reports", "default_excel"), str),
+
+        "NCHECK_SERVER_HOST": (("server", "host"), str),
+        "NCHECK_SERVER_PORT": (("server", "port"), int),
+        "NCHECK_SERVER_SCAN_INTERVAL": (
+            ("server", "scan_interval_seconds"), int
+        ),
+        "NCHECK_SERVER_AGENT_STALE_AFTER": (
+            ("server", "agent_stale_after_seconds"), int
+        ),
+        "NCHECK_SERVER_AUTO_SCAN": (("server", "auto_scan"), _to_bool),
+        "NCHECK_SERVER_REPORT_HISTORY_LIMIT": (
+            ("server", "report_history_limit"), int
+        ),
+
+        "NCHECK_RETENTION_DAYS": (("retention", "known_retention_days"), int),
+
+        "NCHECK_CHUNK_SIZE": (("limits", "chunk_size"), int),
+        "NCHECK_CHUNK_TIMEOUT": (("limits", "chunk_timeout"), float),
+        "NCHECK_HOSTNAME_TIMEOUT": (("limits", "hostname_timeout"), int),
+        "NCHECK_NETBIOS_MAX_WORKERS": (("limits", "netbios_max_workers"), int),
+    }
+
+    for env_name, mapping_item in mapping.items():
+        if env_name not in os.environ:
+            continue
+
+        raw_value = os.environ[env_name]
+
+        if raw_value == "":
+            continue
+
+        path, caster = mapping_item
+
+        try:
+            value = caster(raw_value)
+        except Exception as e:
+            raise ValueError(
+                f"Переменная окружения {env_name} имеет некорректное значение: {raw_value!r}"
+            ) from e
+
+        _set_nested(cfg, path, value)
+
+    return cfg
+
+
+def find_config_file(explicit=None):
+    """Ищет файл конфигурации.
+
+    Порядок поиска:
+    1. Явно указанный путь.
+    2. Переменная окружения NCHECK_CONFIG.
+    3. ./config.toml
+    4. $CWD/config.toml
+    5. ~/.config/ncheck/config.toml
+
+    Возвращает Path или None.
+    Если explicit указан, но файл не найден — бросает FileNotFoundError.
+    """
+    # Явно переданный путь — не просто первый кандидат в цепочке fallback:
+    # пользователь ожидает ошибку, а не загрузку совсем другого конфига.
+    if explicit:
+        candidate = Path(explicit).expanduser()
+        try:
+            candidate = candidate.resolve()
+        except Exception:
+            candidate = Path(candidate)
+        if candidate.is_file():
+            return candidate
+        raise FileNotFoundError(f"Файл конфигурации не найден: {explicit}")
+
+    candidates = []
+
+    env_path = os.getenv("NCHECK_CONFIG")
+    if env_path:
+        candidates.append(Path(env_path).expanduser())
+
+    candidates.extend([
+        Path("config.toml"),
+        Path.cwd() / "config.toml",
+        Path.home() / ".config" / "ncheck" / "config.toml",
+    ])
+
+    seen = set()
+
+    for candidate in candidates:
+        try:
+            candidate = candidate.resolve()
+        except Exception:
+            candidate = Path(candidate)
+
+        if candidate in seen:
+            continue
+
+        seen.add(candidate)
+
+        if candidate.is_file():
+            return candidate
+
+    return None
+
+
+def load_config(path=None, force=False):
+    """Загружает конфигурацию.
+
+    Если конфигурация уже загружена и force=False, возвращает кэш.
+    """
+    global _CONFIG
+    global _CONFIG_PATH
+
+    if _CONFIG is not None and not force:
+        return _CONFIG
+
+    cfg = copy.deepcopy(DEFAULT_CONFIG)
+    cfg_path = find_config_file(path)
+
+    if cfg_path is not None:
+        if tomllib is None:
+            raise RuntimeError(
+                "Не найден модуль для чтения TOML. "
+                "Для Python < 3.11 установите: pip install tomli"
+            )
+
+        try:
+            with open(cfg_path, "rb") as fh:
+                file_cfg = tomllib.load(fh)
+        except Exception as e:
+            raise RuntimeError(
+                f"Не удалось разобрать файл конфигурации {cfg_path}: {e}"
+            ) from e
+
+        cfg = _merge(cfg, file_cfg)
+        _CONFIG_PATH = str(cfg_path)
+    else:
+        _CONFIG_PATH = None
+
+    cfg = _apply_env(cfg)
+
+    _CONFIG = cfg
+    return cfg
+
+
+def get_config():
+    """Возвращает текущую конфигурацию."""
+    return load_config()
+
+
+def config_path():
+    """Возвращает путь к использованному файлу конфигурации или None."""
+    if _CONFIG is None:
+        load_config()
+
+    return _CONFIG_PATH
+
+
+def get(dotted, default=None):
+    """Достаёт значение по строке вида 'scan.subnet'."""
+    cfg = get_config()
+    node = cfg
+
+    for part in dotted.split("."):
+        if not isinstance(node, dict) or part not in node:
+            return default
+
+        node = node[part]
+
+    return node
+
+
+def as_dict():
+    """Возвращает копию текущей конфигурации."""
+    return copy.deepcopy(get_config())
+
+
+# ---------- Быстрая самопроверка ----------
+if __name__ == "__main__":
+    import json
+
+    cfg = load_config(force=True)
+
+    print(f"Config file: {config_path() or 'built-in defaults'}")
+    print(json.dumps(cfg, ensure_ascii=False, indent=2))

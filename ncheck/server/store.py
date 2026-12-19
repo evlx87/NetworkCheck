@@ -1,0 +1,496 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Хранилище централизованного режима: агенты, токены и их отчёты."""
+
+import hashlib
+import json
+import secrets
+from datetime import datetime, timedelta, timezone
+
+from ncheck import __version__, db
+from ncheck.agent_schema import (
+    REPORT_SCHEMA_VERSION,
+    ReportValidationError,
+    validate_report_payload,
+)
+from ncheck.config import STATUS_OCCUPIED
+
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS agents (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    agent_id TEXT NOT NULL UNIQUE,
+    token_hash TEXT NOT NULL UNIQUE,
+    hostname TEXT NOT NULL DEFAULT '',
+    device_id INTEGER REFERENCES devices(id) ON DELETE SET NULL,
+    agent_version TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    last_seen TEXT,
+    last_ip TEXT,
+    latest_collected_at TEXT,
+    latest_inventory_json TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE INDEX IF NOT EXISTS idx_agents_device
+    ON agents(device_id);
+
+CREATE INDEX IF NOT EXISTS idx_agents_last_seen
+    ON agents(last_seen);
+
+CREATE TABLE IF NOT EXISTS agent_enrollment_tokens (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    token_hash TEXT NOT NULL UNIQUE,
+    label TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    max_uses INTEGER NOT NULL DEFAULT 1,
+    used_count INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS agent_reports (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    agent_pk INTEGER NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+    received_at TEXT NOT NULL,
+    collected_at TEXT NOT NULL,
+    schema_version INTEGER NOT NULL,
+    payload_json TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_agent_reports_agent
+    ON agent_reports(agent_pk, id DESC);
+"""
+
+
+class EnrollmentError(ValueError):
+    """Токен регистрации отсутствует, истёк или уже использован."""
+
+
+def _token_hash(token):
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def utc_now():
+    return datetime.now(timezone.utc).replace(microsecond=0)
+
+
+def iso_utc(value):
+    return value.astimezone(timezone.utc).isoformat(timespec="seconds")
+
+
+def parse_time(value):
+    if isinstance(value, datetime):
+        dt = value
+    else:
+        raw = str(value)
+        if raw.endswith("Z"):
+            raw = raw[:-1] + "+00:00"
+        dt = datetime.fromisoformat(raw)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def init_server_db(db_path=None):
+    """Создаёт базовую схему и дополнительные таблицы сервера."""
+    db.init_db(db_path)
+    conn = db.get_connection(db_path)
+    try:
+        conn.execute("PRAGMA journal_mode = WAL")
+        conn.executescript(SCHEMA)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def get_server_connection(db_path=None):
+    conn = db.get_connection(db_path)
+    conn.execute("PRAGMA busy_timeout = 10000")
+    return conn
+
+
+def create_enrollment_token(conn, label="", ttl_minutes=60, max_uses=1,
+                            now=None):
+    """Создаёт одноразовый/многоразовый токен регистрации агентов.
+
+    Возвращает (сырой_токен, expires_at). В БД хранится только SHA-256.
+    Сырой токен не сохраняется и показывается администратору один раз.
+    """
+    if ttl_minutes <= 0:
+        raise ValueError("ttl_minutes должен быть больше нуля")
+    if max_uses < 1:
+        raise ValueError("max_uses должен быть не меньше 1")
+
+    now_dt = parse_time(now) if now is not None else utc_now()
+    expires_dt = now_dt + timedelta(minutes=ttl_minutes)
+    raw_token = "enr_" + secrets.token_urlsafe(32)
+    conn.execute(
+        """
+        INSERT INTO agent_enrollment_tokens (
+            token_hash, label, created_at, expires_at, max_uses, used_count
+        ) VALUES (?, ?, ?, ?, ?, 0)
+        """,
+        (
+            _token_hash(raw_token),
+            str(label or "").strip()[:128],
+            iso_utc(now_dt),
+            iso_utc(expires_dt),
+            int(max_uses),
+        ),
+    )
+    conn.commit()
+    return raw_token, iso_utc(expires_dt)
+
+
+def enroll_agent(conn, enrollment_token, name="", remote_ip="", now=None):
+    """Обменивает токен регистрации на постоянный токен агента."""
+    if not isinstance(enrollment_token, str) or not enrollment_token:
+        raise EnrollmentError("Токен регистрации недействителен или истёк")
+
+    now_dt = parse_time(now) if now is not None else utc_now()
+    now_iso = iso_utc(now_dt)
+    token_hash = _token_hash(enrollment_token)
+
+    try:
+        row = conn.execute(
+            "SELECT * FROM agent_enrollment_tokens WHERE token_hash = ?",
+            (token_hash,),
+        ).fetchone()
+        if row is None:
+            raise EnrollmentError("Токен регистрации недействителен или истёк")
+        try:
+            expired = parse_time(row["expires_at"]) <= now_dt
+        except (TypeError, ValueError):
+            expired = True
+        if expired or row["used_count"] >= row["max_uses"]:
+            raise EnrollmentError("Токен регистрации недействителен или истёк")
+
+        with conn:
+            cur = conn.execute(
+                """
+                UPDATE agent_enrollment_tokens
+                SET used_count = used_count + 1
+                WHERE id = ? AND used_count < max_uses
+                """,
+                (row["id"],),
+            )
+            if cur.rowcount != 1:
+                raise EnrollmentError(
+                    "Токен регистрации недействителен или истёк"
+                )
+
+            agent_id = "agt_" + secrets.token_hex(8)
+            agent_token = "agnt_" + secrets.token_urlsafe(32)
+            conn.execute(
+                """
+                INSERT INTO agents (
+                    agent_id, token_hash, hostname, created_at,
+                    last_ip, agent_version
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    agent_id,
+                    _token_hash(agent_token),
+                    str(name or "").strip()[:255],
+                    now_iso,
+                    str(remote_ip or "")[:64],
+                    "",
+                ),
+            )
+    except EnrollmentError:
+        raise
+    except Exception:
+        conn.rollback()
+        raise
+
+    return {
+        "agent_id": agent_id,
+        "agent_token": agent_token,
+        "enrolled_at": now_iso,
+    }
+
+
+def authenticate_agent(conn, token):
+    """Возвращает запись агента по Bearer-токену или None."""
+    if not isinstance(token, str) or not token:
+        return None
+    return conn.execute(
+        "SELECT * FROM agents WHERE token_hash = ?",
+        (_token_hash(token),),
+    ).fetchone()
+
+
+def _valid_ipv4(value):
+    if not isinstance(value, str) or not value.strip():
+        return ""
+    try:
+        from ipaddress import IPv4Address
+
+        return str(IPv4Address(value.strip()))
+    except ValueError:
+        return ""
+
+
+def record_agent_report(conn, agent, payload, remote_ip="", history_limit=100,
+                        now=None):
+    """Сохраняет отчёт агента и обогащает таблицу devices.
+
+    Устройство ищется/создаётся через db.upsert_device: по MAC, затем по IP.
+    Сырые токены и пароли в БД не попадают.
+    """
+    if history_limit < 1:
+        raise ValueError("history_limit должен быть не меньше 1")
+    try:
+        validate_report_payload(payload)
+    except ReportValidationError:
+        raise
+
+    now_dt = parse_time(now) if now is not None else utc_now()
+    now_iso = iso_utc(now_dt)
+    inventory = payload["inventory"]
+    hostname = inventory["hostname"].strip()[:255]
+    agent_version = str(payload.get("agent_version") or "")[:64]
+
+    raw_macs = list(inventory.get("macs") or [])
+    for iface in inventory.get("network_interfaces") or []:
+        mac = iface.get("mac")
+        if mac and mac not in raw_macs:
+            raw_macs.append(mac)
+    macs = db._normalize_macs(raw_macs)
+
+    ip = _valid_ipv4(inventory.get("primary_ip")) or _valid_ipv4(remote_ip)
+
+    os_family = str(inventory.get("os_family") or "").strip().lower()
+    os_text = " ".join(
+        part.strip() for part in (
+            inventory.get("os_name"),
+            inventory.get("os_version"),
+        ) if isinstance(part, str) and part.strip()
+    )[:500]
+    device_type = ""
+    if os_family == "windows":
+        device_type = "windows_pc"
+    elif os_family == "linux":
+        device_type = "linux_server"
+
+    profile = {
+        "hostname": (inventory.get("fqdn")
+                     or inventory.get("hostname") or hostname)[:255],
+        "friendly_name": "",
+        "manufacturer": str(inventory.get("manufacturer") or "")[:255],
+        "device_type": device_type,
+        "model": str(inventory.get("model") or "")[:255],
+        "os": os_text,
+        "confidence": 0.95 if device_type else 0.80,
+    }
+
+    payload_json = json.dumps(payload, ensure_ascii=False)
+    inventory_json = json.dumps(inventory, ensure_ascii=False)
+
+    device_id = None
+    try:
+        with conn:
+            if ip:
+                device_id = db.upsert_device(
+                    conn,
+                    ip=ip,
+                    macs=macs,
+                    profile=profile,
+                    status=STATUS_OCCUPIED,
+                    timestamp=now_iso,
+                )
+
+            conn.execute(
+                """
+                UPDATE agents
+                SET hostname = ?,
+                    device_id = COALESCE(?, device_id),
+                    agent_version = CASE
+                        WHEN ? != '' THEN ? ELSE agent_version END,
+                    last_seen = ?,
+                    last_ip = ?,
+                    latest_collected_at = ?,
+                    latest_inventory_json = ?
+                WHERE id = ?
+                """,
+                (
+                    hostname,
+                    device_id,
+                    agent_version,
+                    agent_version,
+                    now_iso,
+                    ip or str(remote_ip or "")[:64],
+                    payload["collected_at"],
+                    inventory_json,
+                    agent["id"],
+                ),
+            )
+            conn.execute(
+                """
+                INSERT INTO agent_reports (
+                    agent_pk, received_at, collected_at,
+                    schema_version, payload_json
+                ) VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    agent["id"],
+                    now_iso,
+                    payload["collected_at"],
+                    REPORT_SCHEMA_VERSION,
+                    payload_json,
+                ),
+            )
+            conn.execute(
+                """
+                DELETE FROM agent_reports
+                WHERE agent_pk = ?
+                  AND id NOT IN (
+                      SELECT id FROM agent_reports
+                      WHERE agent_pk = ?
+                      ORDER BY id DESC
+                      LIMIT ?
+                  )
+                """,
+                (agent["id"], agent["id"], int(history_limit)),
+            )
+    except Exception:
+        conn.rollback()
+        raise
+
+    return {
+        "accepted": True,
+        "agent_id": agent["agent_id"],
+        "device_id": device_id,
+        "received_at": now_iso,
+    }
+
+
+def list_agents(conn, stale_after_seconds=900, now=None):
+    """Возвращает агентов с расшифрованным последним инвентарём и статусом."""
+    now_dt = parse_time(now) if now is not None else utc_now()
+    rows = conn.execute(
+        """
+        SELECT * FROM agents
+        ORDER BY COALESCE(last_seen, created_at) DESC, id DESC
+        """
+    ).fetchall()
+
+    result = []
+    for row in rows:
+        inventory = {}
+        try:
+            loaded = json.loads(row["latest_inventory_json"] or "{}")
+            if isinstance(loaded, dict):
+                inventory = loaded
+        except (TypeError, ValueError):
+            inventory = {}
+
+        status = "pending"
+        if row["last_seen"]:
+            try:
+                age = now_dt - parse_time(row["last_seen"])
+                status = ("online" if age.total_seconds() <= stale_after_seconds
+                          else "offline")
+            except (TypeError, ValueError, OverflowError):
+                status = "offline"
+
+        result.append({
+            "agent_id": row["agent_id"],
+            "hostname": row["hostname"],
+            "device_id": row["device_id"],
+            "agent_version": row["agent_version"],
+            "created_at": row["created_at"],
+            "last_seen": row["last_seen"],
+            "last_ip": row["last_ip"],
+            "latest_collected_at": row["latest_collected_at"],
+            "status": status,
+            "inventory": inventory,
+        })
+    return result
+
+
+def list_devices(conn):
+    """Устройства из общей базы с данными активов для дашборда."""
+    rows = conn.execute(
+        """
+        SELECT
+            d.id,
+            d.current_ip AS ip,
+            d.primary_mac AS mac,
+            d.hostname,
+            d.friendly_name,
+            d.manufacturer,
+            d.device_type,
+            d.model,
+            d.os,
+            d.confidence,
+            d.status,
+            d.first_seen,
+            d.last_seen,
+            a.inventory_number,
+            a.location,
+            a.responsible_person
+        FROM devices d
+        LEFT JOIN assets a ON a.device_id = d.id
+        ORDER BY
+            CASE WHEN d.status IN ('занят', 'конфликт') THEN 0 ELSE 1 END,
+            CASE WHEN d.current_ip IS NULL OR d.current_ip = '' THEN 1 ELSE 0 END,
+            d.last_seen DESC,
+            d.id
+        """
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def list_scan_runs(conn, limit=20):
+    limit = max(1, min(int(limit), 100))
+    rows = conn.execute(
+        """
+        SELECT id, started_at, finished_at, subnet, mode, total_hosts,
+               online_count, offline_count, conflict_count, duration_sec
+        FROM scan_runs
+        ORDER BY id DESC
+        LIMIT ?
+        """,
+        (limit,),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def build_overview(conn, stale_after_seconds=900, now=None):
+    """Сводка для KPI-карточек дашборда."""
+    now_dt = parse_time(now) if now is not None else utc_now()
+    agents = list_agents(conn, stale_after_seconds, now=now_dt)
+    agent_counts = {"total": len(agents), "online": 0, "offline": 0,
+                    "pending": 0}
+    for agent in agents:
+        agent_counts[agent["status"]] = agent_counts.get(agent["status"], 0) + 1
+
+    status_rows = conn.execute(
+        "SELECT status, COUNT(*) AS cnt FROM devices GROUP BY status"
+    ).fetchall()
+    by_status = {row["status"] or "": row["cnt"] for row in status_rows}
+    total_devices = sum(by_status.values())
+    online_devices = by_status.get("занят", 0) + by_status.get("конфликт", 0)
+    offline_devices = by_status.get("не в сети", 0)
+
+    scan_total = conn.execute("SELECT COUNT(*) FROM scan_runs").fetchone()[0]
+    last_scan_row = conn.execute(
+        "SELECT * FROM scan_runs ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    last_scan = dict(last_scan_row) if last_scan_row else None
+
+    return {
+        "time": iso_utc(now_dt),
+        "version": __version__,
+        "devices": {
+            "total": total_devices,
+            "online": online_devices,
+            "offline": offline_devices,
+            "conflict": by_status.get("конфликт", 0),
+        },
+        "agents": agent_counts,
+        "scans": {
+            "total": scan_total,
+            "last": last_scan,
+        },
+    }
