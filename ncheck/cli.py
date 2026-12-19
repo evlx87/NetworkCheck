@@ -67,6 +67,7 @@ from ncheck.enrichment import (
 def _build_parser():
     """Собирает argparse. Вынесено отдельно — удобно тестировать/документировать."""
     parser = argparse.ArgumentParser(
+        prog="ncheck",
         description="Сканер сети: ARP + пассивное обнаружение + порты + профили "
                     "устройств, Excel/JSON/HTML-отчёт, сравнение с прошлым "
                     "запуском, режим инспекции IP."

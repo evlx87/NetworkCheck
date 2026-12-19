@@ -276,11 +276,13 @@ class CliTests(unittest.TestCase):
         from ncheck import __version__
 
         parser = cli._build_parser()
+        # Имя программы фиксировано, чтобы `python -m ncheck --version` печатал `ncheck 2.1.0.dev1`, а не `__main__.py ...`.
+        self.assertEqual(parser.prog, "ncheck")
         with redirect_stdout(io.StringIO()) as out:
             with self.assertRaises(SystemExit) as raised:
                 parser.parse_args(["--version"])
         self.assertEqual(raised.exception.code, 0)
-        self.assertEqual(out.getvalue().strip(), f"{parser.prog} {__version__}")
+        self.assertEqual(out.getvalue().strip(), f"ncheck {__version__}")
 
     @unittest.skipIf(os.name == "nt", "проверка ветки geteuid для POSIX")
     def test_non_root_syn_scan_is_switched_to_connect_scan(self):

@@ -459,7 +459,7 @@ done
 
 Регрессионные тесты используют временные файлы/БД и mock-сеть; они проверяют конфигурацию, HostLens API, таймауты сокетов, очистку реестра, статистику истории, подсчёт offline, экранирование HTML, CLI и UID в SQLite. При добавлении функциональности желательно добавлять тест в `tests/` и запускать все проверки.
 
-Непрерывная интеграция описана в `.github/workflows/ci.yml` (GitHub Actions): Linux-матрица Python 3.11, 3.12 и 3.13 плюс job на windows-latest с Python 3.12. CI выполняет `compileall`, `unittest`, `ruff check` и smoke-проверку `--version` всех трёх точек входа.
+Непрерывная интеграция описана в `.github/workflows/ci.yml` (GitHub Actions): Linux-матрица Python 3.11, 3.12 и 3.13 плюс job на windows-latest с Python 3.12. CI выполняет `compileall`, `unittest`, `ruff check` и smoke-проверку `--version` всех трёх точек входа и `python -m ncheck --version`.
 
 Структура зависимостей: `config.py` читает настройки при импорте; `scanner.py` не импортирует `cli.py`; `cli.py` — единственный общий оркестратор пользовательского сценария. Для отчётов и SQLite используйте временные пути в тестах, не рабочий `ncheck.db`.
 

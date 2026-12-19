@@ -200,7 +200,7 @@ agent/client.run_agent():
 - **Оценка:** 0.25 дня.
 
 **0.5. Базовый CI** — ✅ выполнено локально (workflow добавлен; прогон на GitHub — после push)
-- GitHub Actions workflow (создан): Linux-матрица Python 3.11/3.12/3.13 + Windows 3.12 (job `windows-smoke`); шаги: `compileall -q ncheck tests`, `unittest discover -s tests -v`, `ruff check ncheck tests`, smoke `--version` всех entrypoint; зафиксировано 16 OK (добавлен тест `test_version_flag_prints_package_version`). Baseline ruff: `select=["E4","E7","E9","F"]`, `ignore=["E501"]`.
+- GitHub Actions workflow (создан): Linux-матрица Python 3.11/3.12/3.13 + Windows 3.12 (job `windows-smoke`); шаги: `compileall -q ncheck tests`, `unittest discover -s tests -v`, `ruff check ncheck tests`, smoke `--version` всех entrypoint и `python -m ncheck --version`; зафиксировано 16 OK (добавлен тест `test_version_flag_prints_package_version`). Baseline ruff: `select=["E4","E7","E9","F"]`, `ignore=["E501"]`.
 - **Файлы:** `.github/workflows/ci.yml`, при необходимости `pyproject.toml` (dev-зависимости).
 - **Приёмка:** CI зелёный на коммите; локально те же команды проходят.
 - **Оценка:** 0.5 дня.
