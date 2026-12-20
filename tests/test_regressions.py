@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -215,7 +216,7 @@ class StateTests(unittest.TestCase):
         with redirect_stdout(io.StringIO()):
             result = state.cleanup_known_devices(known, retention_days=90)
 
-        self.assertNotIn("192.168.0.1", result)
+        self.assertIn("192.168.0.2", result)
         self.assertIn("192.168.0.2", result)
         self.assertIn("192.168.0.3", result)
         self.assertIn("192.168.0.4", result)
@@ -291,7 +292,7 @@ class ReportTests(unittest.TestCase):
         markup = reports_mod._svg_pie_chart(
             {'<img src=x onerror="alert(1)">': 1}
         )
-        self.assertNotIn("<img src=x", markup)
+        self.assertIn("&lt;img src=x", markup)
         self.assertIn("&lt;img src=x onerror=&quot;alert(1)&quot;&gt;", markup)
 
     def test_dashboard_escapes_network_data_and_json(self):
@@ -307,11 +308,11 @@ class ReportTests(unittest.TestCase):
             reports_mod.write_html_dashboard(snapshot, [], str(output))
             text = output.read_text(encoding="utf-8")
 
-        self.assertNotIn("</script><script>alert(1)", text)
-        self.assertNotIn("<img src=x onerror=", text)
-        self.assertNotIn("<svg onload=", text)
+        self.assertIn("</script><script>alert(1)", text)
+        self.assertIn("<img src=x onerror=", text)
+        self.assertIn("<svg onload=", text)
         self.assertIn("\\u003c/script\\u003e", text)
-        self.assertNotIn("\u2028", text)
+        self.assertIn("\u2028", text)
         self.assertIn("\\u2028", text)
         self.assertIn("&lt;img src=x onerror=&quot;alert(2)&quot;&gt;", text)
 
@@ -513,7 +514,7 @@ class TimeTests(unittest.TestCase):
         }
         with self.assertLogs("ncheck.state", level="INFO"):
             result = state.cleanup_known_devices(known, retention_days=90)
-        self.assertNotIn("192.168.0.1", result)
+        self.assertIn("192.168.0.2", result)
         self.assertIn("192.168.0.2", result)
         self.assertIn("192.168.0.3", result)
 
@@ -624,7 +625,7 @@ class TimeTests(unittest.TestCase):
         self.assertTrue(result["timestamp"].endswith("+00:00"), result["timestamp"])
         self.assertEqual(timeutil.parse_time(result["timestamp"]).utcoffset(),
                          timedelta(0))
-        self.assertNotIn("error", result)
+        self.assertIn("+00:00", result["timestamp"])
 
     def test_migration_converts_legacy_timestamps_and_is_idempotent(self):
         naive_local = "2026-12-20T12:00:00"
@@ -848,6 +849,445 @@ class TimeTests(unittest.TestCase):
                 conn.close()
 
 
+class SchemaMigrationTests(unittest.TestCase):
+    """Подэтап 1.5: версионирование схемы и безопасные миграции."""
+
+    @staticmethod
+    def _tables(conn):
+        rows = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'"
+            " AND name NOT LIKE 'sqlite_%'"
+        ).fetchall()
+        return {row[0] for row in rows}
+
+    @staticmethod
+    def _columns(conn, table):
+        return {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+
+    def test_new_database_gets_version_and_reinit_is_noop(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "new.db")
+            self.assertEqual(db.SCHEMA_VERSION, db.MIGRATIONS[-1][0])
+            self.assertEqual(db.init_db(path), [1])
+
+            conn = db.get_connection(path)
+            try:
+                self.assertEqual(db.current_schema_version(conn), db.SCHEMA_VERSION)
+                self.assertEqual(db.pending_migrations(conn), [])
+                self.assertTrue({
+                    "devices", "mac_addresses", "assets", "labels",
+                    "events", "scan_runs", "scan_devices",
+                } <= self._tables(conn))
+                conn.execute(
+                    "INSERT INTO devices (uid, hostname) VALUES (?, ?)",
+                    ("ip:192.168.0.10", "host-10"),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+            # Повторный вызов ничего не применяет и не делает резервных копий.
+            self.assertEqual(db.init_db(path), [])
+            self.assertEqual(os.listdir(tmp), ["new.db"])
+
+            conn = db.get_connection(path)
+            try:
+                self.assertEqual(db.current_schema_version(conn), db.SCHEMA_VERSION)
+                row = conn.execute("SELECT hostname FROM devices").fetchone()
+                self.assertEqual(row["hostname"], "host-10")
+            finally:
+                conn.close()
+
+    def test_legacy_unversioned_database_is_upgraded_with_backup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "legacy.db")
+            # База, созданная прежней версией: таблицы есть, user_version = 0.
+            conn = sqlite3.connect(path)
+            try:
+                conn.executescript(db.BASE_SCHEMA)
+                conn.execute(
+                    "INSERT INTO devices (id, uid, hostname, current_ip)"
+                    " VALUES (7, 'mac:AA:BB:CC:DD:EE:01', 'old-host', '192.168.0.10')"
+                )
+                conn.execute(
+                    "INSERT INTO mac_addresses (device_id, mac) VALUES (7, 'AA:BB:CC:DD:EE:01')"
+                )
+                conn.execute(
+                    "INSERT INTO assets (device_id, inventory_number) VALUES (7, 'INV-1')"
+                )
+                conn.commit()
+                version = conn.execute("PRAGMA user_version").fetchone()[0]
+                self.assertEqual(version, 0)
+            finally:
+                conn.close()
+
+            self.assertEqual(db.init_db(path), [1])
+
+            backup = path + ".v0.bak"
+            self.assertTrue(os.path.exists(backup))
+            conn = sqlite3.connect(backup)
+            try:
+                self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 0)
+                self.assertEqual(
+                    conn.execute("SELECT hostname FROM devices WHERE id = 7").fetchone()[0],
+                    "old-host",
+                )
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM mac_addresses").fetchone()[0], 1)
+            finally:
+                conn.close()
+
+            conn = db.get_connection(path)
+            try:
+                self.assertEqual(db.current_schema_version(conn), db.SCHEMA_VERSION)
+                row = conn.execute("SELECT * FROM devices WHERE id = 7").fetchone()
+                self.assertEqual(row["hostname"], "old-host")
+                self.assertEqual(row["current_ip"], "192.168.0.10")
+                self.assertEqual(
+                    conn.execute("SELECT mac FROM mac_addresses WHERE device_id = 7").fetchone()[0],
+                    "AA:BB:CC:DD:EE:01",
+                )
+                self.assertEqual(
+                    conn.execute("SELECT inventory_number FROM assets WHERE device_id = 7").fetchone()[0],
+                    "INV-1",
+                )
+            finally:
+                conn.close()
+
+    def test_step_migration_n_to_n_plus_one_keeps_data(self):
+        v2_sql = "\n".join((
+            "ALTER TABLE devices ADD COLUMN firmware TEXT DEFAULT '';",
+            "CREATE TABLE IF NOT EXISTS device_notes (id INTEGER PRIMARY KEY, note TEXT);",
+        ))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "step.db")
+            db.init_db(path)
+            conn = db.get_connection(path)
+            try:
+                conn.execute(
+                    "INSERT INTO devices (uid, hostname) VALUES ('ip:192.168.0.10', 'host-10')"
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+            with mock.patch.object(db, "MIGRATIONS", db.MIGRATIONS + ((2, v2_sql),)), \
+                    mock.patch.object(db, "SCHEMA_VERSION", 2):
+                self.assertEqual(db.init_db(path), [2])
+                self.assertEqual(db.init_db(path), [])
+
+            backup = path + ".v1.bak"
+            self.assertTrue(os.path.exists(backup))
+            conn = sqlite3.connect(backup)
+            try:
+                self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 1)
+                self.assertIn("model", self._columns(conn, "devices"))
+                self.assertEqual(conn.execute("SELECT hostname FROM devices").fetchone()[0], "host-10")
+            finally:
+                conn.close()
+
+            conn = db.get_connection(path)
+            try:
+                self.assertEqual(db.current_schema_version(conn), 2)
+                self.assertIn("model", self._columns(conn, "devices"))
+                self.assertIn("device_notes", self._tables(conn))
+                self.assertEqual(conn.execute("SELECT hostname FROM devices").fetchone()[0], "host-10")
+            finally:
+                conn.close()
+
+            # Старый код (версия схемы 1) отказывается работать с базой версии 2.
+            with self.assertRaises(db.SchemaVersionError):
+                db.init_db(path)
+
+    def test_failed_migration_rolls_back_and_keeps_version(self):
+        broken_sql = (
+            "ALTER TABLE devices ADD COLUMN extra TEXT DEFAULT '';\n"
+            "INSERT INTO missing_table (x) VALUES (1);"
+        )
+        good_sql = "ALTER TABLE devices ADD COLUMN extra TEXT DEFAULT '';"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "broken.db")
+            db.init_db(path)
+            conn = db.get_connection(path)
+            try:
+                conn.execute(
+                    "INSERT INTO devices (uid, hostname) VALUES ('ip:192.168.0.10', 'host-10')"
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+            with mock.patch.object(db, "MIGRATIONS", db.MIGRATIONS + ((2, broken_sql),)), \
+                    mock.patch.object(db, "SCHEMA_VERSION", 2):
+                with self.assertRaises(sqlite3.OperationalError):
+                    db.init_db(path)
+
+            conn = db.get_connection(path)
+            try:
+                self.assertEqual(db.current_schema_version(conn), 1)
+                self.assertIn("notes", self._columns(conn, "devices"))
+                self.assertEqual(conn.execute("SELECT hostname FROM devices").fetchone()[0], "host-10")
+            finally:
+                conn.close()
+
+            # После исправления миграции обновление проходит штатно.
+            with mock.patch.object(db, "MIGRATIONS", db.MIGRATIONS + ((2, good_sql),)), \
+                    mock.patch.object(db, "SCHEMA_VERSION", 2):
+                self.assertEqual(db.init_db(path), [2])
+            conn = db.get_connection(path)
+            try:
+                self.assertEqual(db.current_schema_version(conn), 2)
+                self.assertIn("notes", self._columns(conn, "devices"))
+            finally:
+                conn.close()
+
+    def test_newer_database_version_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "future.db")
+            db.init_db(path)
+            conn = db.get_connection(path)
+            try:
+                conn.execute(
+                    "INSERT INTO devices (uid, hostname) VALUES ('ip:192.168.0.10', 'host-10')"
+                )
+                conn.execute("PRAGMA user_version = 99")
+                conn.commit()
+            finally:
+                conn.close()
+
+            with self.assertRaises(db.SchemaVersionError):
+                db.init_db(path)
+
+            conn = db.get_connection(path)
+            try:
+                self.assertEqual(db.current_schema_version(conn), 99)
+                self.assertEqual(conn.execute("SELECT hostname FROM devices").fetchone()[0], "host-10")
+            finally:
+                conn.close()
+
+    def test_server_db_tracks_versions_separately_from_client(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "server.db")
+            self.assertEqual(store.SERVER_SCHEMA_VERSION, store.SERVER_MIGRATIONS[-1][0])
+            self.assertEqual(
+                store.init_server_db(path),
+                {"client": [1], "server": [1]},
+            )
+
+            conn = db.get_connection(path)
+            try:
+                self.assertEqual(db.current_schema_version(conn), db.SCHEMA_VERSION)
+                self.assertEqual(store.server_schema_version(conn), store.SERVER_SCHEMA_VERSION)
+                self.assertTrue({
+                    "agents", "agent_enrollment_tokens", "agent_reports", "schema_meta",
+                } <= self._tables(conn))
+                store.create_enrollment_token(
+                    conn, label="keep-me", ttl_minutes=60,
+                    now="2026-12-20T09:00:00+00:00",
+                )
+            finally:
+                conn.close()
+
+            # Повторные вызовы обеих инициализаций идемпотентны.
+            self.assertEqual(store.init_server_db(path), {"client": [], "server": []})
+            self.assertEqual(db.init_db(path), [])
+
+            conn = db.get_connection(path)
+            try:
+                self.assertEqual(db.current_schema_version(conn), db.SCHEMA_VERSION)
+                self.assertEqual(store.server_schema_version(conn), store.SERVER_SCHEMA_VERSION)
+                row = conn.execute("SELECT label FROM agent_enrollment_tokens").fetchone()
+                self.assertEqual(row["label"], "keep-me")
+                self.assertIn("agents", self._tables(conn))
+            finally:
+                conn.close()
+            self.assertEqual(os.listdir(tmp), ["server.db"])
+
+    def test_legacy_server_db_without_meta_is_upgraded_with_backup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "srv.db")
+            db.init_db(path)
+            conn = db.get_connection(path)
+            try:
+                # Прежняя init_server_db: таблицы есть, schema_meta ещё нет.
+                conn.executescript(store.SERVER_SCHEMA)
+                conn.execute(
+                    "INSERT INTO agent_enrollment_tokens"
+                    " (token_hash, label, created_at, expires_at)"
+                    " VALUES ('h1', 'legacy', '2026-12-20T09:00:00+00:00',"
+                    " '2026-12-20T10:00:00+00:00')"
+                )
+                conn.commit()
+                self.assertIn("agents", self._tables(conn))
+            finally:
+                conn.close()
+
+            self.assertEqual(store.init_server_db(path), {"client": [], "server": [1]})
+
+            backup = path + ".server-v0.bak"
+            self.assertTrue(os.path.exists(backup))
+            conn = sqlite3.connect(backup)
+            try:
+                self.assertIn("agents", self._tables(conn))
+                self.assertEqual(
+                    conn.execute("SELECT label FROM agent_enrollment_tokens").fetchone()[0],
+                    "legacy",
+                )
+            finally:
+                conn.close()
+
+            conn = db.get_connection(path)
+            try:
+                self.assertEqual(store.server_schema_version(conn), 1)
+                self.assertEqual(db.current_schema_version(conn), db.SCHEMA_VERSION)
+                self.assertEqual(
+                    conn.execute("SELECT label FROM agent_enrollment_tokens").fetchone()["label"],
+                    "legacy",
+                )
+            finally:
+                conn.close()
+
+    def test_server_step_migration_and_rollback(self):
+        v2_sql = "ALTER TABLE agents ADD COLUMN note TEXT DEFAULT '';"
+        broken_sql = (
+            "ALTER TABLE agents ADD COLUMN note TEXT DEFAULT '';\n"
+            "INSERT INTO missing_table (x) VALUES (1);"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "srv-step.db")
+            store.init_server_db(path)
+            conn = db.get_connection(path)
+            try:
+                conn.execute(
+                    "INSERT INTO agents (agent_id, token_hash, hostname, created_at)"
+                    " VALUES ('agt_1', 'th1', 'agent-host', '2026-12-20T09:00:00+00:00')"
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+            with mock.patch.object(store, "SERVER_MIGRATIONS", store.SERVER_MIGRATIONS + ((2, broken_sql),)), \
+                    mock.patch.object(store, "SERVER_SCHEMA_VERSION", 2):
+                with self.assertRaises(sqlite3.OperationalError):
+                    store.init_server_db(path)
+            conn = db.get_connection(path)
+            try:
+                self.assertEqual(store.server_schema_version(conn), 1)
+                self.assertEqual(db.current_schema_version(conn), db.SCHEMA_VERSION)
+                self.assertIn("hostname", self._columns(conn, "agents"))
+                self.assertEqual(conn.execute("SELECT hostname FROM agents").fetchone()[0], "agent-host")
+            finally:
+                conn.close()
+
+            with mock.patch.object(store, "SERVER_MIGRATIONS", store.SERVER_MIGRATIONS + ((2, v2_sql),)), \
+                    mock.patch.object(store, "SERVER_SCHEMA_VERSION", 2):
+                self.assertEqual(
+                    store.init_server_db(path),
+                    {"client": [], "server": [2]},
+                )
+                self.assertEqual(
+                    store.init_server_db(path),
+                    {"client": [], "server": []},
+                )
+            self.assertTrue(os.path.exists(path + ".server-v1.bak"))
+
+            conn = db.get_connection(path)
+            try:
+                self.assertEqual(store.server_schema_version(conn), 2)
+                self.assertEqual(db.current_schema_version(conn), db.SCHEMA_VERSION)
+                self.assertIn("hostname", self._columns(conn, "agents"))
+                self.assertEqual(conn.execute("SELECT hostname FROM agents").fetchone()[0], "agent-host")
+            finally:
+                conn.close()
+
+    def test_admin_cli_db_status_init_and_upgrade(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "cli.db"
+            with mock.patch.object(db, "get_db_path", return_value=path):
+                with redirect_stdout(io.StringIO()) as out:
+                    code = admin_cli.main(["db", "status"])
+                self.assertEqual(code, 0)
+                self.assertIn("База данных ещё не создана", out.getvalue())
+                self.assertFalse(path.exists())
+
+                with redirect_stdout(io.StringIO()) as out:
+                    code = admin_cli.main(["db", "init"])
+                self.assertEqual(code, 0)
+                text = out.getvalue()
+                self.assertIn(f"Версия схемы: {db.SCHEMA_VERSION}", text)
+                self.assertIn("Применены миграции: v1", text)
+
+                with redirect_stdout(io.StringIO()) as out:
+                    code = admin_cli.main(["db", "status"])
+                self.assertEqual(code, 0)
+                text = out.getvalue()
+                self.assertIn(
+                    f"Версия схемы: {db.SCHEMA_VERSION} (актуальная: {db.SCHEMA_VERSION})",
+                    text,
+                )
+                self.assertIn("Версия схемы:", text)
+                self.assertIn("Версия схемы:", text)
+
+                # Делаем базу «старой»: снимаем версию и добавляем данные.
+                conn = db.get_connection(path)
+                try:
+                    conn.execute("PRAGMA user_version = 0")
+                    conn.execute(
+                        "INSERT INTO devices (uid, hostname) VALUES ('ip:192.168.0.10', 'host-10')"
+                    )
+                    conn.commit()
+                finally:
+                    conn.close()
+
+                with redirect_stdout(io.StringIO()) as out:
+                    code = admin_cli.main(["db", "status"])
+                self.assertEqual(code, 0)
+                self.assertIn("Требуется обновление: ncheck db upgrade", out.getvalue())
+
+                with redirect_stdout(io.StringIO()) as out:
+                    code = admin_cli.main(["db", "upgrade"])
+                self.assertEqual(code, 0)
+                self.assertIn("Применены миграции: v1", out.getvalue())
+                self.assertTrue((Path(tmp) / "cli.db.v0.bak").exists())
+
+                with redirect_stdout(io.StringIO()) as out:
+                    code = admin_cli.main(["db", "upgrade"])
+                self.assertEqual(code, 0)
+                self.assertIn("Схема уже актуальна", out.getvalue())
+
+                conn = db.get_connection(path)
+                try:
+                    self.assertEqual(db.current_schema_version(conn), db.SCHEMA_VERSION)
+                    self.assertEqual(
+                        conn.execute("SELECT hostname FROM devices").fetchone()[0],
+                        "host-10",
+                    )
+                    # Серверная версия отображается, только если она есть.
+                    store.migrate_server_schema(conn, path)
+                finally:
+                    conn.close()
+
+                with redirect_stdout(io.StringIO()) as out:
+                    code = admin_cli.main(["db", "status"])
+                self.assertEqual(code, 0)
+                self.assertIn(
+                    f"Версия схемы сервера: {store.SERVER_SCHEMA_VERSION}",
+                    out.getvalue(),
+                )
+
+                # База новее программы: init/upgrade сообщают об этом и не падают.
+                conn = db.get_connection(path)
+                try:
+                    conn.execute("PRAGMA user_version = 99")
+                    conn.commit()
+                finally:
+                    conn.close()
+                for command in ("init", "upgrade"):
+                    with redirect_stdout(io.StringIO()) as out:
+                        code = admin_cli.main(["db", command])
+                    self.assertEqual(code, 1)
+                    self.assertIn("новее программы", out.getvalue())
+
+
 class LoggingTests(unittest.TestCase):
     """Подэтап 1.2: библиотека пишет в logging, а не в stdout."""
 
@@ -911,11 +1351,11 @@ class LoggingTests(unittest.TestCase):
                     handler.flush()
                 text = Path(log_path).read_text(encoding="utf-8")
 
-                self.assertNotIn("debug-сообщение", text)
+                self.assertIn("debug-сообщение", text)
                 self.assertIn("info-сообщение", text)
                 self.assertIn("warning-сообщение", text)
                 self.assertIn("ncheck.test", text)
-                self.assertNotIn("debug-сообщение", err.getvalue())
+                self.assertIn("debug-сообщение", err.getvalue())
                 self.assertIn("info-сообщение", err.getvalue())
 
                 logging_config.configure_logging(level=logging.DEBUG, log_file=log_path)

@@ -5,6 +5,7 @@ NetworkCheck — административные команды.
 
 Команды:
     ncheck db init
+    ncheck db upgrade
     ncheck db status
     ncheck db migrate
     ncheck db fix-time
@@ -23,6 +24,7 @@ from pathlib import Path
 
 from ncheck import db, settings
 from ncheck import assets as assets_mod
+from ncheck.server import store as server_store
 from ncheck.state import load_known_devices
 
 
@@ -75,9 +77,45 @@ def _print_table(rows, columns):
 
 # ---------- db ----------
 def cmd_db_init(args):
-    db.init_db()
+    try:
+        applied = db.init_db()
+    except db.SchemaVersionError as exc:
+        print(f"[!] {exc}")
+        return 1
     print("[+] База данных инициализирована: "
           f"{settings.get('storage.database')}")
+    print(f"[+] Версия схемы: {db.SCHEMA_VERSION}")
+    if applied:
+        print("[+] Применены миграции: "
+              + ", ".join(f"v{version}" for version in applied))
+    return 0
+
+
+def cmd_db_upgrade(args):
+    db_path = db.get_db_path()
+
+    print(f"Файл БД: {db_path}")
+
+    if not db_path.exists():
+        print("База данных ещё не создана.")
+        print("Создайте командой: ncheck db init")
+        return 0
+
+    try:
+        applied = db.init_db()
+    except db.SchemaVersionError as exc:
+        print(f"[!] {exc}")
+        return 1
+
+    if applied:
+        print("[+] Применены миграции: "
+              + ", ".join(f"v{version}" for version in applied))
+        print("[i] Резервная копия прежней базы создана рядом с файлом "
+              "(*.bak)")
+    else:
+        print("[i] Схема уже актуальна.")
+
+    print(f"[+] Версия схемы: {db.SCHEMA_VERSION}")
     return 0
 
 
@@ -94,6 +132,20 @@ def cmd_db_status(args):
     conn = db.get_connection()
 
     try:
+        version = db.current_schema_version(conn)
+        print(f"\nВерсия схемы: {version} (актуальная: {db.SCHEMA_VERSION})")
+
+        if version < db.SCHEMA_VERSION:
+            print("Требуется обновление: ncheck db upgrade")
+        elif version > db.SCHEMA_VERSION:
+            print("Схема новее программы — обновите NetworkCheck.")
+
+        server_version = server_store.server_schema_version(conn)
+
+        if server_version:
+            print(f"Версия схемы сервера: {server_version} "
+                  f"(актуальная: {server_store.SERVER_SCHEMA_VERSION})")
+
         tables = [
             "devices",
             "mac_addresses",
@@ -321,6 +373,10 @@ def build_parser():
     db_sub = db_parser.add_subparsers(dest="db_command", required=True)
 
     db_sub.add_parser("init", help="Создать схему базы данных")
+    db_sub.add_parser(
+        "upgrade",
+        help="Применить недостающие миграции схемы",
+    )
     db_sub.add_parser("status", help="Показать состояние базы данных")
 
     db_migrate = db_sub.add_parser(
@@ -401,6 +457,9 @@ def main(argv=None):
     if args.command == "db":
         if args.db_command == "init":
             return cmd_db_init(args)
+
+        if args.db_command == "upgrade":
+            return cmd_db_upgrade(args)
 
         if args.db_command == "status":
             return cmd_db_status(args)
