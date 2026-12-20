@@ -265,7 +265,7 @@ if __name__ == "__main__":
         # В снимке истории устройство — это полноценный dict с ip и status.
         fake_device = dict(reloaded["192.168.12.1"])
         fake_device["ip"] = "192.168.12.1"
-        fake_device["status"] = "занят"
+        fake_device["status"] = "occupied"
 
         save_snapshot({"timestamp": "2026-12-16T10:00:00",
                        "devices": [fake_device]}, hpath)

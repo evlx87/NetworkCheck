@@ -19,7 +19,7 @@ import sqlite3
 from pathlib import Path
 
 from ncheck import settings
-from ncheck.config import STATUS_OFFLINE
+from ncheck.config import STATUS_OFFLINE, STATUS_OCCUPIED
 from ncheck.timeutil import iso_utc, now_iso, parse_time
 
 logger = logging.getLogger(__name__)
@@ -854,7 +854,7 @@ if __name__ == "__main__":
                 "manufacturer": "Dell",
                 "device_type": "windows_pc",
             },
-            status="занят",
+            status=STATUS_OCCUPIED,
         )
 
         conn.commit()
