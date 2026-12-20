@@ -61,6 +61,15 @@ def build_parser():
     return parser
 
 
+def _use_waitress():
+    """Возвращает True, если waitress доступен и считается предпочтительным."""
+    try:
+        import waitress  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
 def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -146,15 +155,26 @@ def main(argv=None):
         else:
             print("[i] Фоновый сетевой скан отключён")
         ssl_context = (args.cert, args.key) if args.cert else None
-        try:
-            app.run(host=args.host, port=args.port, debug=False,
-                    use_reloader=False, threaded=True,
-                    ssl_context=ssl_context)
-        except KeyboardInterrupt:
-            pass
-        finally:
-            if scheduler is not None:
-                scheduler.stop()
+        # 4.4 WSGI: вместо app.run (встроенный сервер разработки) —
+        # waitress в проде. app.run оставлен только для локальной отладки.
+        if _use_waitress():
+            from waitress import serve as _wsgi_serve
+            logger.info("Запуск WSGI через waitress: %s://%s:%s",
+                        scheme, args.host, args.port)
+            try:
+                _wsgi_serve(app, host=args.host, port=args.port,
+                            ssl_context=ssl_context)
+            except KeyboardInterrupt:
+                pass
+        else:
+            try:
+                app.run(host=args.host, port=args.port, debug=False,
+                        use_reloader=False, threaded=True,
+                        ssl_context=ssl_context)
+            except KeyboardInterrupt:
+                pass
+        if scheduler is not None:
+            scheduler.stop()
         return 0
 
     parser.print_help()
