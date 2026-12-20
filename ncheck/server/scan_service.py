@@ -10,8 +10,6 @@ from ncheck.state import (
     cleanup_known_devices,
     load_known_devices,
     load_previous_snapshot,
-    save_known_devices,
-    save_snapshot,
     update_known_devices,
 )
 
@@ -65,9 +63,10 @@ def run_network_scan(
     )
 
     known = update_known_devices(known, online_devices, snapshot["timestamp"])
-    save_known_devices(known, known_file)
+    # Единый источник истины — только SQLite (R3). Миграция данных из JSON
+    # выполняется при init_db (db.migrate_data_to_db). При ошибке БД данные
+    # не трогаем.
     save_snapshot_to_db(snapshot, db_path=db_path, mode="server_scan")
-    save_snapshot(snapshot, history_file=history_file)
 
     if report_path:
         write_excel_report(snapshot, previous, report_path, len(known))

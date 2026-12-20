@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Хранилище централизованного режима: агенты, токены и их отчёты."""
+"""Хранилище централизованного режима: агенты, токены и их отчёты.
+
+Серверные таблицы версионируются отдельно от клиентской схемы: их
+версия хранится в schema_meta (ключ 'server'), а не в PRAGMA
+user_version, общей для всего файла базы.
+"""
 
 import hashlib
 import json
@@ -17,7 +22,7 @@ from ncheck.config import STATUS_OCCUPIED
 from ncheck.timeutil import iso_utc, parse_time, utc_now
 
 
-SCHEMA = """
+SERVER_SCHEMA = """
 CREATE TABLE IF NOT EXISTS agents (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     agent_id TEXT NOT NULL UNIQUE,
@@ -62,6 +67,107 @@ CREATE INDEX IF NOT EXISTS idx_agent_reports_agent
 """
 
 
+# Версия серверной части схемы хранится отдельно от клиентской: обе живут
+# в одном файле SQLite, а PRAGMA user_version одна на базу. Поэтому серверная
+# версия лежит в таблице schema_meta с ключом 'server'.
+SERVER_MIGRATIONS = (
+    (1, SERVER_SCHEMA),
+)
+
+# Актуальная версия серверной схемы.
+SERVER_SCHEMA_VERSION = SERVER_MIGRATIONS[-1][0]
+
+
+def _ensure_schema_meta(conn):
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS schema_meta (
+            key TEXT PRIMARY KEY,
+            version INTEGER NOT NULL
+        )
+        """
+    )
+
+
+def _has_server_tables(conn):
+    """Есть ли в базе серверные таблицы (признак прежней версии схемы)."""
+    row = conn.execute(
+        "SELECT COUNT(*) FROM sqlite_master"
+        " WHERE type = 'table' AND name IN ("
+        "'agents', 'agent_reports', 'agent_enrollment_tokens')"
+    ).fetchone()
+    return bool(row and row[0])
+
+
+def server_schema_version(conn):
+    """Возвращает версию серверной схемы (0 — таблицы ещё нет)."""
+    try:
+        row = conn.execute(
+            "SELECT version FROM schema_meta WHERE key = 'server'"
+        ).fetchone()
+    except Exception:
+        return 0
+    return int(row["version"]) if row else 0
+
+
+def pending_server_migrations(conn):
+    """Список (версия, SQL) серверных миграций, которых ещё нет в базе."""
+    current = server_schema_version(conn)
+    return [
+        (version, sql) for version, sql in SERVER_MIGRATIONS if version > current
+    ]
+
+
+def migrate_server_schema(conn, db_path=None, backup=True):
+    """Применяет недостающие серверные миграции.
+
+    Возвращает список применённых версий. Клиентский PRAGMA user_version
+    не изменяется.
+    """
+    _ensure_schema_meta(conn)
+
+    current = server_schema_version(conn)
+
+    if current > SERVER_SCHEMA_VERSION:
+        raise db.SchemaVersionError(
+            "Серверная схема новее программы: "
+            f"{current} > {SERVER_SCHEMA_VERSION}. Обновите NetworkCheck."
+        )
+
+    pending = pending_server_migrations(conn)
+
+    if not pending:
+        conn.commit()
+        return []
+
+    # Резервируем только базу, где серверные таблицы уже были: для нового
+    # файла терять нечего.
+    if backup and _has_server_tables(conn):
+        conn.commit()
+        db.backup_database(conn, db_path, label=f"server-v{current}")
+
+    applied = []
+
+    for version, sql in pending:
+        script = "\n".join((
+            "BEGIN IMMEDIATE;",
+            sql,
+            "INSERT INTO schema_meta (key, version)",
+            f"VALUES ('server', {int(version)})",
+            "ON CONFLICT(key) DO UPDATE SET version = excluded.version;",
+            "COMMIT;",
+        ))
+        try:
+            conn.executescript(script)
+        except Exception:
+            if conn.in_transaction:
+                conn.rollback()
+            raise
+        applied.append(version)
+
+    return applied
+
+
 class EnrollmentError(ValueError):
     """Токен регистрации отсутствует, истёк или уже использован."""
 
@@ -71,15 +177,21 @@ def _token_hash(token):
 
 
 def init_server_db(db_path=None):
-    """Создаёт базовую схему и дополнительные таблицы сервера."""
-    db.init_db(db_path)
+    """Создаёт базовую схему и обновляет серверные таблицы.
+
+    Сначала применяются клиентские миграции (PRAGMA user_version),
+    затем серверные (schema_meta). Возвращает словарь с применёнными
+    версиями: {"client": [...], "server": [...]}.
+    """
+    client_applied = db.init_db(db_path)
     conn = db.get_connection(db_path)
     try:
         conn.execute("PRAGMA journal_mode = WAL")
-        conn.executescript(SCHEMA)
+        server_applied = migrate_server_schema(conn, db_path)
         conn.commit()
     finally:
         conn.close()
+    return {"client": client_applied, "server": server_applied}
 
 
 def get_server_connection(db_path=None):
@@ -412,7 +524,7 @@ def list_devices(conn):
         FROM devices d
         LEFT JOIN assets a ON a.device_id = d.id
         ORDER BY
-            CASE WHEN d.status IN ('занят', 'конфликт') THEN 0 ELSE 1 END,
+            CASE WHEN d.status IN ('occupied', 'conflict') THEN 0 ELSE 1 END,
             CASE WHEN d.current_ip IS NULL OR d.current_ip = '' THEN 1 ELSE 0 END,
             d.last_seen DESC,
             d.id
@@ -450,8 +562,8 @@ def build_overview(conn, stale_after_seconds=900, now=None):
     ).fetchall()
     by_status = {row["status"] or "": row["cnt"] for row in status_rows}
     total_devices = sum(by_status.values())
-    online_devices = by_status.get("занят", 0) + by_status.get("конфликт", 0)
-    offline_devices = by_status.get("не в сети", 0)
+    online_devices = by_status.get("occupied", 0) + by_status.get("conflict", 0)
+    offline_devices = by_status.get("offline", 0)
 
     scan_total = conn.execute("SELECT COUNT(*) FROM scan_runs").fetchone()[0]
     last_scan_row = conn.execute(
@@ -466,7 +578,7 @@ def build_overview(conn, stale_after_seconds=900, now=None):
             "total": total_devices,
             "online": online_devices,
             "offline": offline_devices,
-            "conflict": by_status.get("конфликт", 0),
+            "conflict": by_status.get("conflict", 0),
         },
         "agents": agent_counts,
         "scans": {

@@ -30,6 +30,7 @@ from openpyxl.utils import get_column_letter
 
 from ncheck.config import (
     STATUS_CONFLICT, STATUS_FREE, STATUS_OCCUPIED, STATUS_OFFLINE,
+    STATUS_RU,
 )
 from ncheck.excel_styles import (
     BORDER, CENTER, LEFT,
@@ -322,7 +323,7 @@ def write_stats_sheet(wb, snapshot):
         s = d.get("status", "?")
         status_counts[s] = status_counts.get(s, 0) + 1
     for s, cnt in sorted(status_counts.items(), key=lambda x: -x[1]):
-        ws.cell(row=row, column=1, value=s).border = BORDER
+        ws.cell(row=row, column=1, value=STATUS_RU.get(s, s)).border = BORDER
         c = ws.cell(row=row, column=2, value=cnt)
         c.border = BORDER
         c.alignment = CENTER
@@ -641,10 +642,10 @@ def write_html_dashboard(snapshot, history, filename, known_count=0):
     <input id="search" placeholder="Поиск: IP, MAC, имя, производитель, ОС...">
     <select id="status">
       <option value="">Все статусы</option>
-      <option value="занят">Занят</option>
-      <option value="конфликт">Конфликт</option>
-      <option value="не в сети">Не в сети</option>
-      <option value="свободен">Свободен</option>
+      <option value="occupied">Занят</option>
+      <option value="conflict">Конфликт</option>
+      <option value="offline">Не в сети</option>
+      <option value="free">Свободен</option>
     </select>
     <select id="dtype"><option value="">Все типы</option></select>
     <select id="vendor"><option value="">Все производители</option></select>
@@ -687,9 +688,9 @@ vendors.forEach(v => { const o = document.createElement('option');
                        o.value = v; o.textContent = v; vendorSel.appendChild(o); });
 
 function statusClass(status) {
-  if (status === 'занят')     return 'occupied';
-  if (status === 'конфликт')  return 'conflict';
-  if (status === 'не в сети') return 'offline';
+  if (status === 'occupied')     return 'occupied';
+  if (status === 'conflict')     return 'conflict';
+  if (status === 'offline')      return 'offline';
   return 'free';
 }
 function statusBadge(status) {

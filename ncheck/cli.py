@@ -28,12 +28,10 @@ from ncheck.utils import (
 )
 from ncheck.state import (
     load_known_devices,
-    save_known_devices,
     cleanup_known_devices,
     update_known_devices,
     load_previous_snapshot,
     load_full_history,
-    save_snapshot,
 )
 from ncheck.reports import (
     write_excel_report,
@@ -289,8 +287,7 @@ def main(argv=None):
     if not args.no_save:
         known = update_known_devices(known, online_devices,
                                      current["timestamp"])
-        save_known_devices(known, args.known_file)
-        # ---------- Сохранение в SQLite ----------
+        # ---------- Сохранение в SQLite (единый источник истины) ----------
         try:
             from ncheck.db import save_snapshot_to_db
 
@@ -351,7 +348,8 @@ def main(argv=None):
     if args.no_save:
         print("[i] --no-save: реестр и история не обновляются")
     else:
-        save_snapshot(current, args.history_file)
+        # Единый источник истины — только SQLite. JSON-реестр/история не пишем.
+        print(f"[+] База данных обновлена: {settings.get("storage.database")}")
         print(f"[+] Реестр обновлён: {args.known_file}  "
               f"(устройств: {len(known)})")
         print(f"[+] История обновлена: {args.history_file}")

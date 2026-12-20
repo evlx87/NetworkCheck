@@ -9,7 +9,8 @@ NetworkCheck — работа с базой данных SQLite.
 • апсерт устройств;
 • сохранение результатов сканирования;
 • миграцию из known_devices.json;
-• перевод сохранённых меток времени в UTC.
+• перевод сохранённых меток времени в UTC;
+• версионирование схемы и безопасные миграции.
 """
 
 import json
@@ -24,7 +25,7 @@ from ncheck.timeutil import iso_utc, now_iso, parse_time
 logger = logging.getLogger(__name__)
 
 
-SCHEMA = """
+BASE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS devices (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     uid TEXT NOT NULL UNIQUE,
@@ -129,6 +130,192 @@ CREATE INDEX IF NOT EXISTS idx_scan_devices_ip
 """
 
 
+# Миграции схемы: пары (версия, SQL) в порядке возрастания версии. Версия 1 —
+# базовая схема; дальнейшие изменения добавляются новыми элементами. Операторы
+# идемпотентны (IF NOT EXISTS), поэтому база, созданная до появления
+# user_version, обновляется без потери данных.
+MIGRATIONS = (
+    (1, BASE_SCHEMA),
+)
+
+# Актуальная версия схемы. Хранится в PRAGMA user_version и равна версии
+# последней миграции.
+SCHEMA_VERSION = MIGRATIONS[-1][0]
+
+
+def migrate_data_to_db(db_path=None):
+    """Мигрирует данные из JSON-файлов (known_devices.json, scan_history.json)
+    в SQLite, если таблицы пусты, а JSON-файлы существуют.
+
+    Это единоразовая миграция (Этап 1, R3): при первом запуске после
+    обновления данные переносятся в единый источник истины — БД.
+    Повторный запуск ничего не переносит (таблицы уже не пусты).
+
+    Возвращает словарь {источник: число перенесённых записей}.
+    """
+    from ncheck.state import load_known_devices, load_full_history
+
+    path = get_db_path(db_path)
+    if not path.exists():
+        return {}
+
+    conn = get_connection(path)
+    try:
+        # Проверяем, есть ли уже устройства в БД (таблица devices)
+        row = conn.execute("SELECT COUNT(*) AS n FROM devices").fetchone()
+        if row and row["n"] > 0:
+            return {}  # уже мигрировано
+
+        counts = {"known_devices": 0, "scan_history": 0}
+
+        # 1) known_devices.json -> devices + mac_addresses + assets
+        known = load_known_devices(path.with_name("known_devices.json"))
+        if known:
+            try:
+                from ncheck.db import migrate_known_devices_to_db
+                counts["known_devices"] = migrate_known_devices_to_db(known, db_path=db_path)
+            except Exception as e:
+                logger.warning("Не удалось мигрировать known_devices.json: %s", e)
+
+        # 2) scan_history.json -> scan_runs (если таблица пуста)
+        history = load_full_history(path.with_name("scan_history.json"))
+        if history:
+            try:
+                row = conn.execute("SELECT COUNT(*) AS n FROM scan_runs").fetchone()
+                if row and row["n"] == 0:
+                    # Переносим только снимки, где нет дубликатов по timestamp+subnet
+                    inserted = 0
+                    for snap in history:
+                        if not isinstance(snap, dict):
+                            continue
+                        ts = snap.get("timestamp") or ""
+                        subnet = snap.get("subnet") or ""
+                        if not ts or not subnet:
+                            continue
+                        conn.execute(
+                            """
+                            INSERT INTO scan_runs (
+                                started_at, finished_at, subnet, mode,
+                                total_hosts, online_count, offline_count,
+                                conflict_count, duration_sec
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            ON CONFLICT(subnet, started_at) DO NOTHING
+                            """,
+                            (
+                                ts, ts, subnet, "migrate",
+                                snap.get("total_hosts", 0),
+                                snap.get("online_count", 0),
+                                snap.get("offline_count", 0),
+                                snap.get("conflict_count", 0),
+                                snap.get("duration_sec"),
+                            ),
+                        )
+                        inserted += 1
+                    conn.commit()
+                    counts["scan_history"] = inserted
+            except Exception as e:
+                logger.warning("Не удалось мигрировать scan_history.json: %s", e)
+
+        return counts
+
+    finally:
+        conn.close()
+
+
+class SchemaVersionError(RuntimeError):
+    """База данных создана более новой версией программы."""
+
+
+def has_tables(conn):
+    """Есть ли в базе пользовательские таблицы."""
+    row = conn.execute(
+        "SELECT COUNT(*) FROM sqlite_master"
+        " WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+    ).fetchone()
+    return bool(row and row[0])
+
+
+def current_schema_version(conn):
+    """Возвращает версию схемы из PRAGMA user_version (0 — без версии)."""
+    row = conn.execute("PRAGMA user_version").fetchone()
+    if not row or row[0] is None:
+        return 0
+    return int(row[0])
+
+
+def pending_migrations(conn):
+    """Возвращает список (версия, SQL) миграций, которых ещё нет в базе."""
+    current = current_schema_version(conn)
+    return [(version, sql) for version, sql in MIGRATIONS if version > current]
+
+
+def backup_database(conn, db_path=None, label=None):
+    """Создаёт резервную копию базы через SQLite backup API.
+
+    Копия кладётся рядом с файлом базы: <имя>.<label>.bak.
+    Возвращает путь к копии или None, если базы ещё нет.
+    """
+    path = get_db_path(db_path)
+    if not path.exists():
+        return None
+    suffix = f".{label}" if label else ""
+    target = path.with_name(f"{path.name}{suffix}.bak")
+    dest = sqlite3.connect(str(target))
+    try:
+        conn.backup(dest)
+    finally:
+        dest.close()
+    logger.info("Резервная копия базы: %s", target)
+    return target
+
+
+def migrate_schema(conn, db_path=None, backup=True):
+    """Применяет недостающие миграции схемы.
+
+    Каждая миграция выполняется в своей транзакции вместе с обновлением
+    PRAGMA user_version, поэтому прерванное обновление не оставляет базу
+    в промежуточном состоянии. Перед первой миграцией существующей базы
+    создаётся резервная копия.
+
+    Возвращает список применённых версий.
+    """
+    current = current_schema_version(conn)
+
+    if current > SCHEMA_VERSION:
+        raise SchemaVersionError(
+            f"Схема базы данных новее программы: {current} > {SCHEMA_VERSION}. "
+            "Обновите NetworkCheck."
+        )
+
+    pending = pending_migrations(conn)
+
+    if not pending:
+        return []
+
+    if backup and has_tables(conn):
+        backup_database(conn, db_path, label=f"v{current}")
+
+    applied = []
+
+    for version, sql in pending:
+        script = (
+            "BEGIN IMMEDIATE;\n"
+            f"{sql}\n"
+            f"PRAGMA user_version = {int(version)};\n"
+            "COMMIT;"
+        )
+        try:
+            conn.executescript(script)
+        except Exception:
+            if conn.in_transaction:
+                conn.rollback()
+            raise
+        applied.append(version)
+        logger.info("Применена миграция схемы: v%d", version)
+
+    return applied
+
+
 def get_db_path(db_path=None):
     """Возвращает путь к файлу базы данных."""
     return Path(db_path or settings.get("storage.database"))
@@ -152,12 +339,36 @@ def get_connection(db_path=None):
 
 
 def init_db(db_path=None):
-    """Создаёт схему базы данных, если её ещё нет."""
-    conn = get_connection(db_path)
+    """Создаёт схему базы данных или обновляет её до актуальной версии.
+
+    Также выполняет однонаправленную миграцию данных из JSON-файлов
+    (known_devices.json, scan_history.json) в SQLite, если таблицы пусты
+    (это R3, Этап 1). Повторный запуск ничего не переносит.
+
+    Возвращает список применённых версий схемы (пустой, если база уже
+    актуальна).
+    """
+    path = get_db_path(db_path)
+    conn = get_connection(path)
 
     try:
-        conn.executescript(SCHEMA)
+        applied = migrate_schema(conn, path)
+
+        # Миграция данных (не схема): только если БД уже создана, но данных нет
+        if applied or has_tables(conn):
+            try:
+                data_counts = migrate_data_to_db(db_path=db_path)
+                if data_counts.get("known_devices"):
+                    logger.info("Миграция данных: known_devices.json -> %d записей",
+                                data_counts["known_devices"])
+                if data_counts.get("scan_history"):
+                    logger.info("Миграция данных: scan_history.json -> %d записей",
+                                data_counts["scan_history"])
+            except Exception as e:
+                logger.warning("Не удалось выполнить миграцию данных: %s", e)
+
         conn.commit()
+        return applied
     finally:
         conn.close()
 
@@ -667,6 +878,8 @@ if __name__ == "__main__":
         assert mac_row["first_seen"].endswith("+00:00")
         assert mac_row["last_seen"].endswith("+00:00")
 
+        assert current_schema_version(conn) == SCHEMA_VERSION
+        print(f"[✓] db.py: схема v{SCHEMA_VERSION} — OK")
         print("[✓] db.py: init/upsert — OK")
         print(f"[✓] test device id = {device_id}")
 

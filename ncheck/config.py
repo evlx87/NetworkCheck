@@ -6,11 +6,20 @@
 
 from ncheck import settings
 
-# --- Статусы: чистые константы, побочных эффектов нет ---
-STATUS_OCCUPIED = "занят"
-STATUS_CONFLICT = "конфликт"
-STATUS_OFFLINE  = "не в сети"
-STATUS_FREE     = "свободен"
+# --- Статусы: коды в БД, русские подписи только на уровне представления ---
+# Коды (используются в БД и API):
+STATUS_OCCUPIED = "occupied"
+STATUS_CONFLICT = "conflict"
+STATUS_OFFLINE  = "offline"
+STATUS_FREE     = "free"
+
+# Русские подписи для отображения (только в UI/отчётах, не в БД):
+STATUS_RU = {
+    STATUS_OCCUPIED: "занят",
+    STATUS_CONFLICT: "конфликт",
+    STATUS_OFFLINE:  "не в сети",
+    STATUS_FREE:     "свободен",
+} 
 
 # --- Имя константы -> путь в конфигурации ---
 _SETTING_PATHS = {
