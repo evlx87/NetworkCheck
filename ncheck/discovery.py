@@ -17,6 +17,7 @@ NetworkCheck — обнаружение хостов и сервисов.
   HAS_NMAP — установлен ли python-nmap
 """
 
+import logging
 from concurrent.futures import ThreadPoolExecutor
 from ipaddress import IPv4Network, IPv4Address
 
@@ -36,6 +37,8 @@ except Exception:
 
 from ncheck import settings
 from ncheck.utils import _progress_bar, _safe_attr
+
+logger = logging.getLogger(__name__)
 
 
 # ---------- ARP-скан ----------
@@ -62,8 +65,7 @@ def arp_scan(subnet, chunk_size=None):
             mac = received[ARP].hwsrc.upper()
             ip_to_macs.setdefault(ip, []).append(mac)
         done = min(i + chunk_size, total)
-        print(f"\r    {_progress_bar(done, total)}", end="", flush=True)
-    print()
+        logger.debug("ARP-скан: %s", _progress_bar(done, total))
 
     for ip in ip_to_macs:
         ip_to_macs[ip] = sorted(set(ip_to_macs[ip]))
@@ -91,12 +93,12 @@ def quick_arp_test(target_ip, timeout=2.0):
         if answered:
             for _, recv in answered:
                 mac = _safe_attr(recv[ARP], "hwsrc", "?") if recv.haslayer(ARP) else "?"
-                print(f"    [+] ARP-ответ от {target_ip} -> {mac}")
+                logger.info("ARP-ответ от %s -> %s", target_ip, mac)
             return True
-        print(f"    [!] Нет ARP-ответа от {target_ip}")
+        logger.warning("Нет ARP-ответа от %s", target_ip)
         return False
     except Exception as e:
-        print(f"    [!] ARP-тест не удался: {e}")
+        logger.warning("ARP-тест не удался: %s", e)
         return False
 
 
@@ -142,7 +144,7 @@ def passive_discovery(subnet, interface=None, timeout=15):
     try:
         sniff(iface=interface, prn=handler, timeout=timeout, store=False)
     except Exception as e:
-        print(f"[!] Пассивное обнаружение не удалось: {e}")
+        logger.warning("Пассивное обнаружение не удалось: %s", e)
     return found_ips
 
 
@@ -160,7 +162,7 @@ def passive_watch_ip(ip, interface=None, timeout=5):
     try:
         sniff(iface=interface, prn=handler, timeout=timeout, store=False)
     except Exception as e:
-        print(f"    [!] Пассивное прослушивание: {e}")
+        logger.warning("Пассивное прослушивание: %s", e)
     return seen["hit"]
 
 
@@ -235,7 +237,7 @@ def scan_ports_batch(ips, ports=None, arguments=None, max_workers=20):
             for ip, ports_found in ex.map(scan_one, ips):
                 results[ip] = ports_found
     except Exception as e:
-        print(f"    [!] Параллельный nmap: {e}")
+        logger.warning("Параллельный nmap: %s", e)
     return results
 
 

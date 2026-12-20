@@ -14,13 +14,14 @@ NetworkCheck — интерфейс командной строки.
 
 import json
 import argparse
+import logging
 import os
 import sys
 from datetime import datetime
 
 from ncheck import __version__, settings
+from ncheck.logging_config import configure_logging
 from ncheck.utils import (
-    Tee,
     _install_signal_handler,
     is_wsl,
     check_subnet_matches,
@@ -50,6 +51,8 @@ from ncheck.enrichment import (
     HAS_SNMPGET,
     HAS_IMPACKET,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def _build_parser():
@@ -89,10 +92,15 @@ def _build_parser():
     parser.add_argument("--html", default=None, metavar="FILE",
                         help="Дополнительно сохранить HTML-дашборд (например, dashboard.html)")
     parser.add_argument("--log", default=None, metavar="FILE",
-                        help="Дублировать вывод в файл. Если имя без пути — "
+                        help="Дополнительно писать лог в файл. Если имя без пути — "
                              f"сохраняется в {settings.get('storage.logs_dir')}/. "
                              "Пример: --log scan.log → "
                              f"{settings.get('storage.logs_dir')}/scan.log")
+    verbosity = parser.add_mutually_exclusive_group()
+    verbosity.add_argument("-v", "--verbose", action="count", default=0,
+                           help="Подробный вывод: отладочные сообщения (DEBUG) в stderr")
+    verbosity.add_argument("-q", "--quiet", action="store_true",
+                           help="Тихий режим: только предупреждения и ошибки (WARNING)")
     parser.add_argument("--show-config", action="store_true",
                         help="Показать активную конфигурацию и выйти")
     parser.add_argument("--version", action="version",
@@ -102,25 +110,43 @@ def _build_parser():
     return parser
 
 
-def _setup_logging(log_arg):
-    """Открывает лог-файл и вешает Tee на stdout/stderr.
-    Имя без пути → кладём в logs/. Путь явный → создаём родительские директории.
-    """
-    try:
-        log_path = log_arg
-        if os.path.dirname(log_path) == "":
-            logs_dir = settings.get("storage.logs_dir")
-            os.makedirs(logs_dir, exist_ok=True)
-            log_path = os.path.join(logs_dir, log_path)
-        else:
-            os.makedirs(os.path.dirname(log_path), exist_ok=True)
+def _resolve_log_level(args):
+    """-v/--verbose → DEBUG, -q/--quiet → WARNING, иначе INFO."""
+    if getattr(args, "quiet", False):
+        return logging.WARNING
+    if getattr(args, "verbose", 0):
+        return logging.DEBUG
+    return logging.INFO
 
-        log_f = open(log_path, "w", encoding="utf-8")
-        sys.stdout = Tee(sys.stdout, log_f)
-        sys.stderr = Tee(sys.stderr, log_f)
-        print(f"[i] Логирование в файл: {log_path}")
-    except Exception as e:
-        print(f"[!] Не удалось открыть лог-файл {log_arg}: {e}", file=sys.stderr)
+
+def _resolve_log_path(log_arg):
+    """Имя без пути → logs/. Явный путь → создаём родительские директории."""
+    if os.path.dirname(log_arg) == "":
+        logs_dir = settings.get("storage.logs_dir")
+        os.makedirs(logs_dir, exist_ok=True)
+        return os.path.join(logs_dir, log_arg)
+    os.makedirs(os.path.dirname(log_arg), exist_ok=True)
+    return log_arg
+
+
+def _setup_logging(log_arg, level=logging.INFO):
+    """Настраивает логирование: консоль (stderr) + FileHandler при log_arg.
+
+    sys.stdout/sys.stderr не подменяются (Tee удалён). Возвращает путь
+    к лог-файлу или None, если файл не задан/не открылся.
+    """
+    log_path = None
+    try:
+        if log_arg:
+            log_path = _resolve_log_path(log_arg)
+        configure_logging(level=level, log_file=log_path)
+    except OSError as e:
+        configure_logging(level=level)
+        logger.warning("Не удалось открыть лог-файл %s: %s", log_arg, e)
+        return None
+    if log_path:
+        logger.info("Логирование в файл: %s", log_path)
+    return log_path
 
 
 def _downgrade_syn_scan_for_non_root(args):
@@ -163,8 +189,7 @@ def main(argv=None):
     _install_signal_handler()
 
     # ---------- Логирование ----------
-    if args.log:
-        _setup_logging(args.log)
+    _setup_logging(args.log, level=_resolve_log_level(args))
 
     # ---------- Объединение --ip и позиционного IP ----------
     ip_parts = []
@@ -182,33 +207,31 @@ def main(argv=None):
 
     if ((args.ip or args.enable_ports)
             and _downgrade_syn_scan_for_non_root(args)):
-        print("[i] Без root SYN-скан (-sS) недоступен — "
-              "используется TCP-connect скан (-sT).")
+        logger.info("Без root SYN-скан (-sS) недоступен — "
+                    "используется TCP-connect скан (-sT).")
 
     # ---------- Предупреждения ----------
     if os.name != "nt" and os.geteuid() != 0:
-        print("[!] Для ARP-сканирования и SYN-сканирования портов "
-              "нужны права root (sudo).")
+        logger.warning("Для ARP-сканирования и SYN-сканирования портов "
+                       "нужны права root (sudo).")
     if not HAS_HOSTLENS:
-        print("[i] hostlens не найден — профиль будет ограничен MAC, "
-              "hostname и OUI.")
+        logger.info("hostlens не найден — профиль будет ограничен MAC, "
+                    "hostname и OUI.")
     if not HAS_MAC_VENDOR:
-        print("[i] mac-vendor-lookup не установлен — "
-              "производитель по MAC не определяется.")
-        print("    Установите: .venv/bin/pip install mac-vendor-lookup")
+        logger.info("mac-vendor-lookup не установлен — производитель по MAC "
+                    "не определяется. Установите: .venv/bin/pip install "
+                    "mac-vendor-lookup")
 
     # ---------- Проверка соответствия подсети интерфейсу ----------
     matching = check_subnet_matches(args.subnet)
     if not matching:
-        print(f"[!] Подсеть {args.subnet} не совпадает ни с одним "
-              f"локальным интерфейсом.")
+        logger.warning("Подсеть %s не совпадает ни с одним локальным интерфейсом.",
+                       args.subnet)
         if is_wsl():
-            print("[!] Похоже, WSL2 работает в режиме NAT — "
-                  "ARP-скан реального LAN не сработает.")
-            print("[!] Запустите: python run.py --check   — "
-                  "там подробная инструкция.")
-        print("[i] Скан продолжится, но результаты могут быть пустыми.")
-        print()
+            logger.warning("Похоже, WSL2 работает в режиме NAT — ARP-скан "
+                           "реального LAN не сработает. Запустите: "
+                           "python run.py --check — там подробная инструкция.")
+        logger.info("Скан продолжится, но результаты могут быть пустыми.")
 
     # ---------- Реестр известных устройств ----------
     known = load_known_devices(args.known_file)
@@ -219,14 +242,14 @@ def main(argv=None):
     if args.ip:
         ips = [x.strip() for x in args.ip.split(",") if x.strip()]
         if not ips:
-            print("[!] Не указан ни один IP", file=sys.stderr)
+            logger.error("Не указан ни один IP")
             sys.exit(1)
 
         # В режиме инспекции: полный диапазон портов + deep-обогащение
         if args.ports == settings.get("scan.ports"):
             args.ports = settings.get("scan.inspect_ports")
         if args.enrich_mode == "fast":
-            print("[i] В режиме инспекции используется deep-обогащение.")
+            logger.info("В режиме инспекции используется deep-обогащение.")
             args.enrich_mode = "deep"
 
         history = load_full_history(args.history_file)
@@ -237,15 +260,15 @@ def main(argv=None):
     # ПОЛНЫЙ СКАН ПОДСЕТИ
     # ================================================================
     if args.enable_ports and not HAS_NMAP:
-        print("[i] python-nmap не установлен — сканирование портов "
-              "будет пропущено.")
+        logger.info("python-nmap не установлен — сканирование портов "
+                    "будет пропущено.")
 
-    print(f"[*] Старт сканирования: {args.subnet}")
-    print(f"    Время: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+    logger.info("Старт сканирования: %s", args.subnet)
+    logger.info("Время: %s", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
 
     if not args.no_save:
         known = cleanup_known_devices(known)
-    print(f"[i] Устройств в реестре: {len(known)}")
+    logger.info("Устройств в реестре: %d", len(known))
 
     # ---------- Снимок ----------
     try:
@@ -259,7 +282,7 @@ def main(argv=None):
             nmap_args=args.nmap_args,
         )
     except Exception as e:
-        print(f"\n[!] Ошибка сканирования: {e}", file=sys.stderr)
+        logger.error("Ошибка сканирования: %s", e)
         sys.exit(1)
 
     previous = load_previous_snapshot(args.history_file)
@@ -272,35 +295,35 @@ def main(argv=None):
             from ncheck.db import save_snapshot_to_db
 
             save_snapshot_to_db(current, mode="scan")
-            print("[+] База данных обновлена: "
-                  f"{settings.get('storage.database')}")
+            logger.info("База данных обновлена: %s",
+                        settings.get("storage.database"))
         except Exception as e:
-            print(f"[!] Ошибка записи в базу данных: {e}", file=sys.stderr)
+            logger.error("Ошибка записи в базу данных: %s", e)
 
     # ---------- Отчёты ----------
-    print("[*] Фаза 4/4: Формирование отчёта")
+    logger.info("Фаза 4/4: Формирование отчёта")
     try:
         write_excel_report(current, previous, args.output, len(known))
-        print(f"[+] Excel сохранён: {args.output}")
+        logger.info("Excel сохранён: %s", args.output)
     except Exception as e:
-        print(f"[!] Ошибка записи Excel: {e}", file=sys.stderr)
+        logger.error("Ошибка записи Excel: %s", e)
         sys.exit(1)
 
     if args.json:
         try:
             write_json_report(current, previous, args.json, len(known))
-            print(f"[+] JSON сохранён: {args.json}")
+            logger.info("JSON сохранён: %s", args.json)
         except Exception as e:
-            print(f"[!] Ошибка записи JSON: {e}", file=sys.stderr)
+            logger.error("Ошибка записи JSON: %s", e)
 
     if args.html:
         try:
             history_for_timeline = load_full_history(args.history_file)
             write_html_dashboard(current, history_for_timeline,
                                  args.html, len(known))
-            print(f"[+] HTML-дашборд сохранён: {args.html}")
+            logger.info("HTML-дашборд сохранён: %s", args.html)
         except Exception as e:
-            print(f"[!] Ошибка записи HTML: {e}", file=sys.stderr)
+            logger.error("Ошибка записи HTML: %s", e)
 
     # ---------- Итог ----------
     total     = current["total_hosts"]

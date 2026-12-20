@@ -12,12 +12,15 @@ NetworkCheck — работа с базой данных SQLite.
 """
 
 import json
+import logging
 import sqlite3
 from datetime import datetime
 from pathlib import Path
 
 from ncheck import settings
 from ncheck.config import STATUS_OFFLINE
+
+logger = logging.getLogger(__name__)
 
 
 SCHEMA = """

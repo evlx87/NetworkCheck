@@ -26,6 +26,7 @@ NetworkCheck — обогащение данных о хостах.
 """
 
 import asyncio
+import logging
 import re
 import shutil
 import socket
@@ -34,6 +35,8 @@ import subprocess
 
 from ncheck import settings
 from ncheck.utils import _safe_attr, is_wsl
+
+logger = logging.getLogger(__name__)
 
 
 # ---------- Опциональные зависимости ----------
@@ -182,7 +185,7 @@ def resolve_hostnames_via_windows(ips, timeout=120):
     ps_exe = _find_powershell()
     if ps_exe is None:
         if not _powershell_warned:
-            print("    [!] PowerShell не найден ни в PATH, ни в /mnt/c/...")
+            logger.warning("PowerShell не найден ни в PATH, ни в /mnt/c/...")
             _powershell_warned = True
         return {}
 
@@ -211,10 +214,10 @@ def resolve_hostnames_via_windows(ips, timeout=120):
         data = json.loads(out)
         return data if isinstance(data, dict) else {}
     except subprocess.TimeoutExpired:
-        print(f"    [!] Windows-резолвер: таймаут ({timeout} с)")
+        logger.warning("Windows-резолвер: таймаут (%s с)", timeout)
         return {}
     except Exception as e:
-        print(f"    [!] Windows-резолвер: {e}")
+        logger.warning("Windows-резолвер: %s", e)
         return {}
 
 
@@ -264,7 +267,7 @@ def resolve_hostnames_via_netbios(ips, timeout=2, max_workers=None):
                 if name:
                     result[ip] = name
     except Exception as e:
-        print(f"    [!] Параллельный NetBIOS: {e}")
+        logger.warning("Параллельный NetBIOS: %s", e)
     return result
 
 

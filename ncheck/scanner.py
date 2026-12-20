@@ -18,6 +18,7 @@ NetworkCheck — оркестратор сканирования.
   Сборка: online-устройства + offline из реестра
 """
 
+import logging
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -46,6 +47,8 @@ from ncheck.enrichment import (
     resolve_hostnames_via_netbios,
 )
 
+logger = logging.getLogger(__name__)
+
 
 def build_snapshot(subnet, known_devices, enrich_mode=None,
                    passive_timeout=None, interface=None,
@@ -67,22 +70,24 @@ def build_snapshot(subnet, known_devices, enrich_mode=None,
     timestamp = datetime.now().isoformat(timespec="seconds")
 
     # ---------- Фаза 1: ARP ----------
-    print(f"[*] Фаза 1/4: ARP-сканирование {network}")
+    logger.info("Фаза 1/4: ARP-сканирование %s", network)
     t0 = time.time()
     ip_macs = arp_scan(subnet)
-    print(f"    Отвечают на ARP: {len(ip_macs)} устройств ({time.time() - t0:.1f} с)")
+    logger.info("Отвечают на ARP: %d устройств (%.1f с)",
+                len(ip_macs), time.time() - t0)
 
     if len(ip_macs) == 0:
-        print("[!] ARP-скан вернул 0 устройств. Возможные причины:")
-        print("    - вы не в той подсети (проверьте --subnet);")
-        print("    - WSL2 в режиме NAT (запустите: run.py --check);")
-        print("    - нет прав root;")
-        print("    - в сети действительно тишина (маловероятно).")
+        logger.warning(
+            "ARP-скан вернул 0 устройств. Возможные причины: "
+            "не та подсеть (проверьте --subnet); WSL2 в режиме NAT "
+            "(запустите: run.py --check); нет прав root; "
+            "в сети действительно тишина."
+        )
 
     # ---------- Фаза 1b: пассивное обнаружение ----------
     passive_count = 0
     if passive_timeout > 0:
-        print(f"[*] Пассивное обнаружение ({passive_timeout} с) ...")
+        logger.info("Пассивное обнаружение (%s с) ...", passive_timeout)
         passive_ips = passive_discovery(
             subnet, interface=interface, timeout=passive_timeout
         )
@@ -90,13 +95,14 @@ def build_snapshot(subnet, known_devices, enrich_mode=None,
         for ip in new_ips:
             ip_macs[ip] = []
         passive_count = len(new_ips)
-        print(f"    Всего замечено в трафике: {len(passive_ips)}, "
-              f"из них не ответили на ARP: {passive_count}")
+        logger.info("Всего замечено в трафике: %d, из них не ответили на ARP: %d",
+                    len(passive_ips), passive_count)
 
     # ---------- Фаза 2: обогащение профилей ----------
     ips_sorted = sorted(ip_macs.keys(), key=IPv4Address)
     total = len(ips_sorted)
-    print(f"[*] Фаза 2/4: Обогащение профилей ({total} шт., режим: {enrich_mode})")
+    logger.info("Фаза 2/4: Обогащение профилей (%d шт., режим: %s)",
+                total, enrich_mode)
     t0 = time.time()
     online_devices = []
     for i, ip in enumerate(ips_sorted, 1):
@@ -135,8 +141,9 @@ def build_snapshot(subnet, known_devices, enrich_mode=None,
         if passive_only:
             tag_parts.append("только в трафике")
         tag = f"  [{' / '.join(tag_parts)}]" if tag_parts else ""
-        print(f"    [{i:>3}/{total}] {ip:<15} -> {name_display}{extra_str}{tag}")
-    print(f"    Готово за {time.time() - t0:.1f} с")
+        logger.debug("  [%3d/%d] %-15s -> %s%s%s",
+                     i, total, ip, name_display, extra_str, tag)
+    logger.info("Готово за %.1f с", time.time() - t0)
 
     # ---------- Фаза 2b: резолвинг имён (только в WSL) ----------
     if is_wsl():
@@ -145,8 +152,8 @@ def build_snapshot(subnet, known_devices, enrich_mode=None,
             if not d.get("hostname") and not d.get("friendly_name")
         ]
         if unresolved:
-            print(f"[*] Фаза 2b: Резолвинг имён через Windows "
-                  f"({len(unresolved)} устройств)")
+            logger.info("Фаза 2b: Резолвинг имён через Windows (%d устройств)",
+                        len(unresolved))
             t0 = time.time()
             win_names = resolve_hostnames_via_windows(unresolved)
             resolved = 0
@@ -155,17 +162,17 @@ def build_snapshot(subnet, known_devices, enrich_mode=None,
                 if ip in win_names and win_names[ip] and not d.get("hostname"):
                     d["hostname"] = win_names[ip]
                     resolved += 1
-            print(f"    DNS: разрешено {resolved}/{len(unresolved)} "
-                  f"({time.time() - t0:.1f} с)")
+            logger.info("DNS: разрешено %d/%d (%.1f с)",
+                        resolved, len(unresolved), time.time() - t0)
 
             still_unresolved = [
                 d["ip"] for d in online_devices
                 if not d.get("hostname") and not d.get("friendly_name")
             ]
             if still_unresolved:
-                print(f"    NetBIOS: пробую {len(still_unresolved)} оставшихся "
-                      f"(параллельно, воркеров: "
-                      f"{settings.get('limits.netbios_max_workers')})...")
+                logger.info("NetBIOS: пробую %d оставшихся (параллельно, воркеров: %s)...",
+                            len(still_unresolved),
+                            settings.get("limits.netbios_max_workers"))
                 t0 = time.time()
                 nb_names = resolve_hostnames_via_netbios(still_unresolved)
                 nb_resolved = 0
@@ -174,13 +181,12 @@ def build_snapshot(subnet, known_devices, enrich_mode=None,
                     if ip in nb_names and not d.get("hostname"):
                         d["hostname"] = nb_names[ip]
                         nb_resolved += 1
-                print(f"    NetBIOS: разрешено {nb_resolved}/{len(still_unresolved)} "
-                      f"({time.time() - t0:.1f} с)")
+                logger.info("NetBIOS: разрешено %d/%d (%.1f с)",
+                            nb_resolved, len(still_unresolved), time.time() - t0)
 
     # ---------- Фаза 3: порты + баннеры + SNMP/SMB/LLMNR ----------
     if enable_ports and HAS_NMAP:
-        print(f"[*] Фаза 3/4: Сканирование портов (batch, "
-              f"args: {nmap_args})")
+        logger.info("Фаза 3/4: Сканирование портов (batch, args: %s)", nmap_args)
         t0 = time.time()
         ips_for_ports = [d["ip"] for d in online_devices]
         ports_by_ip = scan_ports_batch(ips_for_ports, ports_range, nmap_args)
@@ -197,11 +203,11 @@ def build_snapshot(subnet, known_devices, enrich_mode=None,
                         dev["confidence"] = conf
             ports_str = format_ports(dev["open_ports"])
             tag = f"  [{dtype}]" if dtype else ""
-            print(f"    [{i:>3}/{total}] {dev['ip']:<15} -> {ports_str}{tag}")
-        print(f"    Готово за {time.time() - t0:.1f} с")
+            logger.debug("  [%3d/%d] %-15s -> %s%s", i, total, dev["ip"], ports_str, tag)
+        logger.info("Готово за %.1f с", time.time() - t0)
 
         # --- Фаза 3b: баннеры ---
-        print("[*] Фаза 3b: Сбор баннеров, TLS, SSDP, TTL")
+        logger.info("Фаза 3b: Сбор баннеров, TLS, SSDP, TTL")
         t0 = time.time()
 
         def _gather(dev):
@@ -224,11 +230,11 @@ def build_snapshot(subnet, known_devices, enrich_mode=None,
                      if d.get("banners", {}).get("ssdp"))
         n_ttl  = sum(1 for d in online_devices
                      if d.get("banners", {}).get("ttl"))
-        print(f"    HTTP: {n_http} · TLS: {n_tls} · SSDP: {n_ssdp} · ICMP TTL: {n_ttl} "
-              f"({time.time() - t0:.1f} с)")
+        logger.info("HTTP: %d · TLS: %d · SSDP: %d · ICMP TTL: %d (%.1f с)",
+                    n_http, n_tls, n_ssdp, n_ttl, time.time() - t0)
 
         # --- Фаза 3c: SNMP, SMB, LLMNR ---
-        print("[*] Фаза 3c: SNMP, SMB, LLMNR")
+        logger.info("Фаза 3c: SNMP, SMB, LLMNR")
         t0 = time.time()
 
         def _snmp_smb_llmnr(dev):
@@ -262,12 +268,11 @@ def build_snapshot(subnet, known_devices, enrich_mode=None,
 
         n_snmp = sum(1 for d in online_devices if d.get("snmp"))
         n_smb  = sum(1 for d in online_devices if d.get("smb"))
-        print(f"    SNMP: {n_snmp} · SMB: {n_smb} "
-              f"({time.time() - t0:.1f} с)")
+        logger.info("SNMP: %d · SMB: %d (%.1f с)", n_snmp, n_smb, time.time() - t0)
     elif enable_ports and not HAS_NMAP:
-        print("[!] python-nmap не установлен — сканирование портов пропущено.")
+        logger.warning("python-nmap не установлен — сканирование портов пропущено.")
     else:
-        print("[i] Фаза 3/4: Сканирование портов отключено (--enable-ports).")
+        logger.info("Фаза 3/4: Сканирование портов отключено (--enable-ports).")
 
     # ---------- Сборка: online + offline ----------
     online_ips = {d["ip"] for d in online_devices}
@@ -307,12 +312,11 @@ def build_snapshot(subnet, known_devices, enrich_mode=None,
     offline_devices.sort(key=lambda d: IPv4Address(d["ip"]))
 
     if offline_devices:
-        print(f"[i] Известных, но не отвечающих: {len(offline_devices)}")
+        logger.info("Известных, но не отвечающих: %d", len(offline_devices))
         for d in offline_devices:
             name = d["friendly_name"] or d["hostname"] or "(без имени)"
-            print(f"    {d['ip']:<15} {name:<25} "
-                  f"MAC: {', '.join(d['macs']) or '—'}  "
-                  f"(последний раз: {d['last_seen']})")
+            logger.info("  %-15s %-25s MAC: %s  (последний раз: %s)",
+                        d["ip"], name, ", ".join(d["macs"]) or "—", d["last_seen"])
 
     snapshot = {
         "timestamp":     timestamp,

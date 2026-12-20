@@ -18,12 +18,14 @@ NetworkCheck — управление состоянием.
 """
 
 import json
+import logging
 import os
-import sys
 from datetime import datetime, timedelta
 
 from ncheck import settings
 from ncheck.config import STATUS_CONFLICT, STATUS_OFFLINE
+
+logger = logging.getLogger(__name__)
 
 
 # ---------- Реестр известных устройств ----------
@@ -39,12 +41,11 @@ def load_known_devices(path=None):
         with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
         if not isinstance(data, dict):
-            print("[!] Не удалось прочитать реестр: ожидался JSON-объект {ip: запись}",
-                  file=sys.stderr)
+            logger.warning("Не удалось прочитать реестр: ожидался JSON-объект {ip: запись}")
             return {}
         return {ip: entry for ip, entry in data.items() if isinstance(entry, dict)}
     except Exception as e:
-        print(f"[!] Не удалось прочитать реестр: {e}", file=sys.stderr)
+        logger.warning("Не удалось прочитать реестр: %s", e)
         return {}
 
 
@@ -89,9 +90,10 @@ def cleanup_known_devices(known, retention_days=None):
             removed.append((ip, entry.get("hostname") or "", last))
             del known[ip]
     if removed:
-        print(f"[i] Из реестра удалено устаревших записей: {len(removed)}")
+        logger.info("Из реестра удалено устаревших записей: %d", len(removed))
         for ip, host, last in removed:
-            print(f"    - {ip:<15} {host or '(без имени)':<25} последний раз: {last}")
+            logger.info("  - %-15s %-25s последний раз: %s",
+                        ip, host or "(без имени)", last)
     return known
 
 
@@ -141,7 +143,7 @@ def load_previous_snapshot(history_file=None):
             # На случай старого формата (один снимок вместо списка)
             return history
     except Exception as e:
-        print(f"[!] Не удалось прочитать историю: {e}", file=sys.stderr)
+        logger.warning("Не удалось прочитать историю: %s", e)
     return None
 
 

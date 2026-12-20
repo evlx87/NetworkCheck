@@ -8,6 +8,7 @@ import sys
 
 from ncheck import __version__
 from ncheck import settings
+from ncheck.logging_config import configure_logging
 from ncheck.server import store
 from ncheck.server.app import create_app
 from ncheck.server.scheduler import NetworkScanScheduler
@@ -63,10 +64,7 @@ def build_parser():
 def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-    )
+    configure_logging(level=logging.INFO)
 
     if args.command == "init-db":
         store.init_server_db()

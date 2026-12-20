@@ -1,6 +1,8 @@
+import ast
 import inspect
 import io
 import json
+import logging
 import os
 import socket
 import subprocess
@@ -14,6 +16,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from ncheck import cli, config, db, discovery, enrichment, scanner, settings, state
+from ncheck import logging_config
 from ncheck import reports as reports_mod
 from ncheck.config import STATUS_CONFLICT, STATUS_OFFLINE, STATUS_OCCUPIED
 
@@ -246,8 +249,10 @@ class StateTests(unittest.TestCase):
             path = os.path.join(tmp, "known.json")
             Path(path).write_text(json.dumps(["not", "a", "registry"]),
                                   encoding="utf-8")
-            with mock.patch("sys.stderr", new=io.StringIO()):
+            with self.assertLogs("ncheck.state", level="WARNING") as captured:
                 self.assertEqual(state.load_known_devices(path), {})
+            self.assertIn("Не удалось прочитать реестр",
+                          "\n".join(captured.output))
 
 
 class ScannerTests(unittest.TestCase):
@@ -263,12 +268,13 @@ class ScannerTests(unittest.TestCase):
                                return_value={"192.168.0.10": ["AA:BB:CC:DD:EE:10"]}), \
                 mock.patch.object(scanner, "enrich_device",
                                   return_value=dict(EMPTY_PROFILE)), \
-                mock.patch.object(scanner, "is_wsl", return_value=False), \
-                redirect_stdout(io.StringIO()):
-            snapshot, _ = scanner.build_snapshot(
-                "192.168.0.0/24", known, enable_ports=False
-            )
+                mock.patch.object(scanner, "is_wsl", return_value=False):
+            with self.assertLogs("ncheck.scanner", level="INFO") as captured:
+                snapshot, _ = scanner.build_snapshot(
+                    "192.168.0.0/24", known, enable_ports=False
+                )
 
+        self.assertIn("Фаза 1/4: ARP-сканирование", "\n".join(captured.output))
         offline = [d["ip"] for d in snapshot["devices"]
                    if d["status"] == STATUS_OFFLINE]
         self.assertEqual(offline, ["192.168.0.50"])
@@ -390,6 +396,7 @@ class CliTests(unittest.TestCase):
                         redirect_stdout(io.StringIO()), \
                         mock.patch("sys.stderr", new=io.StringIO()):
                     cli.main(argv)
+                    logging_config.reset_logging()
 
                 self.assertEqual(captured["nmap_args"], "-T4 -sT")
                 self.assertTrue(Path(tmp, "report.xlsx").is_file())
@@ -426,6 +433,131 @@ class DatabaseTests(unittest.TestCase):
                 self.assertEqual(row["uid"], "mac:AA:BB:CC:DD:EE:02")
             finally:
                 conn.close()
+
+
+class LoggingTests(unittest.TestCase):
+    """Подэтап 1.2: библиотека пишет в logging, а не в stdout."""
+
+    def tearDown(self):
+        logging_config.reset_logging()
+
+    def test_scanner_logs_phases_and_keeps_stdout_clean(self):
+        with mock.patch.object(scanner, "arp_scan",
+                               return_value={"192.168.0.10": ["AA:BB:CC:DD:EE:10"]}), \
+                mock.patch.object(scanner, "enrich_device",
+                                  return_value=dict(EMPTY_PROFILE)), \
+                mock.patch.object(scanner, "is_wsl", return_value=False):
+            with self.assertLogs("ncheck.scanner", level="INFO") as captured, \
+                    redirect_stdout(io.StringIO()) as out:
+                scanner.build_snapshot("192.168.0.0/24", {}, enable_ports=False)
+
+        self.assertEqual(out.getvalue(), "")
+        joined = "\n".join(captured.output)
+        self.assertIn("Фаза 1/4: ARP-сканирование", joined)
+        self.assertIn("Фаза 2/4: Обогащение профилей", joined)
+
+    def test_library_modules_have_no_print_outside_self_check(self):
+        modules = [
+            "scanner", "discovery", "enrichment", "diagnose", "inspect",
+            "state", "db", "utils", "reports", "assets", "classifier",
+            "settings", "logging_config",
+        ]
+
+        def is_main_guard(node):
+            return (
+                isinstance(node, ast.If)
+                and isinstance(node.test, ast.Compare)
+                and isinstance(node.test.left, ast.Name)
+                and node.test.left.id == "__name__"
+            )
+
+        for name in modules:
+            path = Path(scanner.__file__).with_name(f"{name}.py")
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            top_level = [n for n in tree.body if not is_main_guard(n)]
+            prints = [
+                n.lineno
+                for node in top_level
+                for n in ast.walk(node)
+                if isinstance(n, ast.Call)
+                and isinstance(n.func, ast.Name)
+                and n.func.id == "print"
+            ]
+            self.assertEqual(prints, [], f"{name}.py: print вне __main__: {prints}")
+
+    def test_configure_logging_writes_file_and_filters_by_level(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log_path = os.path.join(tmp, "scan.log")
+            with mock.patch("sys.stderr", new=io.StringIO()) as err:
+                logging_config.configure_logging(level=logging.INFO, log_file=log_path)
+                log = logging.getLogger("ncheck.test")
+                log.debug("debug-сообщение")
+                log.info("info-сообщение")
+                log.warning("warning-сообщение")
+                for handler in logging.getLogger("ncheck").handlers:
+                    handler.flush()
+                text = Path(log_path).read_text(encoding="utf-8")
+
+                self.assertNotIn("debug-сообщение", text)
+                self.assertIn("info-сообщение", text)
+                self.assertIn("warning-сообщение", text)
+                self.assertIn("ncheck.test", text)
+                self.assertNotIn("debug-сообщение", err.getvalue())
+                self.assertIn("info-сообщение", err.getvalue())
+
+                logging_config.configure_logging(level=logging.DEBUG, log_file=log_path)
+                log.debug("debug-теперь-виден")
+                for handler in logging.getLogger("ncheck").handlers:
+                    handler.flush()
+                self.assertIn("debug-теперь-виден", Path(log_path).read_text(encoding="utf-8"))
+
+    def test_repeated_configure_does_not_duplicate_handlers(self):
+        logging_config.configure_logging(level=logging.INFO)
+        logging_config.configure_logging(level=logging.INFO)
+        handlers = logging.getLogger("ncheck").handlers
+        self.assertEqual(len(handlers), 1)
+        self.assertIsInstance(handlers[0], logging.StreamHandler)
+
+    def test_verbose_quiet_flags_and_log_option(self):
+        parser = cli._build_parser()
+        default = parser.parse_args([])
+        self.assertEqual(cli._resolve_log_level(default), logging.INFO)
+        self.assertIsNone(default.log)
+
+        verbose = parser.parse_args(["-v"])
+        self.assertEqual(cli._resolve_log_level(verbose), logging.DEBUG)
+        quiet = parser.parse_args(["--quiet"])
+        self.assertEqual(cli._resolve_log_level(quiet), logging.WARNING)
+        with redirect_stdout(io.StringIO()), mock.patch("sys.stderr", new=io.StringIO()):
+            with self.assertRaises(SystemExit) as raised:
+                parser.parse_args(["-v", "-q"])
+        self.assertEqual(raised.exception.code, 2)
+
+    def test_setup_logging_creates_log_file_and_routes_records(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log_path = os.path.join(tmp, "logs", "scan.log")
+            with mock.patch("sys.stderr", new=io.StringIO()) as err:
+                returned = cli._setup_logging(log_path, level=logging.INFO)
+                logging.getLogger("ncheck.scanner").info("сообщение-в-файл")
+                for handler in logging.getLogger("ncheck").handlers:
+                    handler.flush()
+
+            self.assertEqual(returned, log_path)
+            self.assertIn("сообщение-в-файл", Path(log_path).read_text(encoding="utf-8"))
+            self.assertIn("сообщение-в-файл", err.getvalue())
+            # Tee удалён: stdout/stderr — обычные потоки, не подменяются.
+            self.assertFalse(hasattr(cli, "Tee"))
+            self.assertFalse(hasattr(__import__("ncheck.utils", fromlist=["x"]), "Tee"))
+
+    def test_setup_logging_reports_unopenable_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            blocker = Path(tmp) / "not-a-dir"
+            blocker.write_text("x", encoding="utf-8")
+            bad_path = os.path.join(str(blocker), "scan.log")
+            with mock.patch("sys.stderr", new=io.StringIO()) as err:
+                returned = cli._setup_logging(bad_path)
+            self.assertIsNone(returned)
+            self.assertIn("Не удалось открыть лог-файл", err.getvalue())
 
 
 if __name__ == "__main__":

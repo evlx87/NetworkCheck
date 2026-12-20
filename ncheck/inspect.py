@@ -14,7 +14,7 @@ NetworkCheck — режим инспекции одного/нескольких
 """
 
 import json
-import sys
+import logging
 import time
 from ipaddress import IPv4Address, IPv4Network
 
@@ -44,6 +44,8 @@ from ncheck.enrichment import (
 )
 
 
+logger = logging.getLogger(__name__)
+
 def inspect_one_ip(ip, subnet, known_devices, history, passive_timeout,
                    interface, enrich_mode, ports_range, nmap_args):
     """Полная инспекция одного IP. Возвращает dict с полями для Excel-листа
@@ -54,39 +56,39 @@ def inspect_one_ip(ip, subnet, known_devices, history, passive_timeout,
     try:
         ip_obj = IPv4Address(ip)
     except Exception:
-        print(f"\n[!] Некорректный IP: {ip}")
+        logger.error(f"\n[!] Некорректный IP: {ip}")
         return {"ip": ip, "error": "Некорректный IP-адрес"}
 
     network = IPv4Network(subnet, strict=False)
     in_subnet = ip_obj in network
 
-    print(f"\n{'=' * 64}")
-    print(f"Инспекция IP: {ip}" + ("" if in_subnet else "   (вне подсети!)"))
-    print(f"{'=' * 64}")
+    logger.info(f"\n{'=' * 64}")
+    logger.info(f"Инспекция IP: {ip}" + ("" if in_subnet else "   (вне подсети!)"))
+    logger.info(f"{'=' * 64}")
 
     # ---------- 1. ARP ----------
-    print("[*] 1/5: ARP-проверка")
+    logger.info("[*] 1/5: ARP-проверка")
     macs = arp_probe_single(ip)
     is_online = bool(macs)
     is_conflict = len(macs) > 1
-    print(f"    ARP-ответ     : {'ДА' if is_online else 'нет'}")
+    logger.info(f"    ARP-ответ     : {'ДА' if is_online else 'нет'}")
     for m in macs:
-        print(f"    MAC           : {m}")
+        logger.info(f"    MAC           : {m}")
     if is_conflict:
-        print(f"    [!] КОНФЛИКТ  : {len(macs)} MAC на один IP")
+        logger.info(f"    [!] КОНФЛИКТ  : {len(macs)} MAC на один IP")
 
     # ---------- 2. Пассивное прослушивание ----------
     passive_seen = False
     if passive_timeout > 0:
-        print(f"[*] 2/5: Пассивное прослушивание ({passive_timeout} с)")
+        logger.info(f"[*] 2/5: Пассивное прослушивание ({passive_timeout} с)")
         passive_seen = passive_watch_ip(ip, interface=interface,
                                         timeout=passive_timeout)
-        print(f"    Замечен в трафике: {'ДА' if passive_seen else 'нет'}")
+        logger.info(f"    Замечен в трафике: {'ДА' if passive_seen else 'нет'}")
     else:
-        print("[i] 2/5: Пассивное прослушивание отключено (--passive-timeout 0)")
+        logger.info("[i] 2/5: Пассивное прослушивание отключено (--passive-timeout 0)")
 
     # ---------- 3. Обогащение ----------
-    print(f"[*] 3/5: Обогащение профиля (режим: {enrich_mode})")
+    logger.info(f"[*] 3/5: Обогащение профиля (режим: {enrich_mode})")
     info = enrich_device(ip, macs, mode=enrich_mode)
 
     # Fallback 1: Windows DNS (только WSL)
@@ -108,9 +110,9 @@ def inspect_one_ip(ip, subnet, known_devices, history, passive_timeout,
             info["hostname"] = llmnr_name
 
     # ---------- 4. Порты ----------
-    print(f"[*] 4/5: Сканирование портов ({ports_range})")
+    logger.info(f"[*] 4/5: Сканирование портов ({ports_range})")
     if not HAS_NMAP:
-        print("    nmap не установлен — пропущено")
+        logger.info("    nmap не установлен — пропущено")
         open_ports = []
     else:
         t0 = time.time()
@@ -120,10 +122,10 @@ def inspect_one_ip(ip, subnet, known_devices, history, passive_timeout,
                 desc = p.get("service") or ""
                 extra = " ".join(x for x in (p.get("product"), p.get("version"))
                                  if x)
-                print(f"    {p['port']:<6} {desc:<12} {extra}")
+                logger.info(f"    {p['port']:<6} {desc:<12} {extra}")
         else:
-            print("    Открытых портов не обнаружено")
-        print(f"    Готово за {time.time() - t0:.1f} с")
+            logger.info("    Открытых портов не обнаружено")
+        logger.info(f"    Готово за {time.time() - t0:.1f} с")
 
     # Баннеры (имеют смысл только при открытых портах)
     banners = {}
@@ -131,27 +133,27 @@ def inspect_one_ip(ip, subnet, known_devices, history, passive_timeout,
         banners = gather_banners(ip, open_ports)
         b = format_banners_for_excel(banners)
         if b["http"]:
-            print(f"    HTTP     : {b['http']}")
+            logger.info(f"    HTTP     : {b['http']}")
         if b["tls"]:
-            print(f"    TLS      : {b['tls']}")
+            logger.info(f"    TLS      : {b['tls']}")
         if b["simple"]:
-            print(f"    Баннеры  : {b['simple']}")
+            logger.info(f"    Баннеры  : {b['simple']}")
         if b["ssdp"]:
-            print(f"    SSDP     : {b['ssdp']}")
+            logger.info(f"    SSDP     : {b['ssdp']}")
         if b["ttl"]:
-            print(f"    TTL      : {b['ttl']} ({b['os_guess']})")
+            logger.info(f"    TTL      : {b['ttl']} ({b['os_guess']})")
 
     # SNMP (v2c, community: public / private / пусто)
     snmp_data = None
     if HAS_SNMPGET:
         snmp_data = snmp_probe(ip)
         if snmp_data:
-            print(f"    SNMP sysDescr   : "
+            logger.info(f"    SNMP sysDescr   : "
                   f"{snmp_data.get('sysDescr', '')[:120]}")
             if snmp_data.get("sysName"):
-                print(f"    SNMP sysName    : {snmp_data['sysName']}")
+                logger.info(f"    SNMP sysName    : {snmp_data['sysName']}")
             if snmp_data.get("sysLocation"):
-                print(f"    SNMP sysLocation: {snmp_data['sysLocation']}")
+                logger.info(f"    SNMP sysLocation: {snmp_data['sysLocation']}")
 
     # SMB (только если 445 открыт)
     smb_data = None
@@ -159,13 +161,13 @@ def inspect_one_ip(ip, subnet, known_devices, history, passive_timeout,
                                  if isinstance(p, dict)}:
         smb_data = smb_probe(ip)
         if smb_data:
-            print(f"    SMB NetBIOS     : {smb_data.get('server_name', '—')}")
+            logger.info(f"    SMB NetBIOS     : {smb_data.get('server_name', '—')}")
             if smb_data.get("domain"):
-                print(f"    SMB Domain      : {smb_data['domain']}")
+                logger.info(f"    SMB Domain      : {smb_data['domain']}")
             if smb_data.get("os"):
-                print(f"    SMB OS          : {smb_data['os']}")
+                logger.info(f"    SMB OS          : {smb_data['os']}")
             if smb_data.get("shares"):
-                print(f"    SMB Shares      : {', '.join(smb_data['shares'])}")
+                logger.info(f"    SMB Shares      : {', '.join(smb_data['shares'])}")
             # SMB server_name может дать имя, если всё остальное не сработало
             if not info.get("hostname") and smb_data.get("server_name"):
                 info["hostname"] = smb_data["server_name"]
@@ -178,10 +180,10 @@ def inspect_one_ip(ip, subnet, known_devices, history, passive_timeout,
             info["device_type"] = dtype
             if conf > cur_conf:
                 info["confidence"] = conf
-        print(f"    Тип (по портам/OUI): {dtype}  (уверенность: {conf:.2f})")
+        logger.info(f"    Тип (по портам/OUI): {dtype}  (уверенность: {conf:.2f})")
 
     # ---------- Итоговый профиль ----------
-    print("    Итоговый профиль:")
+    logger.info("    Итоговый профиль:")
     printed = False
     for key, label in [
         ("manufacturer",  "Производитель "),
@@ -192,38 +194,38 @@ def inspect_one_ip(ip, subnet, known_devices, history, passive_timeout,
         ("friendly_name", "Friendly name "),
     ]:
         if info.get(key):
-            print(f"      {label}: {info[key]}")
+            logger.info(f"      {label}: {info[key]}")
             printed = True
     if info.get("confidence") is not None:
-        print(f"      Уверенность   : {info['confidence']:.2f}")
+        logger.info(f"      Уверенность   : {info['confidence']:.2f}")
         printed = True
     if not printed:
-        print("      Профиль пуст — устройство не ответило ни на один "
+        logger.info("      Профиль пуст — устройство не ответило ни на один "
               "протокол обогащения")
 
     # ---------- 5. История ----------
-    print("[*] 5/5: История появлений")
+    logger.info("[*] 5/5: История появлений")
     stats = ip_history_stats(ip, history)
     if stats["appeared"] == 0:
-        print(f"    В истории нет записей о {ip}")
+        logger.info(f"    В истории нет записей о {ip}")
     else:
-        print(f"    Сканов с этим IP : {stats['appeared']}")
-        print(f"    Первое появление : {stats['first_seen']}")
-        print(f"    Последнее        : {stats['last_seen']}")
+        logger.info(f"    Сканов с этим IP : {stats['appeared']}")
+        logger.info(f"    Первое появление : {stats['first_seen']}")
+        logger.info(f"    Последнее        : {stats['last_seen']}")
         if stats["macs_seen"]:
-            print(f"    Все MAC          : {', '.join(stats['macs_seen'])}")
+            logger.info(f"    Все MAC          : {', '.join(stats['macs_seen'])}")
         if stats["hostnames_seen"]:
-            print(f"    Все имена        : "
+            logger.info(f"    Все имена        : "
                   f"{', '.join(stats['hostnames_seen'])}")
         if stats["conflict_count"]:
-            print(f"    Сканов с конфл.  : {stats['conflict_count']}")
+            logger.info(f"    Сканов с конфл.  : {stats['conflict_count']}")
 
     known_entry = known_devices.get(ip)
     if known_entry:
-        print(f"    В реестре        : да "
+        logger.info(f"    В реестре        : да "
               f"(с {known_entry.get('first_seen', '?')})")
     else:
-        print("    В реестре        : нет (устройство новое для сканера)")
+        logger.info("    В реестре        : нет (устройство новое для сканера)")
 
     return {
         "ip":            ip,
@@ -252,7 +254,7 @@ def run_inspect_mode(ips, args, known, history):
       subnet, passive_timeout, iface, enrich_mode, ports, nmap_args,
       output, json
     """
-    print(f"[*] Режим инспекции IP: {len(ips)} адрес(ов)")
+    logger.info(f"[*] Режим инспекции IP: {len(ips)} адрес(ов)")
     results = []
     for ip in ips:
         r = inspect_one_ip(
@@ -273,16 +275,16 @@ def run_inspect_mode(ips, args, known, history):
     wb.remove(wb.active)
     write_inspect_sheet(wb, results)
     wb.save(args.output)
-    print(f"\n[+] Отчёт сохранён: {args.output}")
+    logger.info(f"\n[+] Отчёт сохранён: {args.output}")
 
     # --- JSON (опционально) ---
     if getattr(args, "json", None):
         try:
             with open(args.json, "w", encoding="utf-8") as f:
                 json.dump(results, f, ensure_ascii=False, indent=2)
-            print(f"[+] JSON сохранён: {args.json}")
+            logger.info(f"[+] JSON сохранён: {args.json}")
         except Exception as e:
-            print(f"[!] Ошибка записи JSON: {e}", file=sys.stderr)
+            logger.info(f"[!] Ошибка записи JSON: {e}")
 
     return results
 

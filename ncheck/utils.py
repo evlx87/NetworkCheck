@@ -8,17 +8,19 @@ NetworkCheck — вспомогательные утилиты.
   • _safe_attr             — безопасное чтение атрибута объекта (hostlens и др.)
   • _confidence_str        — форматирование уверенности (0.94 → "0.94")
   • _install_signal_handler— graceful Ctrl+C
-  • Tee                    — дублирование stdout в файл (логирование)
   • is_wsl                 — определение WSL
   • get_local_interfaces   — список локальных IPv4-интерфейсов (ioctl → ip → Scapy)
   • check_subnet_matches   — пересечение подсети с локальными интерфейсами
 """
 
+import logging
 import signal
 import socket
 import subprocess
 import sys
 from ipaddress import IPv4Network
+
+logger = logging.getLogger(__name__)
 
 
 # ---------- Прогресс и мелочи ----------
@@ -48,39 +50,13 @@ def _install_signal_handler():
     """Устанавливает обработчик Ctrl+C: печатает сообщение и выходит с кодом 130."""
 
     def handler(signum, frame):
-        print("\n[!] Прервано пользователем (Ctrl+C).")
+        logger.warning("\n[!] Прервано пользователем (Ctrl+C).")
         sys.exit(130)
 
     try:
         signal.signal(signal.SIGINT, handler)
     except Exception:
         pass
-
-
-class Tee:
-    """Дублирует вывод в несколько потоков (консоль + лог-файл).
-
-    Пример:
-        sys.stdout = Tee(sys.stdout, open("scan.log", "w"))
-    """
-
-    def __init__(self, *streams):
-        self.streams = streams
-
-    def write(self, data):
-        for s in self.streams:
-            try:
-                s.write(data)
-                s.flush()
-            except Exception:
-                pass
-
-    def flush(self):
-        for s in self.streams:
-            try:
-                s.flush()
-            except Exception:
-                pass
 
 
 # ---------- WSL / окружение ----------

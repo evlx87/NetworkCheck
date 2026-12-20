@@ -24,18 +24,19 @@ NetworkCheck — это сканер локальной сети с инвент
 | Модуль | Строк | Назначение | Здоровье |
 |---|---:|---|---|
 | `ncheck/__init__.py` | 6 | версия `2.1.0.dev1` | ок |
-| `ncheck/cli.py` | 370 | основной CLI `ncheck` (argparse), настройка логирования через `Tee` | нет `--version`, `print` |
+| `ncheck/cli.py` | 390 | основной CLI `ncheck` (argparse), логирование через `configure_logging` (`-v/--quiet/--log`), итоговый отчёт — `print` | ок (1.2) |
 | `ncheck/settings.py` | 312 | чтение `config.toml`, env, дефолты `DEFAULT_CONFIG` | ок, но кэш `_CONFIG` |
 | `ncheck/config.py` | ~80 | ленивый фасад над `settings` (PEP 562 `__getattr__`), русские статусы | ок (1.1) |
 | `ncheck/excel_styles.py` | 20 | стили Excel, вынесены из `config.py` | ок (1.1) |
-| `ncheck/scanner.py` | 329 | `build_snapshot()` — оркестрация всех фаз скана | `print`, `asyncio.run` в цикле |
+| `ncheck/scanner.py` | 329 | `build_snapshot()` — оркестрация всех фаз скана | `logging`, `asyncio.run` в цикле |
 | `ncheck/discovery.py` | 277 | ARP-скан, пассивное обнаружение, порты | последовательные чанки |
 | `ncheck/enrichment.py` | 866 | обогащение (hostlens, OUI, DNS, NetBIOS, баннеры, SNMP, SMB, LLMNR) | `asyncio.run` на хост, опциональные зависимости |
 | `ncheck/classifier.py` | 141 | классификация устройств по эвристикам | ок |
 | `ncheck/state.py` | 291 | `known_devices.json`, `scan_history.json`, обновление реестра | двойное хранение |
-| `ncheck/utils.py` | 265 | `Tee`, WSL-детект, интерфейсы, signal handler, прогресс | ок |
-| `ncheck/diagnose.py` | 143 | диагностика сети и окружения | `print` |
-| `ncheck/inspect.py` | 306 | инспекция отдельных IP | `print`, naive-время |
+| `ncheck/logging_config.py` | 77 | единая настройка логгера `ncheck`: stderr-хендлер + `FileHandler` для `--log`, `reset_logging()` | ок (1.2) |
+| `ncheck/utils.py` | 242 | WSL-детект, интерфейсы, signal handler, прогресс (`Tee` удалён) | ок (1.2) |
+| `ncheck/diagnose.py` | 143 | диагностика сети и окружения | `logging` |
+| `ncheck/inspect.py` | 306 | инспекция отдельных IP | `logging`, naive-время |
 | `ncheck/agent_schema.py` | 138 | ручная валидация отчётов агента, `REPORT_SCHEMA_VERSION = 1` | ок |
 | `ncheck/assets.py` | 318 | управление активами | ок |
 | `ncheck/admin_cli.py` | 405 | администрирование БД/активов/экспорт | ок |
@@ -48,7 +49,7 @@ NetworkCheck — это сканер локальной сети с инвент
 |---|---|---|---|
 | `ncheck/server/` | `store.py` (496), `app.py` (204), `cli.py` (177), `scan_service.py` (68), `scheduler.py` (49) | Flask API, SQLite сервера, планировщик, серверный скан | `app.run` в проде, нет пагинации/auth чтения, `unsafe-inline` CSP |
 | `ncheck/agent/` | `client.py` (193), `cli.py` (126), `collector.py` (472) | агент: сбор инвентаря, enroll, периодическая отправка | ок |
-| `tests/` | `tests/test_regressions.py` | 15 юнит-тестов (unittest) | узкое покрытие, только регрессии |
+| `tests/` | `tests/test_regressions.py` | 26 юнит-тестов (unittest), включая `LoggingTests` | узкое покрытие, только регрессии |
 | **`server/` (корень)** | ~15 файлов | **legacy-прототип на FastAPI/SQLAlchemy/Alembic/Celery/Redis/Mongo/MySQL** | **нерабочий, импорт падает; удалить** |
 
 ### 1.2. Потоки данных
@@ -107,7 +108,7 @@ agent/client.run_agent():
 ## 2. Сильные стороны (что сохраняем и развиваем)
 
 1. **Реальная функциональность end-to-end**: скан → хранение → отчёты → сервер → агент → дашборд; продукт можно показывать и использовать уже сейчас.
-2. **Хорошая производственная база тестов**: 15 регрессионных тестов покрывают критические инварианты (hostlens-режимы, SSDP, таймауты сокетов, экранирование HTML, таймлайн, offline только своей подсети, aware/naive и `max_entries` в state, uid при смене MAC, `--show-config`, проброс аргументов CLI).
+2. **Хорошая производственная база тестов**: 26 регрессионных тестов покрывают критические инварианты (hostlens-режимы, SSDP, таймауты сокетов, экранирование HTML, таймлайн, offline только своей подсети, aware/naive и `max_entries` в state, uid при смене MAC, `--show-config`, проброс аргументов CLI, логирование: чистота stdout, `assertLogs`, `--log`, идемпотентность настройки).
 3. **Единая конфигурация** `config.toml` + env + дефолты (`settings.py`), понятный `config.toml.example`.
 4. **Опциональность внешних зависимостей**: `scapy`, `nmap`, `hostlens`, `impacket`, `mac-vendor-lookup`, `zeroconf`, `snmpget` подключаются мягко — без них сканер не падает.
 5. **Безопасность заложена в сервере**: enroll-токены хранятся в виде SHA-256-хэша, сырой токен выдаётся один раз; атомарная запись состояния агента (0600/0700); WAL и `busy_timeout` в SQLite; security-заголовки; лимит тела запроса 1 МБ; проверка IPv4; retention.
@@ -138,7 +139,7 @@ agent/client.run_agent():
 
 | ID | Проблема | Где | Влияние |
 |---|---|---|---|
-| R7 | **`print` вместо `logging`** почти во всех модулях (кроме `server/scheduler.py`); `Tee` подменяет `sys.stdout/sys.stderr` | `scanner.py`, `discovery.py`, `enrichment.py`, `cli.py`, `diagnose.py`, `inspect.py`, `utils.py` | нельзя управлять уровнями/выводом, шум в тестах, конфликты с CLI-выводом |
+| R7 | ~~**`print` вместо `logging`**, `Tee` подменяет `sys.stdout/sys.stderr`~~ — **закрыто в 1.2**: единый логгер `ncheck` в stderr, `Tee` удалён, `--log` через `FileHandler`, `-v/--verbose` (DEBUG) и `-q/--quiet` (WARNING); `print` остался только в CLI-слое (итог скана, самопроверки `__main__`, `run_agent` с инъекцией `stream`) | `ncheck/logging_config.py`, `utils.py`, библиотечные модули | — |
 | R8 | **Последовательное обогащение**: `for ip in ips_sorted: enrich_device(...)` и `asyncio.run(_HostLens().identify(...))` на каждый хост | `ncheck/scanner.py` (фаза 2), `ncheck/enrichment.py:55` | скан `/20` (4094 адреса) крайне медленный |
 | R9 | ~~**Сайд-эффект на импорте** `config.py`~~ — **закрыто в 1.1**: ленивый фасад + `reset_settings()` + `excel_styles.py` | `ncheck/config.py`, `ncheck/settings.py`, `ncheck/excel_styles.py` | — |
 | R10 | **Дефолты продублированы**: `settings.DEFAULT_CONFIG`, `config.toml.example`, README | несколько файлов | рассинхрон значений |
@@ -223,11 +224,13 @@ agent/client.run_agent():
 - **Приёмка:** `import ncheck.config` не читает файл конфигурации и не импортирует `openpyxl` (проверено тестом в чистом процессе); `reset_settings()` подхватывает новый `NCHECK_CONFIG` без перезагрузки модулей; дефолты аргументов ленивые.
 - **Тесты:** 16 → **19 OK** (`LazySettingsTests`: 3 теста). `ruff` — 0 замечаний, `compileall` — OK, smoke `--version`/`--show-config` для всех трёх точек входа — OK.
 
-**1.2. `logging` вместо `print`**
-- Единая настройка логгера (`ncheck-…`), уровни `-v/--quiet`, вывод в stderr; CLI-итоговый отчёт оставить через `print`/`rich` только в точке входа.
-- Заменить `print` в `scanner.py`, `discovery.py`, `enrichment.py`, `diagnose.py`, `inspect.py`; упростить/удалить `Tee` (оставить `--log FILE` через `FileHandler`).
-- **Файлы:** `ncheck/utils.py`, перечисленные модули, `ncheck/cli.py`.
-- **Приёмка:** библиотека не пишет в stdout; тесты могут ловить логи через `assertLogs`; `--log` работает.
+**1.2. `logging` вместо `print`** — ✅ **выполнено**
+- Новый модуль `ncheck/logging_config.py`: `configure_logging(level=logging.INFO, log_file=None)` настраивает логгер `ncheck` (`propagate=False`): консольный хендлер в `sys.stderr` (`_DynamicStderrHandler` берёт актуальный поток при каждой записи — работает с `redirect_stderr`/моками) и `FileHandler(mode="w", encoding="utf-8")` при `--log`. Файл открывается до снятия старых хендлеров: при ошибке открытия прежняя конфигурация остаётся целой, а `cli._setup_logging` ловит `OSError`, продолжает с консолью и пишет предупреждение. Повторный вызов не плодит хендлеры (старые снимаются и закрываются). `reset_logging()` — для тестов.
+- `Tee` удалён из `ncheck/utils.py`; `sys.stdout`/`sys.stderr` больше не подменяются.
+- `print` → `logging` в `scanner.py` (фазы — `INFO`, построчные детали `[i/N]` — `DEBUG`, `[!]` — `WARNING`, offline-таблица — `INFO`), `discovery.py` (прогресс ARP — `DEBUG`, итоги ARP — `INFO`/`WARNING`), `enrichment.py`, `diagnose.py`, `inspect.py`, `state.py`, `cli.py` (служебные сообщения), `server/cli.py` (`logging.basicConfig` → `configure_logging`). Сообщения используют `%s`-параметры.
+- `ncheck/cli.py`: флаги `-v/--verbose` (накопительный `count`, `DEBUG`) и `-q/--quiet` (`WARNING`), взаимоисключающая группа; по умолчанию `INFO`. `--log FILE` пишет лог в файл (имя без пути → `logs/`), больше не дублирует stdout. Итоговый отчёт скана (`Всего адресов`, `В сети`, `Конфликтов`, `Реестр обновлён` и т.д.) и `--show-config` намеренно остаются `print` — это CLI-слой; самопроверки в `__main__` тоже не трогались. `ncheck/agent/client.py::run_agent` оставлен с `print` — это CLI-цикл агента с публичным параметром `stream`.
+- **Файлы:** `ncheck/logging_config.py` (новый), `ncheck/utils.py`, `ncheck/scanner.py`, `ncheck/discovery.py`, `ncheck/enrichment.py`, `ncheck/diagnose.py`, `ncheck/inspect.py`, `ncheck/state.py`, `ncheck/db.py`, `ncheck/cli.py`, `ncheck/server/cli.py`, `tests/test_regressions.py`, `README.md`, `UPDATE_PLAN.md`.
+- **Тесты:** 19 → **26 OK** (`LoggingTests`: 7 тестов — чистота stdout сканера + `assertLogs`, AST-проверка отсутствия `print` вне `__main__` в библиотечных модулях, запись/фильтрация по уровню в файл и stderr, идемпотентность `configure_logging`, флаги `-v/-q` и взаимоисключение, создание лог-файла через `cli._setup_logging`, обработка недоступного пути). Старые `ScannerTests`/`StateTests` переведены на `assertLogs`, `CliTests` сбрасывают логгер. `ruff` — 0, `compileall` — OK. Smoke: `--check -q` → пустой stderr; `--check --log` → файл создан и заполнен; `--log scan.log` → `logs/scan.log`; `ncheck-server --version` — OK.
 - **Оценка:** 2 дня.
 
 **1.3. SQLite — единственный источник истины**
@@ -467,7 +470,7 @@ agent/client.run_agent():
 - **Пт:** завершение 1.1; старт 1.2 — единый логгер и замена `print` в `scanner.py`/`discovery.py`. *(1 день)*
 
 **Неделя 2 — данные и производительность**
-- **Пн:** завершить 1.2 (остальные модули), `--log` через FileHandler. *(1 день)*
+- **Пн:** завершить 1.2 (остальные модули), `--log` через FileHandler. *(1 день)* ✅ выполнено
 - **Вт:** Этап 1.4 — UTC везде, тесты naive/aware; Этап 1.5 — каркас миграций `user_version` + первая миграция. *(1.5 дня → Вт–Ср)*
 - **Ср:** завершение миграций; старт 1.3 — проектирование отказа от JSON-реестра, `db migrate-known`. *(1 день)*
 - **Чт:** 1.3 — перевод `scan_service.py`/`cli.py` на SQLite-only, обновление тестов и README. *(1 день)*

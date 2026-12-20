@@ -16,6 +16,7 @@ NetworkCheck — диагностика окружения.
 (или не все), но ARP реально ходит — тогда всё равно ГОТОВО.
 """
 
+import logging
 from ipaddress import IPv4Network
 
 from ncheck import settings
@@ -36,63 +37,67 @@ from ncheck.enrichment import (
     _find_powershell,
 )
 
+logger = logging.getLogger(__name__)
+
 
 def diagnose_environment(subnet=None, interface=None):
     """Полная диагностика окружения. Возвращает True при готовности к скану."""
     if subnet is None:
         subnet = settings.get("scan.subnet")
 
-    print("=" * 68)
-    print("ДИАГНОСТИКА ОКРУЖЕНИЯ")
-    print("=" * 68)
+    logger.info("=" * 68)
+    logger.info("ДИАГНОСТИКА ОКРУЖЕНИЯ")
+    logger.info("=" * 68)
 
     import os
     in_wsl   = is_wsl()
     has_root = (os.name != "nt" and os.geteuid() == 0)
 
     # ---------- Возможности ----------
-    print(f"  WSL              : {'ДА' if in_wsl else 'нет'}")
-    print(f"  Права root       : {'ДА' if has_root else 'НЕТ'}")
-    print("  Scapy            : OK")
-    print(f"  nmap             : {'OK' if HAS_NMAP else 'нет'}")
-    print(f"  hostlens         : {'OK' if HAS_HOSTLENS else 'нет'}")
-    print(f"  mac-vendor-lookup: {'OK' if HAS_MAC_VENDOR else 'нет'}")
-    print(f"  snmpget          : {'OK' if HAS_SNMPGET else 'нет'}")
-    print(f"  impacket         : {'OK' if HAS_IMPACKET else 'нет'}")
+    logger.info("  WSL              : %s", "ДА" if in_wsl else "нет")
+    logger.info("  Права root       : %s", "ДА" if has_root else "НЕТ")
+    logger.info("  Scapy            : OK")
+    logger.info("  nmap             : %s", "OK" if HAS_NMAP else "нет")
+    logger.info("  hostlens         : %s", "OK" if HAS_HOSTLENS else "нет")
+    logger.info("  mac-vendor-lookup: %s", "OK" if HAS_MAC_VENDOR else "нет")
+    logger.info("  snmpget          : %s", "OK" if HAS_SNMPGET else "нет")
+    logger.info("  impacket         : %s", "OK" if HAS_IMPACKET else "нет")
     ps_path = _find_powershell()
-    print(f"  PowerShell       : {ps_path if ps_path else 'НЕ НАЙДЕН'}")
+    logger.info("  PowerShell       : %s", ps_path if ps_path else "НЕ НАЙДЕН")
 
     # ---------- Локальные интерфейсы ----------
-    print("\n  Локальные интерфейсы:")
+    logger.info("")
+    logger.info("  Локальные интерфейсы:")
     interfaces = get_local_interfaces()
     detection_ok = bool(interfaces)
     if not detection_ok:
-        print("    [!] Перечисление интерфейсов не удалось — "
-              "проверю работоспособность через ARP-тест.")
+        logger.warning("Перечисление интерфейсов не удалось — "
+                       "проверю работоспособность через ARP-тест.")
     else:
         for i in interfaces:
-            print(f"    {i['name']:<12} {i['ip']:<15} "
-                  f"net={i['network']:<22} mac={i['mac']}")
+            logger.info("    %-12s %-15s net=%-22s mac=%s",
+                        i["name"], i["ip"], i["network"], i["mac"])
 
     # ---------- Целевая подсеть ----------
-    print(f"\n  Целевая подсеть: {subnet}")
+    logger.info("")
+    logger.info("  Целевая подсеть: %s", subnet)
     matching = check_subnet_matches(subnet, interfaces) if interfaces else []
 
     if matching:
-        print(f"    [+] Совпадение с интерфейсом: "
-              f"{matching[0]['name']} ({matching[0]['network']})")
+        logger.info("    [+] Совпадение с интерфейсом: %s (%s)",
+                    matching[0]["name"], matching[0]["network"])
     elif detection_ok:
-        print(f"    [!] Ни один локальный интерфейс не входит в {subnet}")
+        logger.warning("Ни один локальный интерфейс не входит в %s", subnet)
     else:
-        print("    [i] Сверку с интерфейсами пропускаю (перечисление не удалось).")
+        logger.info("    [i] Сверку с интерфейсами пропускаю (перечисление не удалось).")
 
     if interface:
         names = [i["name"] for i in interfaces] if interfaces else []
         if names and interface not in names:
-            print(f"    [!] Интерфейс '{interface}' не найден. "
-                  f"Доступные: {', '.join(names)}")
+            logger.warning("Интерфейс '%s' не найден. Доступные: %s",
+                           interface, ", ".join(names))
         else:
-            print(f"    [+] Интерфейс '{interface}' указан явно.")
+            logger.info("    [+] Интерфейс '%s' указан явно.", interface)
 
     # ---------- ARP-тест ----------
     arp_ok = False
@@ -103,32 +108,36 @@ def diagnose_environment(subnet=None, interface=None):
         except Exception:
             probe_ip = None
         if probe_ip:
-            print(f"\n  Тестовый ARP-запрос к {probe_ip} ...")
+            logger.info("")
+            logger.info("  Тестовый ARP-запрос к %s ...", probe_ip)
             arp_ok = quick_arp_test(probe_ip, timeout=2.0)
             if not arp_ok:
-                print("    [i] Устройство .1 может быть просто offline. "
-                      "Проверьте другой IP:")
-                print(f"        sudo arping -I eth0 "
-                      f"{probe_ip.rsplit('.', 1)[0]}.20 -c 3")
+                logger.info("Устройство .1 может быть просто offline. Проверьте другой IP:")
+                logger.info("        sudo arping -I eth0 %s -c 3",
+                            f"{probe_ip.rsplit('.', 1)[0]}.20")
     else:
-        print("\n  [i] Тестовый ARP-запрос пропущен (нужен root).")
+        logger.info("")
+        logger.info("  [i] Тестовый ARP-запрос пропущен (нужен root).")
 
     # ---------- Вердикт ----------
     ok = arp_ok
     if not ok and in_wsl and has_root:
-        print()
-        print("  ╔══════════════════════════════════════════════════════════════╗")
-        print("  ║ ARP-тест не прошёл. Возможные причины:                       ║")
-        print("  ║   • WSL2 всё ещё в NAT (mirrored не активировался);          ║")
-        print("  ║   • устройство .1 offline (проверьте другой IP);            ║")
-        print("  ║   • брандмауэр Hyper-V блокирует трафик WSL.                 ║")
-        print("  ║                                                              ║")
-        print("  ║ Проверьте ip a: eth0 должен иметь IP из вашей подсети.       ║")
-        print("  ╚══════════════════════════════════════════════════════════════╝")
+        for line in (
+            "",
+            "  ╔══════════════════════════════════════════════════════════════╗",
+            "  ║ ARP-тест не прошёл. Возможные причины:                       ║",
+            "  ║   • WSL2 всё ещё в NAT (mirrored не активировался);          ║",
+            "  ║   • устройство .1 offline (проверьте другой IP);            ║",
+            "  ║   • брандмауэр Hyper-V блокирует трафик WSL.                 ║",
+            "  ║                                                              ║",
+            "  ║ Проверьте ip a: eth0 должен иметь IP из вашей подсети.       ║",
+            "  ╚══════════════════════════════════════════════════════════════╝",
+        ):
+            logger.info(line)
 
-    print("=" * 68)
-    print(f"  ИТОГ: {'ГОТОВО к сканированию' if ok else 'ЕСТЬ ПРОБЛЕМЫ'}")
-    print("=" * 68)
+    logger.info("=" * 68)
+    logger.info("  ИТОГ: %s", "ГОТОВО к сканированию" if ok else "ЕСТЬ ПРОБЛЕМЫ")
+    logger.info("=" * 68)
     return ok
 
 
