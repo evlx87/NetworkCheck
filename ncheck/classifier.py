@@ -15,6 +15,8 @@ NetworkCheck — классификация устройств.
 # ---------- Правила классификации ----------
 # (тип, обязательные порты, запрещённые порты, уверенность)
 # Проверяются по порядку; побеждает первое совпадение.
+# Типы устройств — коды (используются в БД и API).
+# Русские подписи — в отдельном словаре, только для представления.
 DEVICE_TYPE_RULES = [
     ("domain_controller", {53, 88, 389},     set(), 0.98),
     ("domain_controller", {53, 135, 445},    set(), 0.75),
@@ -34,6 +36,20 @@ DEVICE_TYPE_RULES = [
     ("vnc_device",        {5900},            set(), 0.50),
     ("web_appliance",     {443},             set(), 0.35),
 ]
+
+# Русские подписи типов устройств (только представление).
+DEVICE_TYPE_RU = {
+    "domain_controller": "контроллер домена",
+    "printer": "принтер",
+    "ip_phone": "IP-телефон",
+    "nas": "NAS",
+    "webcam": "веб-камера",
+    "windows_pc": "Windows ПК",
+    "linux_server": "Linux-сервер",
+    "network_device": "сетевое устройство",
+    "vnc_device": "устройство с VNC",
+    "web_appliance": "веб-адаптер",
+}
 
 
 def classify_device(open_ports, manufacturer=""):

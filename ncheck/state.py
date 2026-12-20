@@ -23,7 +23,7 @@ import os
 from datetime import datetime, timedelta
 
 from ncheck import settings
-from ncheck.config import STATUS_CONFLICT, STATUS_OFFLINE
+from ncheck.config import STATUS_CONFLICT, STATUS_OFFLINE, STATUS_RU
 from ncheck.timeutil import parse_time
 
 logger = logging.getLogger(__name__)
