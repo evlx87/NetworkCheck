@@ -13,6 +13,15 @@ authors = [
 ]
 
 [project.optional-dependencies]
+# --- Сервер (WSGI: waitress + регистрация агентов) ---
+server = [
+    "waitress>=3.0",
+]
+# --- Агент (общие зависимости) ---
+agent = [
+    "aiohttp>=3.14",
+]
+# --- dev ---
 dev = [
     "ruff==0.17.8",
 ]
