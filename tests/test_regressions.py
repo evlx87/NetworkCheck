@@ -15,9 +15,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from ncheck import cli, config, db, discovery, enrichment, scanner, settings, state
+from ncheck import admin_cli, cli, config, db, discovery, enrichment, scanner, settings, state
 from ncheck import logging_config
 from ncheck import reports as reports_mod
+from ncheck import timeutil
+from ncheck.server import store
 from ncheck.config import STATUS_CONFLICT, STATUS_OFFLINE, STATUS_OCCUPIED
 
 
@@ -435,6 +437,417 @@ class DatabaseTests(unittest.TestCase):
                 conn.close()
 
 
+
+class TimeTests(unittest.TestCase):
+    """Подэтап 1.4: единое время UTC, совместимость со старыми naive-записями."""
+
+    def test_now_iso_and_utc_now_are_aware_utc(self):
+        value = timeutil.now_iso()
+        parsed = datetime.fromisoformat(value)
+        self.assertTrue(value.endswith("+00:00"))
+        self.assertEqual(parsed.utcoffset(), timedelta(0))
+        self.assertEqual(parsed.microsecond, 0)
+        self.assertIs(timeutil.utc_now().tzinfo, timezone.utc)
+        self.assertEqual(timeutil.utc_now().utcoffset(), timedelta(0))
+        self.assertEqual(timeutil.utc_now().microsecond, 0)
+
+    def test_iso_utc_converts_offsets(self):
+        plus3 = datetime(2026, 12, 20, 12, 0, 0,
+                         tzinfo=timezone(timedelta(hours=3)))
+        self.assertEqual(timeutil.iso_utc(plus3), "2026-12-20T09:00:00+00:00")
+        utc = datetime(2026, 12, 20, 10, 0, 0, tzinfo=timezone.utc)
+        self.assertEqual(timeutil.iso_utc(utc), "2026-12-20T10:00:00+00:00")
+
+    def test_parse_time_defaults_to_utc(self):
+        for raw in ("2026-12-20T10:00:00", "2026-12-20T10:00:00Z",
+                    "2026-12-20 10:00:00", "2026-12-20T10:00:00+00:00"):
+            dt = timeutil.parse_time(raw)
+            self.assertEqual(dt, datetime(2026, 12, 20, 10, 0, tzinfo=timezone.utc), raw)
+            self.assertEqual(dt.utcoffset(), timedelta(0))
+        self.assertEqual(
+            timeutil.parse_time(datetime(2026, 12, 20, 10, 0, 0)),
+            datetime(2026, 12, 20, 10, 0, tzinfo=timezone.utc),
+        )
+        self.assertEqual(
+            timeutil.parse_time("2026-12-20T13:00:00+03:00"),
+            datetime(2026, 12, 20, 10, 0, tzinfo=timezone.utc),
+        )
+        # aware-значение с другим поясом приводится к UTC, а не считается naive
+        self.assertEqual(
+            timeutil.parse_time(
+                datetime(2026, 12, 20, 13, 0, 0,
+                         tzinfo=timezone(timedelta(hours=3))),
+                naive="local",
+            ),
+            datetime(2026, 12, 20, 10, 0, tzinfo=timezone.utc),
+        )
+
+    def test_parse_time_local_naive_uses_system_zone(self):
+        naive = datetime(2026, 12, 20, 12, 0, 0)
+        expected = naive.astimezone().astimezone(timezone.utc)
+        self.assertEqual(timeutil.parse_time(naive, naive="local"), expected)
+        self.assertEqual(
+            timeutil.parse_time("2026-12-20T12:00:00", naive="local"), expected
+        )
+        # Z и явный офсет не зависят от системного пояса
+        self.assertEqual(
+            timeutil.parse_time("2026-12-20T12:00:00Z", naive="local"),
+            datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc),
+        )
+
+    def test_parse_time_rejects_unknown_naive_mode(self):
+        with self.assertRaises(ValueError):
+            timeutil.parse_time("2026-12-20T10:00:00", naive="bogus")
+        with self.assertRaises(ValueError):
+            timeutil.parse_time("not-a-date")
+        with self.assertRaises(ValueError):
+            timeutil.parse_time(None)
+
+    def test_cleanup_treats_naive_registry_timestamps_as_local(self):
+        fresh = (datetime.now() - timedelta(days=1)).replace(microsecond=0)
+        old = (datetime.now() - timedelta(days=120)).replace(microsecond=0)
+        known = {
+            "192.168.0.1": {"last_seen": old.isoformat(timespec="seconds")},
+            "192.168.0.2": {"last_seen": fresh.isoformat(timespec="seconds")},
+            "192.168.0.3": {"last_seen": None},
+        }
+        with self.assertLogs("ncheck.state", level="INFO"):
+            result = state.cleanup_known_devices(known, retention_days=90)
+        self.assertNotIn("192.168.0.1", result)
+        self.assertIn("192.168.0.2", result)
+        self.assertIn("192.168.0.3", result)
+
+    def test_upsert_device_defaults_to_utc(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "ncheck.db")
+            db.init_db(path)
+            conn = db.get_connection(path)
+            try:
+                device_id = db.upsert_device(
+                    conn, "192.168.0.10", ["aa:bb:cc:dd:ee:10"], {"hostname": "pc"},
+                )
+                conn.commit()
+                device = conn.execute(
+                    "SELECT first_seen, last_seen FROM devices WHERE id = ?",
+                    (device_id,),
+                ).fetchone()
+                mac = conn.execute(
+                    "SELECT first_seen, last_seen FROM mac_addresses WHERE device_id = ?",
+                    (device_id,),
+                ).fetchone()
+            finally:
+                conn.close()
+            for value in (device["first_seen"], device["last_seen"],
+                          mac["first_seen"], mac["last_seen"]):
+                self.assertTrue(value.endswith("+00:00"), value)
+                self.assertEqual(timeutil.parse_time(value).utcoffset(), timedelta(0))
+
+    def test_save_snapshot_writes_utc_for_runs_devices_and_events(self):
+        stamp = "2026-12-20T09:15:30+00:00"
+        snapshot = make_snapshot([
+            make_device("192.168.0.10", status=STATUS_CONFLICT,
+                        macs=["AA:BB:CC:DD:EE:10", "AA:BB:CC:DD:EE:11"],
+                        last_seen=stamp),
+        ], timestamp=stamp)
+        fallback = make_snapshot([], timestamp=None)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "ncheck.db")
+            db.save_snapshot_to_db(snapshot, db_path=path)
+            db.save_snapshot_to_db(fallback, db_path=path)
+            conn = db.get_connection(path)
+            try:
+                runs = conn.execute(
+                    "SELECT started_at, finished_at FROM scan_runs ORDER BY id"
+                ).fetchall()
+                device = conn.execute(
+                    "SELECT first_seen, last_seen FROM devices"
+                ).fetchone()
+                mac = conn.execute(
+                    "SELECT first_seen, last_seen FROM mac_addresses"
+                ).fetchone()
+                event = conn.execute(
+                    "SELECT created_at, event_type, ip FROM events"
+                ).fetchone()
+            finally:
+                conn.close()
+        self.assertEqual(runs[0]["started_at"], stamp)
+        self.assertEqual(runs[0]["finished_at"], stamp)
+        self.assertEqual(device["last_seen"], stamp)
+        self.assertEqual(device["first_seen"], stamp)
+        self.assertEqual(mac["last_seen"], stamp)
+        self.assertEqual(mac["first_seen"], stamp)
+        self.assertEqual(event["event_type"], "IP_CONFLICT")
+        self.assertEqual(event["ip"], "192.168.0.10")
+        # created_at события — момент записи в БД (UTC), а не timestamp снимка
+        self.assertTrue(event["created_at"].endswith("+00:00"), event["created_at"])
+        self.assertLessEqual(
+            abs((timeutil.parse_time(event["created_at"]) - timeutil.utc_now()).total_seconds()),
+            60,
+        )
+        for run in runs:
+            for key in ("started_at", "finished_at"):
+                self.assertTrue(run[key].endswith("+00:00"), run[key])
+                timeutil.parse_time(run[key])
+        self.assertNotEqual(runs[1]["finished_at"], "2026-12-20T09:15:30+00:00")
+
+    def test_scanner_snapshot_timestamp_is_utc(self):
+        with mock.patch.object(scanner, "arp_scan",
+                               return_value={"192.168.0.10": ["AA:BB:CC:DD:EE:10"]}), \
+                mock.patch.object(scanner, "enrich_device",
+                                  return_value=dict(EMPTY_PROFILE)), \
+                mock.patch.object(scanner, "is_wsl", return_value=False):
+            with self.assertLogs("ncheck.scanner", level="INFO"):
+                snapshot, online = scanner.build_snapshot(
+                    "192.168.0.0/24", {}, enable_ports=False, passive_timeout=0,
+                )
+        stamp = snapshot["timestamp"]
+        self.assertTrue(stamp.endswith("+00:00"), stamp)
+        self.assertEqual(timeutil.parse_time(stamp).utcoffset(), timedelta(0))
+        self.assertEqual(online[0]["last_seen"], stamp)
+        self.assertEqual(snapshot["devices"][0]["last_seen"], stamp)
+
+    def test_inspect_timestamp_is_utc(self):
+        from ncheck import inspect as inspect_mod
+
+        with mock.patch.object(inspect_mod, "arp_probe_single", return_value=[]), \
+                mock.patch.object(inspect_mod, "enrich_device",
+                                  return_value=dict(EMPTY_PROFILE, hostname="pc")), \
+                mock.patch.object(inspect_mod, "is_wsl", return_value=False), \
+                mock.patch.object(inspect_mod, "HAS_NMAP", False), \
+                mock.patch.object(inspect_mod, "HAS_SNMPGET", False), \
+                mock.patch.object(inspect_mod, "HAS_IMPACKET", False):
+            with self.assertLogs("ncheck.inspect", level="INFO"):
+                result = inspect_mod.inspect_one_ip(
+                    "192.168.0.10", "192.168.0.0/24", {}, [], 0, None,
+                    "fast", "1-1024", "-T4",
+                )
+        self.assertTrue(result["timestamp"].endswith("+00:00"), result["timestamp"])
+        self.assertEqual(timeutil.parse_time(result["timestamp"]).utcoffset(),
+                         timedelta(0))
+        self.assertNotIn("error", result)
+
+    def test_migration_converts_legacy_timestamps_and_is_idempotent(self):
+        naive_local = "2026-12-20T12:00:00"
+        local_as_utc = timeutil.parse_time(naive_local, naive="local").isoformat()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "legacy.db")
+            db.init_db(path)
+            conn = db.get_connection(path)
+            try:
+                conn.executemany(
+                    "INSERT INTO devices (uid, first_seen, last_seen) VALUES (?, ?, ?)",
+                    [
+                        ("mac:AA", naive_local, "2026-12-20T10:00:00Z"),
+                        ("mac:BB", "2026-12-20T15:00:00+03:00", "2026-12-20T10:00:00+00:00"),
+                        ("mac:CC", "not-a-date", ""),
+                        ("mac:DD", None, None),
+                    ],
+                )
+                ids = {row["uid"]: row["id"] for row in conn.execute("SELECT id, uid FROM devices")}
+                conn.executemany(
+                    "INSERT INTO mac_addresses (device_id, mac, first_seen, last_seen) VALUES (?, ?, ?, ?)",
+                    [
+                        (ids["mac:AA"], "AA:BB:CC:DD:EE:01", naive_local, "2026-12-20T10:00:00+00:00"),
+                        (ids["mac:BB"], "AA:BB:CC:DD:EE:02", None, "garbage"),
+                    ],
+                )
+                conn.executemany(
+                    "INSERT INTO assets (device_id, updated_at) VALUES (?, ?)",
+                    [(ids["mac:AA"], naive_local), (ids["mac:BB"], None)],
+                )
+                conn.executemany(
+                    "INSERT INTO scan_runs (started_at, finished_at, subnet, mode) VALUES (?, ?, ?, ?)",
+                    [
+                        (naive_local, "2026-12-20T10:00:00Z", "192.168.0.0/24", "scan"),
+                        (None, "", "192.168.0.0/24", "scan"),
+                    ],
+                )
+                conn.executemany(
+                    "INSERT INTO events (created_at, event_type, device_id, ip, details) VALUES (?, ?, ?, ?, ?)",
+                    [
+                        ("2026-12-20 10:00:00", "LEGACY", None, None, None),
+                        ("2026-12-20T10:00:00+00:00", "UTC", None, None, None),
+                        ("2026-12-20T13:00:00+03:00", "OFFSET", None, None, None),
+                        ("not-a-date", "BROKEN", None, None, None),
+                        (None, "EMPTY", None, None, None),
+                    ],
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+            with self.assertLogs("ncheck.db", level="INFO"):
+                counts = db.migrate_timestamps_to_utc(path)
+            self.assertEqual(counts, {
+                "devices": 3, "mac_addresses": 1, "assets": 1,
+                "scan_runs": 2, "events": 2, "total": 9,
+            })
+
+            def snapshot_rows():
+                conn = db.get_connection(path)
+                try:
+                    return {
+                        "devices": [tuple(r) for r in conn.execute(
+                            "SELECT uid, first_seen, last_seen FROM devices ORDER BY id")],
+                        "macs": [tuple(r) for r in conn.execute(
+                            "SELECT mac, first_seen, last_seen FROM mac_addresses ORDER BY id")],
+                        "assets": [tuple(r) for r in conn.execute(
+                            "SELECT device_id, updated_at FROM assets ORDER BY device_id")],
+                        "runs": [tuple(r) for r in conn.execute(
+                            "SELECT started_at, finished_at FROM scan_runs ORDER BY id")],
+                        "events": [tuple(r) for r in conn.execute(
+                            "SELECT event_type, created_at FROM events ORDER BY id")],
+                    }
+                finally:
+                    conn.close()
+
+            rows = snapshot_rows()
+            self.assertEqual(rows["devices"], [
+                ("mac:AA", local_as_utc, "2026-12-20T10:00:00+00:00"),
+                ("mac:BB", "2026-12-20T12:00:00+00:00", "2026-12-20T10:00:00+00:00"),
+                ("mac:CC", "not-a-date", ""),
+                ("mac:DD", None, None),
+            ])
+            self.assertEqual(rows["macs"], [
+                ("AA:BB:CC:DD:EE:01", local_as_utc, "2026-12-20T10:00:00+00:00"),
+                ("AA:BB:CC:DD:EE:02", None, "garbage"),
+            ])
+            self.assertEqual(rows["assets"], [
+                (ids["mac:AA"], local_as_utc), (ids["mac:BB"], None),
+            ])
+            self.assertEqual(rows["runs"], [
+                (local_as_utc, "2026-12-20T10:00:00+00:00"), (None, ""),
+            ])
+            self.assertEqual(rows["events"], [
+                ("LEGACY", "2026-12-20T10:00:00+00:00"),
+                ("UTC", "2026-12-20T10:00:00+00:00"),
+                ("OFFSET", "2026-12-20T10:00:00+00:00"),
+                ("BROKEN", "not-a-date"),
+                ("EMPTY", None),
+            ])
+
+            with self.assertLogs("ncheck.db", level="INFO") as captured:
+                again = db.migrate_timestamps_to_utc(path)
+            self.assertTrue(all(v == 0 for v in again.values()), again)
+            self.assertEqual(snapshot_rows(), rows)
+            self.assertIn("пропущено нечитаемых значений", "\n".join(captured.output))
+
+    def test_migration_does_not_create_missing_database(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "missing.db")
+            counts = db.migrate_timestamps_to_utc(path)
+            self.assertFalse(os.path.exists(path))
+            self.assertEqual(counts["total"], 0)
+            self.assertTrue(all(v == 0 for v in counts.values()))
+
+    def test_admin_cli_fix_time_reports_counts_and_missing_db(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "cli.db")
+            with mock.patch.object(db, "get_db_path", return_value=Path(path)):
+                with redirect_stdout(io.StringIO()) as out:
+                    code = admin_cli.main(["db", "fix-time"])
+                self.assertEqual(code, 0)
+                self.assertIn("База данных ещё не создана", out.getvalue())
+                self.assertFalse(os.path.exists(path))
+
+                db.init_db(path)
+                conn = db.get_connection(path)
+                try:
+                    conn.execute(
+                        "INSERT INTO devices (uid, first_seen, last_seen) VALUES (?, ?, ?)",
+                        ("ip:192.168.0.10", "2026-12-20T12:00:00", "2026-12-20T12:00:00"),
+                    )
+                    conn.commit()
+                finally:
+                    conn.close()
+                with redirect_stdout(io.StringIO()) as out:
+                    code = admin_cli.main(["db", "fix-time"])
+                self.assertEqual(code, 0)
+                text = out.getvalue()
+                self.assertIn("Обновлено значений: 2", text)
+                self.assertIn("devices", text)
+
+                with redirect_stdout(io.StringIO()) as out:
+                    code = admin_cli.main(["db", "fix-time"])
+                self.assertEqual(code, 0)
+                self.assertIn("Обновлено значений: 0", out.getvalue())
+
+    def test_store_uses_shared_timeutil_and_writes_utc(self):
+        self.assertIs(store.utc_now, timeutil.utc_now)
+        self.assertIs(store.iso_utc, timeutil.iso_utc)
+        self.assertIs(store.parse_time, timeutil.parse_time)
+        payload = {
+            "schema_version": 1,
+            "collected_at": "2026-12-20T09:00:00+00:00",
+            "agent_version": "2.1.0.dev1",
+            "inventory": {
+                "hostname": "agent-host",
+                "primary_ip": "192.168.0.10",
+                "macs": ["AA:BB:CC:DD:EE:10"],
+                "os_family": "linux",
+                "os_name": "Ubuntu",
+                "os_version": "24.04",
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "server.db")
+            store.init_server_db(path)
+            conn = db.get_connection(path)
+            try:
+                created = "2026-12-20T09:00:00+00:00"
+                raw, expires_at = store.create_enrollment_token(
+                    conn, label="test", ttl_minutes=60, now=created,
+                )
+                self.assertEqual(expires_at, "2026-12-20T10:00:00+00:00")
+                token_row = conn.execute(
+                    "SELECT created_at, expires_at FROM agent_enrollment_tokens"
+                ).fetchone()
+                self.assertEqual(token_row["created_at"], created)
+                self.assertEqual(token_row["expires_at"], expires_at)
+
+                enrolled = store.enroll_agent(conn, raw, name="agent-host", now=created)
+                self.assertEqual(enrolled["enrolled_at"], created)
+                agent = store.authenticate_agent(conn, enrolled["agent_token"])
+                self.assertEqual(agent["created_at"], created)
+
+                received = "2026-12-20T09:05:00+00:00"
+                result = store.record_agent_report(
+                    conn, agent, payload, remote_ip="192.168.0.10", now=received,
+                )
+                self.assertEqual(result["received_at"], received)
+                self.assertTrue(result["accepted"])
+                self.assertIsNotNone(result["device_id"])
+                agent_row = conn.execute(
+                    "SELECT last_seen, latest_collected_at FROM agents WHERE id = ?",
+                    (agent["id"],),
+                ).fetchone()
+                self.assertEqual(agent_row["last_seen"], received)
+                self.assertEqual(agent_row["latest_collected_at"], payload["collected_at"])
+                report = conn.execute(
+                    "SELECT received_at, collected_at FROM agent_reports"
+                ).fetchone()
+                self.assertEqual(report["received_at"], received)
+                self.assertEqual(report["collected_at"], payload["collected_at"])
+                device = conn.execute(
+                    "SELECT first_seen, last_seen FROM devices WHERE id = ?",
+                    (result["device_id"],),
+                ).fetchone()
+                self.assertEqual(device["last_seen"], received)
+                self.assertTrue(device["first_seen"].endswith("+00:00"))
+
+                # naive-время сервер по-прежнему трактует как UTC
+                raw2, expires2 = store.create_enrollment_token(
+                    conn, now="2026-12-20T12:00:00",
+                )
+                self.assertEqual(expires2, "2026-12-20T13:00:00+00:00")
+                agents = store.list_agents(conn, now="2026-12-20T09:06:00+00:00")
+                self.assertEqual(agents[0]["status"], "online")
+                overview = store.build_overview(conn, now="2026-12-20T12:00:00+03:00")
+                self.assertEqual(overview["time"], "2026-12-20T09:00:00+00:00")
+            finally:
+                conn.close()
+
+
 class LoggingTests(unittest.TestCase):
     """Подэтап 1.2: библиотека пишет в logging, а не в stdout."""
 
@@ -460,7 +873,7 @@ class LoggingTests(unittest.TestCase):
         modules = [
             "scanner", "discovery", "enrichment", "diagnose", "inspect",
             "state", "db", "utils", "reports", "assets", "classifier",
-            "settings", "logging_config",
+            "settings", "logging_config", "timeutil",
         ]
 
         def is_main_guard(node):

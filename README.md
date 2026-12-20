@@ -305,13 +305,15 @@ netbios_max_workers = 20
 
 ## Файлы и данные
 
-- `known_devices.json` — словарь `{ip: запись}`. Хранит MAC-адреса, имена, производителя, тип, модель, ОС, уверенность, порты, баннеры, SNMP, SMB, `first_seen` и `last_seen`. Устаревшие записи удаляются по `known_retention_days` (по умолчанию 90 дней) во время полного скана с сохранением.
+- `known_devices.json` — словарь `{ip: запись}`. Хранит MAC-адреса, имена, производителя, тип, модель, ОС, уверенность, порты, баннеры, SNMP, SMB, `first_seen` и `last_seen`. Устаревшие записи удаляются по `known_retention_days` (по умолчанию 90 дней) во время полного скана с сохранением. Старые записи без часового пояса в `last_seen` считаются локальным временем.
 - `scan_history.json` — список снимков; по умолчанию хранятся последние 100. Используется для сравнения и временной шкалы HTML.
 - `ncheck.db` — SQLite-база устройств, активов, событий и запусков сканирования.
 - `reports/`, `network_report.xlsx`, `dashboard.html`, `assets.csv`, `assets.json`, `*.log`, `logs/` — результаты и журналы.
 - `config.toml` и файлы состояния исключены в `.gitignore`; не коммитьте реальные данные сети.
 
 Снимок содержит `timestamp`, `subnet`, `devices`, `online_count`, `offline_count`, `passive_count`, `total_hosts`. В `offline_devices` попадают только записи реестра из сканируемой подсети.
+
+Все метки времени, которые записывает библиотека (`timestamp` снимка и инспекции, `last_seen`/`first_seen`, время в SQLite), — это UTC в ISO 8601 с явным смещением `+00:00` (общий модуль `ncheck/timeutil.py`: `utc_now()`, `now_iso()`, `iso_utc()`, `parse_time()`). Дашборд в браузере сам переводит их в местное время пользователя. Старые метки без пояса в файлах реестра трактуются как локальное время, а в таблице `events` — как UTC (их писала SQLite `datetime('now')`).
 
 ## Отчёты
 
@@ -376,9 +378,12 @@ Excel — основной отчёт, создаётся всегда при о
 .venv/bin/ncheck db init
 .venv/bin/ncheck db status
 .venv/bin/ncheck db migrate --known-file known_devices.json
+.venv/bin/ncheck db fix-time
 ```
 
 `db migrate` переносит устройства из JSON-реестра в SQLite и создаёт для них пустые карточки активов. История сканов при этом не мигрирует.
+
+`db fix-time` переводит уже сохранённые метки времени старых БД в UTC с офсетом `+00:00`: значения без пояса в `devices`, `mac_addresses`, `assets` и `scan_runs` считаются локальным временем (так их писала прежняя версия), в `events.created_at` — UTC. Значения с `Z` или смещением нормализуются к UTC; NULL, пустые и нечитаемые значения не изменяются. Команда идемпотентна (повторный запуск печатает нулевые счётчики), выводит число обновлённых значений по таблицам и не создаёт отсутствующую БД. Рабочую БД перед миграцией стоит сохранить копией.
 
 ### Активы
 
@@ -419,6 +424,7 @@ NetworkCheck/
 │   ├── config.py                # константы и стили Excel из настроек
 │   ├── settings.py              # TOML, env, поиск и слияние конфигурации
 │   ├── logging_config.py        # configure_logging/reset_logging: логгер ncheck, stderr + FileHandler
+│   ├── timeutil.py              # единые UTC-функции: utc_now, now_iso, iso_utc, parse_time
 │   ├── utils.py                 # прогресс-бар, сигналы, интерфейсы, WSL
 │   ├── classifier.py            # правила классификации по портам/OUI
 │   ├── discovery.py             # ARP, пассивный захват, nmap
@@ -428,9 +434,9 @@ NetworkCheck/
 │   ├── inspect.py               # инспекция одного/нескольких IP
 │   ├── diagnose.py              # diagnose_environment / --check
 │   ├── reports.py               # Excel, JSON, HTML, сравнение, лист инспекции
-│   ├── db.py                    # SQLite-схема, upsert, миграция, сохранение снимка
+│   ├── db.py                    # SQLite-схема, upsert, миграция, сохранение снимка, fix-time
 │   ├── assets.py                # поиск устройств и CRUD активов
-│   ├── admin_cli.py             # команды db/assets
+│   ├── admin_cli.py             # команды db (init/status/migrate/fix-time)/assets
 │   └── cli.py                   # argparse, main(), маршрутизация команд
 ├── tests/
 │   └── test_regressions.py      # регрессионные тесты без реального сетевого скана
@@ -455,7 +461,7 @@ NetworkCheck/
 # Быстрая проверка синтаксиса
 .venv/bin/python -m compileall -q ncheck tests
 
-# Регрессионные тесты (сейчас 26)
+# Регрессионные тесты (сейчас 40)
 .venv/bin/python -m unittest discover -s tests -v
 
 # Статический анализ (нужен ruff: pip install -e ".[dev]")
@@ -467,11 +473,11 @@ for module in classifier state reports db utils discovery enrichment inspect dia
 done
 ```
 
-Регрессионные тесты используют временные файлы/БД и mock-сеть; они проверяют конфигурацию, HostLens API, таймауты сокетов, очистку реестра, статистику истории, подсчёт offline, экранирование HTML, CLI, логирование (чистота `stdout` библиотеки, `assertLogs`, `--log`, идемпотентность настройки) и UID в SQLite. При добавлении функциональности желательно добавлять тест в `tests/` и запускать все проверки.
+Регрессионные тесты используют временные файлы/БД и mock-сеть; они проверяют конфигурацию, HostLens API, таймауты сокетов, очистку реестра, статистику истории, подсчёт offline, экранирование HTML, CLI, логирование (чистота `stdout` библиотеки, `assertLogs`, `--log`, идемпотентность настройки), UID в SQLite, а также время: запись UTC с `+00:00` в снимке, инспекции, БД и серверном хранилище, разбор naive/aware в `timeutil.parse_time`, retention реестра и идемпотентную миграцию `db fix-time`. При добавлении функциональности желательно добавлять тест в `tests/` и запускать все проверки.
 
 Непрерывная интеграция описана в `.github/workflows/ci.yml` (GitHub Actions): Linux-матрица Python 3.11, 3.12 и 3.13 плюс job на windows-latest с Python 3.12. CI выполняет `compileall`, `unittest`, `ruff check` и smoke-проверку `--version` всех трёх точек входа и `python -m ncheck --version`.
 
-Структура зависимостей: `settings.py` — единственный владелец конфигурации, `config.py` — ленивый фасад (настройки читаются при обращении, импорт без сайд-эффектов); `scanner.py` не импортирует `cli.py`; `cli.py` — единственный общий оркестратор пользовательского сценария и вызывает `configure_logging()`; библиотечные модули только пишут в `logging`, а `print` в них остался лишь в самопроверках `__main__`. Для отчётов и SQLite используйте временные пути в тестах, не рабочий `ncheck.db`.
+Структура зависимостей: `settings.py` — единственный владелец конфигурации, `config.py` — ленивый фасад (настройки читаются при обращении, импорт без сайд-эффектов); `scanner.py` не импортирует `cli.py`; `cli.py` — единственный общий оркестратор пользовательского сценария и вызывает `configure_logging()`; библиотечные модули только пишут в `logging`, а `print` в них остался лишь в самопроверках `__main__`. Для отчётов и SQLite используйте временные пути в тестах, не рабочий `ncheck.db`. Единый модуль времени — `ncheck/timeutil.py` (без print и логгера): им пользуются `db`, `scanner`, `inspect`, `state`, `assets` и `server/store`; серверные `store.utc_now/iso_utc/parse_time` — те же функции из `timeutil`.
 
 ## Ограничения
 

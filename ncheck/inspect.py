@@ -20,6 +20,7 @@ from ipaddress import IPv4Address, IPv4Network
 
 from openpyxl import Workbook
 
+from ncheck.timeutil import now_iso
 from ncheck.utils import is_wsl
 from ncheck.state import ip_history_stats
 from ncheck.reports import write_inspect_sheet
@@ -241,8 +242,7 @@ def inspect_one_ip(ip, subnet, known_devices, history, passive_timeout,
         "smb":           smb_data,
         "history_stats": stats,
         "known_entry":   known_entry,
-        "timestamp":     __import__("datetime").datetime.now()
-                         .isoformat(timespec="seconds"),
+        "timestamp":     now_iso(),
     }
 
 

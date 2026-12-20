@@ -7,6 +7,7 @@ NetworkCheck — административные команды.
     ncheck db init
     ncheck db status
     ncheck db migrate
+    ncheck db fix-time
 
     ncheck assets list
     ncheck assets show <target>
@@ -128,6 +129,27 @@ def cmd_db_migrate(args):
     print("[+] Миграция завершена.")
     print(f"[+] Устройств перенесено: {count}")
     print(f"[+] База данных: {settings.get('storage.database')}")
+
+    return 0
+
+
+def cmd_db_fix_time(args):
+    db_path = db.get_db_path()
+
+    print(f"Файл БД: {db_path}")
+
+    if not db_path.exists():
+        print("База данных ещё не создана.")
+        print("Создайте командой: ncheck db init")
+        return 0
+
+    counts = db.migrate_timestamps_to_utc(db_path)
+
+    print("[+] Миграция времени завершена.")
+    print(f"[+] Обновлено значений: {counts['total']}")
+
+    for table in ("devices", "mac_addresses", "assets", "scan_runs", "events"):
+        print(f"  {table:<15} : {counts.get(table, 0)}")
 
     return 0
 
@@ -311,6 +333,11 @@ def build_parser():
         help="Путь к known_devices.json",
     )
 
+    db_sub.add_parser(
+        "fix-time",
+        help="Перевести сохранённые метки времени в UTC",
+    )
+
     # ---------- assets ----------
     assets_parser = sub.add_parser("assets", help="Работа с активами")
     assets_sub = assets_parser.add_subparsers(dest="assets_command", required=True)
@@ -380,6 +407,9 @@ def main(argv=None):
 
         if args.db_command == "migrate":
             return cmd_db_migrate(args)
+
+        if args.db_command == "fix-time":
+            return cmd_db_fix_time(args)
 
     if args.command == "assets":
         if args.assets_command == "list":

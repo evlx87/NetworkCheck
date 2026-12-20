@@ -24,6 +24,7 @@ from datetime import datetime, timedelta
 
 from ncheck import settings
 from ncheck.config import STATUS_CONFLICT, STATUS_OFFLINE
+from ncheck.timeutil import parse_time
 
 logger = logging.getLogger(__name__)
 
@@ -62,7 +63,9 @@ def cleanup_known_devices(known, retention_days=None):
 
     Запись считается устаревшей, если её `last_seen` старше cutoff.
     Записи с нечитаемым `last_seen` не трогаем (консервативно).
-    Печатает в stdout, что именно удалено.
+    Время без пояса считается локальным (так писали старые версии
+    сканера); строки с Z или смещением сравниваются как aware.
+    Удалённые записи перечисляются в логе (INFO).
     """
     if retention_days is None:
         retention_days = settings.get("retention.known_retention_days")
@@ -75,16 +78,9 @@ def cleanup_known_devices(known, retention_days=None):
             continue
         last = entry.get("last_seen", "")
         try:
-            raw_last = last
-            # Python 3.10 не понимает суффикс Z в fromisoformat().
-            if isinstance(raw_last, str) and raw_last.endswith("Z"):
-                raw_last = raw_last[:-1] + "+00:00"
-            dt = datetime.fromisoformat(raw_last)
-            if dt.tzinfo is None:
-                # Сканер записывает локальное время без пояса; считаем его
-                # локальным и приводим к осведомлённому datetime для сравнения.
-                dt = dt.astimezone()
-        except Exception:
+            # Старые naive-записи реестра — локальное время.
+            dt = parse_time(last, naive="local")
+        except (TypeError, ValueError):
             continue
         if dt < cutoff:
             removed.append((ip, entry.get("hostname") or "", last))

@@ -2,7 +2,7 @@
 
 > Составлено по состоянию репозитория на 2026-12-19.
 > Версия в коде: `ncheck/__init__.py` → `2.1.0.dev1`; метаданные установленного пакета синхронизированы — `2.1.0.dev1` (R13 закрыт в Этапе 0).
-> Прогон тестов: `.venv/bin/python -m unittest discover -s tests -v` → **19 тестов, OK (0.49 с)**; `ruff check ncheck tests` → **0 замечаний** (baseline `E4,E7,E9,F`); `compileall` — OK.
+> Прогон тестов: `.venv/bin/python -m unittest discover -s tests -v` → **40 тестов, OK (1.14 с)**; `ruff check ncheck tests` → **0 замечаний** (baseline `E4,E7,E9,F`); `compileall` — OK.
 > Git-репозиторий инициализирован (`origin` → `git@github.com:evlx87/NetworkCheck.git`, ветка `main`, базовый коммит `d539e4d`). CI-пайплайн: `.github/workflows/ci.yml` (Linux 3.11–3.13 + Windows 3.12).
 > Push заблокирован до настройки SSH-ключа на GitHub (`Permission denied (publickey)`); до тех пор изменения фиксируются локальными коммитами.
 
@@ -17,7 +17,7 @@ NetworkCheck — это сканер локальной сети с инвент
 - **Сервер** (`ncheck-server`): Flask-приложение, REST API, дашборд `ncheck/web/dashboard.html`, планировщик периодических сканов.
 - **Агент** (`ncheck-agent`): сбор инвентаря Linux/Windows, привязка к серверу, периодическая отправка отчётов.
 
-Это работоспособный продукт для энтузиаста/небольшой сети, но в нём накопился заметный технический долг: мёртвый legacy-каталог `server/`, двойное хранение состояния (JSON + SQLite), naive/aware-время в одной БД, отсутствие миграций, `print` вместо логирования, последовательное обогащение, смесь языков/статусов в данных. Дальнейшее развитие без стабилизации будет умножать расходы на поддержку.
+Это работоспособный продукт для энтузиаста/небольшой сети, но в нём накопился заметный технический долг: мёртвый legacy-каталог `server/`, двойное хранение состояния (JSON + SQLite), naive/aware-время в одной БД, отсутствие миграций, `print` вместо логирования, последовательное обогащение, смесь языков/статусов в данных. Дальнейшее развитие без стабилизации будет умножать расходы на поддержку. На 1.4 закрыты логирование, ленивый конфиг и наивное время (все метки, которые пишет библиотека, — UTC с `+00:00`).
 
 ### 1.1. Карта модулей
 
@@ -28,28 +28,29 @@ NetworkCheck — это сканер локальной сети с инвент
 | `ncheck/settings.py` | 312 | чтение `config.toml`, env, дефолты `DEFAULT_CONFIG` | ок, но кэш `_CONFIG` |
 | `ncheck/config.py` | ~80 | ленивый фасад над `settings` (PEP 562 `__getattr__`), русские статусы | ок (1.1) |
 | `ncheck/excel_styles.py` | 20 | стили Excel, вынесены из `config.py` | ок (1.1) |
-| `ncheck/scanner.py` | 329 | `build_snapshot()` — оркестрация всех фаз скана | `logging`, `asyncio.run` в цикле |
+| `ncheck/scanner.py` | 338 | `build_snapshot()` — оркестрация всех фаз скана | `logging`, `asyncio.run` в цикле, UTC `now_iso()` |
 | `ncheck/discovery.py` | 277 | ARP-скан, пассивное обнаружение, порты | последовательные чанки |
 | `ncheck/enrichment.py` | 866 | обогащение (hostlens, OUI, DNS, NetBIOS, баннеры, SNMP, SMB, LLMNR) | `asyncio.run` на хост, опциональные зависимости |
 | `ncheck/classifier.py` | 141 | классификация устройств по эвристикам | ок |
-| `ncheck/state.py` | 291 | `known_devices.json`, `scan_history.json`, обновление реестра | двойное хранение |
+| `ncheck/state.py` | 296 | `known_devices.json`, `scan_history.json`, обновление реестра | двойное хранение; retention через `parse_time(naive="local")` |
 | `ncheck/logging_config.py` | 77 | единая настройка логгера `ncheck`: stderr-хендлер + `FileHandler` для `--log`, `reset_logging()` | ок (1.2) |
+| `ncheck/timeutil.py` | 54 | единые UTC-функции: `utc_now()`, `now_iso()`, `iso_utc()`, `parse_time(value, naive=...)` | ок (1.4), без print/логгера |
 | `ncheck/utils.py` | 242 | WSL-детект, интерфейсы, signal handler, прогресс (`Tee` удалён) | ок (1.2) |
 | `ncheck/diagnose.py` | 143 | диагностика сети и окружения | `logging` |
-| `ncheck/inspect.py` | 306 | инспекция отдельных IP | `logging`, naive-время |
+| `ncheck/inspect.py` | 307 | инспекция отдельных IP | `logging`, UTC `now_iso()` |
 | `ncheck/agent_schema.py` | 138 | ручная валидация отчётов агента, `REPORT_SCHEMA_VERSION = 1` | ок |
 | `ncheck/assets.py` | 318 | управление активами | ок |
-| `ncheck/admin_cli.py` | 405 | администрирование БД/активов/экспорт | ок |
-| `ncheck/db.py` | 594 | SQLite: схема, `upsert_device`, `save_snapshot_to_db` | нет миграций, `datetime.now()` |
+| `ncheck/admin_cli.py` | 432 | администрирование БД/активов/экспорт, `db fix-time` | ок |
+| `ncheck/db.py` | 675 | SQLite: схема, `upsert_device`, `save_snapshot_to_db`, `migrate_timestamps_to_utc` | пишет UTC; нет версионирования схемы (1.5) |
 | `ncheck/reports.py` | 941 | Excel (сводка, текущие, сравнение, статистика, инспекция), JSON, HTML-дашборд с SVG | ок, второй UI |
 | `ncheck/web/dashboard.html` | 569 | автономный JS-дашборд (fetch к `/api/*`) | inline JS/CSS, клиентская фильтрация |
 | **Итого ядро `ncheck/`** | **~7568 (весь пакет с server/agent)** | | |
 
 | Подсистема | Модули | Назначение | Здоровье |
 |---|---|---|---|
-| `ncheck/server/` | `store.py` (496), `app.py` (204), `cli.py` (177), `scan_service.py` (68), `scheduler.py` (49) | Flask API, SQLite сервера, планировщик, серверный скан | `app.run` в проде, нет пагинации/auth чтения, `unsafe-inline` CSP |
+| `ncheck/server/` | `store.py` (476), `app.py` (204), `cli.py` (177), `scan_service.py` (68), `scheduler.py` (49) | Flask API, SQLite сервера, планировщик, серверный скан | `app.run` в проде, нет пагинации/auth чтения, `unsafe-inline` CSP; время из общего `timeutil` |
 | `ncheck/agent/` | `client.py` (193), `cli.py` (126), `collector.py` (472) | агент: сбор инвентаря, enroll, периодическая отправка | ок |
-| `tests/` | `tests/test_regressions.py` | 26 юнит-тестов (unittest), включая `LoggingTests` | узкое покрытие, только регрессии |
+| `tests/` | `tests/test_regressions.py` | 40 юнит-тестов (unittest), включая `LoggingTests` и `TimeTests` | узкое покрытие, только регрессии |
 | **`server/` (корень)** | ~15 файлов | **legacy-прототип на FastAPI/SQLAlchemy/Alembic/Celery/Redis/Mongo/MySQL** | **нерабочий, импорт падает; удалить** |
 
 ### 1.2. Потоки данных
@@ -66,7 +67,7 @@ cli.py ──► scanner.build_snapshot(subnet, known, …)
         │      ├─ discovery.scan_ports_batch (nmap)
         │      ├─ gather_banners / snmp_probe / smb_probe / llmnr_probe (ThreadPool, O(n²))
         │      └─ classifier.classify_device
-        ▼ current: dict (timestamp = naive datetime.now().isoformat())
+        ▼ current: dict (timestamp = now_iso(), UTC +00:00)
         ├─► state.update_known_devices → known_devices.json
         ├─► db.save_snapshot_to_db → ncheck.db (scan_runs, scan_devices, events, upsert devices)
         ├─► reports.write_excel_report → network_report.xlsx
@@ -108,7 +109,7 @@ agent/client.run_agent():
 ## 2. Сильные стороны (что сохраняем и развиваем)
 
 1. **Реальная функциональность end-to-end**: скан → хранение → отчёты → сервер → агент → дашборд; продукт можно показывать и использовать уже сейчас.
-2. **Хорошая производственная база тестов**: 26 регрессионных тестов покрывают критические инварианты (hostlens-режимы, SSDP, таймауты сокетов, экранирование HTML, таймлайн, offline только своей подсети, aware/naive и `max_entries` в state, uid при смене MAC, `--show-config`, проброс аргументов CLI, логирование: чистота stdout, `assertLogs`, `--log`, идемпотентность настройки).
+2. **Хорошая производственная база тестов**: 40 регрессионных тестов покрывают критические инварианты (hostlens-режимы, SSDP, таймауты сокетов, экранирование HTML, таймлайн, offline только своей подсети, aware/naive и `max_entries` в state, uid при смене MAC, `--show-config`, проброс аргументов CLI, логирование: чистота stdout, `assertLogs`, `--log`, идемпотентность настройки, время: UTC-запись `now_iso`/`iso_utc`, `parse_time` naive/aware, retention, миграция `fix-time` и её идемпотентность).
 3. **Единая конфигурация** `config.toml` + env + дефолты (`settings.py`), понятный `config.toml.example`.
 4. **Опциональность внешних зависимостей**: `scapy`, `nmap`, `hostlens`, `impacket`, `mac-vendor-lookup`, `zeroconf`, `snmpget` подключаются мягко — без них сканер не падает.
 5. **Безопасность заложена в сервере**: enroll-токены хранятся в виде SHA-256-хэша, сырой токен выдаётся один раз; атомарная запись состояния агента (0600/0700); WAL и `busy_timeout` в SQLite; security-заголовки; лимит тела запроса 1 МБ; проверка IPv4; retention.
@@ -131,7 +132,7 @@ agent/client.run_agent():
 | R1 | ~~**Нет git-репозитория**~~ **Решено в Этапе 0**: репозиторий есть, базовый коммит `d539e4d`, CI добавлен | корень | история, ветки, откат, code review обеспечены |
 | R2 | ~~**Legacy-каталог `server/`**~~ **Решено в Этапе 0**: каталог удалён через `git rm -r server/` (ранее — нерабочий FastAPI/SQLAlchemy/Alembic/Celery-прототип, конфликтовал с `ncheck/server/`) | `server/` | путал новичков, конфликтовал с `ncheck/server/`, тянул тяжёлый стек в репозиторий |
 | R3 | **Двойное хранение состояния**: `known_devices.json` и `scan_history.json` пишутся параллельно с SQLite (`save_snapshot_to_db` + `save_snapshot`), при сбое одного из них данные расходятся; реестр и история — разные срезы | `ncheck/server/scan_service.py`, `ncheck/cli.py`, `ncheck/state.py`, `ncheck/db.py` | расхождение данных, баги сравнения, рост сложности |
-| R4 | **Смешение naive/aware времени**: сканер и БД пишут `datetime.now().isoformat()` (наивное локальное), сервер — `datetime.now(timezone.utc)` / `utc_now()`; `parse_time` трактует naive как UTC → сдвиг времени в БД на часовой пояс | `ncheck/scanner.py:65`, `ncheck/db.py:132`, `ncheck/cli.py:247`, `ncheck/inspect.py:243`, `ncheck/agent/client.py:127` | неверные тренды/таймлайны, сравнение снимков, retention |
+| R4 | ~~**Смешение naive/aware времени**~~ **Решено в 1.4**: единый `ncheck/timeutil.py`; `db`, `scanner`, `inspect`, `assets` и `server/store` пишут UTC с `+00:00`; `events.created_at` заполняется явно; retention реестра трактует старые naive-записи как локальные; существующие БД переводятся `ncheck db fix-time` | `ncheck/timeutil.py`, `ncheck/db.py`, `ncheck/scanner.py`, `ncheck/inspect.py`, `ncheck/state.py`, `ncheck/server/store.py`, `ncheck/admin_cli.py` | — |
 | R5 | **Нет миграций схемы**: только `CREATE TABLE IF NOT EXISTS`; при изменении колонок существующая `ncheck.db` молча ломается | `ncheck/db.py`, `ncheck/server/store.py` | обновления ломают пользователей, нет версионирования схемы |
 | R6 | ~~**В основном CLI нет `--version`**~~ **Решено в Этапе 0**: добавлен `--version` (`%(prog)s {__version__}`), покрыт тестом; все три entrypoint печатают `2.1.0.dev1` | `ncheck/cli.py` | скрипты и README согласованы |
 
@@ -240,11 +241,16 @@ agent/client.run_agent():
 - **Приёмка:** после скана данные только в `ncheck.db`; повторный скан не создаёт `known_devices.json`; отчёты/API дают те же данные; тесты обновлены.
 - **Оценка:** 3 дня.
 
-**1.4. Время в UTC**
-- Ввести единый `utc_now_iso()` (aware, `isoformat()` c `+00:00`/`Z`) и использовать во всех местах записи (`scanner`, `db`, `cli`, `inspect`, `agent/client`).
-- `parse_time` оставить как есть; добавить тест naive/aware.
-- **Файлы:** `ncheck/utils.py`/`ncheck/db.py`, `ncheck/scanner.py`, `ncheck/cli.py`, `ncheck/inspect.py`, `ncheck/agent/client.py`.
-- **Приёмка:** все timestamp в БД — UTC с офсетом; тренды и retention корректны; существующие данные мигрированы.
+**1.4. Время в UTC** — ✅ **выполнено**
+- Новый модуль `ncheck/timeutil.py` (только `datetime`, без print/логгера): `utc_now()` (aware UTC без микросекунд), `now_iso()` (ISO 8601 с `+00:00`), `iso_utc(value)` (приводит aware datetime к UTC-строке), `parse_time(value, naive="utc"|"local")` (разбирает ISO-строку или datetime в aware UTC; понимает `Z`, смещения, `+00:00`; значения без пояса трактует как UTC либо как локальное время системы).
+- Запись времени переведена на `now_iso()`: `ncheck/db.py` (импортирует `now_iso` из `timeutil` — имя осталось атрибутом `ncheck.db`, его использует `assets.py`; локальная функция `datetime.now()` удалена), `ncheck/scanner.py::build_snapshot` (timestamp снимка и `last_seen` online-устройств), `ncheck/inspect.py::inspect_one_ip`. `db.upsert_device`, `save_snapshot_to_db`, `migrate_known_devices_to_db` пишут UTC по умолчанию; явно переданные `timestamp`/`first_seen` сохраняются как есть. `save_snapshot_to_db` теперь явно заполняет `events.created_at` значением `now_iso()` (раньше был DEFAULT `datetime('now')` без пояса). `time.time()` для длительностей не трогали.
+- `ncheck/state.py::cleanup_known_devices` разбирает `last_seen` через `parse_time(last, naive="local")`: старые naive-записи реестра считаются локальным временем, aware-значения с `Z`/смещением сравниваются корректно; нечитаемые значения пропускаются. `update_known_devices` копирует метки из `online_devices` без изменений.
+- `ncheck/server/store.py`: локальные копии `utc_now`/`iso_utc`/`parse_time` удалены, они импортируются из `ncheck.timeutil` (публичные имена `store.utc_now/iso_utc/parse_time` сохранены); семантика naive → UTC прежняя. Локальная переменная `now_iso` в `enroll_agent`/`record_agent_report` переименована в `now_iso_value`, чтобы не затенять функцию.
+- `ncheck/agent/client.py`, `ncheck/agent/collector.py` и лог в `ncheck/cli.py` уже использовали aware-время — не менялись. `ncheck/reports.py` и `ncheck/web/dashboard.html` не трогали: формат вывода прежний, JS дашборда сам показывает время в локальном поясе браузера.
+- Миграция существующих данных: `db.migrate_timestamps_to_utc(db_path=None)` переводит метки в UTC с `+00:00` в `devices(first_seen, last_seen)`, `mac_addresses(first_seen, last_seen)`, `assets(updated_at)`, `scan_runs(started_at, finished_at)` (naive → локальное время) и `events(created_at)` (naive → UTC, т.к. писал SQLite `datetime('now')`); aware `Z`/смещения нормализуются; NULL, пустые и нечитаемые значения не изменяются. Неизменившиеся значения не перезаписываются → повторный запуск даёт нулевые счётчики; отсутствующий файл БД не создаётся. Возвращает `{таблица: число изменённых значений, total}`.
+- CLI: `ncheck db fix-time` (`admin_cli.cmd_db_fix_time`) — печатает итог и счётчики по таблицам; если БД ещё не создана, сообщает об этом и файл не создаёт. Схема и `user_version` не менялись — версионирование схемы в 1.5.
+- **Файлы:** `ncheck/timeutil.py` (новый), `ncheck/db.py`, `ncheck/scanner.py`, `ncheck/inspect.py`, `ncheck/state.py`, `ncheck/server/store.py`, `ncheck/admin_cli.py`, `tests/test_regressions.py`, `README.md`, `UPDATE_PLAN.md`.
+- **Тесты:** 26 → **40 OK** (`TimeTests`: 14 тестов — aware UTC у `now_iso`/`utc_now`, конвертация смещений в `iso_utc`, `parse_time` по умолчанию UTC (`Z`, смещение, naive-datetime), локальная трактовка naive при `naive="local"`, отклонение неизвестного режима и нечитаемых значений, retention реестра с настоящими naive-строками, UTC-значения по умолчанию в `upsert_device`, UTC для `scan_runs`/`devices`/`mac_addresses`/`events` в `save_snapshot_to_db` включая fallback без timestamp, UTC у `scanner.build_snapshot` и `inspect.inspect_one_ip`, миграция naive/aware/мусора/NULL со счётчиками и идемпотентностью, отсутствующая БД не создаётся, вывод `admin_cli db fix-time` и повторный запуск, smoke `server/store` с `create_enrollment_token`/`enroll_agent`/`record_agent_report`/`list_agents`/`build_overview`; `timeutil` добавлен в AST-проверку отсутствия `print`). `ruff` — 0, `compileall` — OK. Smoke: `ncheck db fix-time --help` — OK; `ncheck db fix-time` на временной legacy-БД → 3 обновления, повторно → 0, рабочая `ncheck.db` не изменена; `python -m ncheck.db/state/reports` — OK; `--version` всех трёх entrypoint — `2.1.0.dev1`.
 - **Оценка:** 1 день.
 
 **1.5. Миграции схемы**
@@ -396,7 +402,7 @@ agent/client.run_agent():
 | CI с `unittest` + `compileall` + `ruff` | регрессии ловятся автоматически | 0.5 дня |
 | Убрать неиспользуемые зависимости из `requirements.txt` (после grep-проверки) | быстрее установка, меньше поверхность атаки | 0.5 дня |
 | Заменить `O(n²)`-поиск на dict по IP в `scanner.py` | простой локальный выигрыш | 0.25–0.5 дня |
-| `utc_now_iso()` в местах записи времени | убирает сдвиг времени в БД | 0.5–1 день |
+| `now_iso()`/`utc_now()` из `ncheck/timeutil.py` в местах записи времени | убирает сдвиг времени в БД | сделано в 1.4 |
 | `asyncio.run` один раз на батч хостов | крупный выигрыш на фазе 2 за минимум изменений | 1–1.5 дня |
 
 Итого «быстрые победы» первых двух дней: git, чистка legacy, `--version`, CI, синхронизация venv, удаление мусорных зависимостей — это уже заметный прогресс без рискованных переделок.
@@ -411,7 +417,7 @@ agent/client.run_agent():
 | Покрытие тестами критических модулей | 15 тестов, только `test_regressions.py` | ≥70% строк по `ncheck/` (coverage.py), pytest, тесты для scanner/db/state/server-API/agent |
 | Количество открытых P0-рисков (R1–R6) | 6 из 6 | **0** после этапа 1 |
 | P1-рисков (R7–R17) | 11 | ≤3 после этапа 2 (оставшиеся — осознанно отложенные) |
-| Наивные timestamp в БД | есть (сканер/БД) | **0** после этапа 1.4 |
+| Наивные timestamp в БД | 0 (1.4): библиотека пишет UTC с `+00:00`, старые БД переводятся `db fix-time` | **0** после этапа 1.4 |
 | Параллельно пишущиеся хранилища (JSON + SQLite) | 2 | **1 (SQLite)** после этапа 1.3 |
 | Миграции схемы | нет | версионирование `user_version` с тестом миграции |
 | CI | нет | зелёный на каждый PR |
@@ -471,7 +477,7 @@ agent/client.run_agent():
 
 **Неделя 2 — данные и производительность**
 - **Пн:** завершить 1.2 (остальные модули), `--log` через FileHandler. *(1 день)* ✅ выполнено
-- **Вт:** Этап 1.4 — UTC везде, тесты naive/aware; Этап 1.5 — каркас миграций `user_version` + первая миграция. *(1.5 дня → Вт–Ср)*
+- **Вт:** Этап 1.4 — UTC везде, тесты naive/aware — ✅ выполнено; Этап 1.5 — каркас миграций `user_version` + первая миграция — следующий. *(1.5 дня → Вт–Ср)*
 - **Ср:** завершение миграций; старт 1.3 — проектирование отказа от JSON-реестра, `db migrate-known`. *(1 день)*
 - **Чт:** 1.3 — перевод `scan_service.py`/`cli.py` на SQLite-only, обновление тестов и README. *(1 день)*
 - **Пт:** Этап 2.2 — один event loop для батч-обогащения + тест с фейковым hostlens; ретроспектива двух недель, сверка метрик (P0 → 0, время скана). *(1 день)*

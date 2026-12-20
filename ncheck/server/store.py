@@ -5,7 +5,7 @@
 import hashlib
 import json
 import secrets
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 
 from ncheck import __version__, db
 from ncheck.agent_schema import (
@@ -14,6 +14,7 @@ from ncheck.agent_schema import (
     validate_report_payload,
 )
 from ncheck.config import STATUS_OCCUPIED
+from ncheck.timeutil import iso_utc, parse_time, utc_now
 
 
 SCHEMA = """
@@ -67,27 +68,6 @@ class EnrollmentError(ValueError):
 
 def _token_hash(token):
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
-
-
-def utc_now():
-    return datetime.now(timezone.utc).replace(microsecond=0)
-
-
-def iso_utc(value):
-    return value.astimezone(timezone.utc).isoformat(timespec="seconds")
-
-
-def parse_time(value):
-    if isinstance(value, datetime):
-        dt = value
-    else:
-        raw = str(value)
-        if raw.endswith("Z"):
-            raw = raw[:-1] + "+00:00"
-        dt = datetime.fromisoformat(raw)
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
 
 
 def init_server_db(db_path=None):
@@ -147,7 +127,7 @@ def enroll_agent(conn, enrollment_token, name="", remote_ip="", now=None):
         raise EnrollmentError("Токен регистрации недействителен или истёк")
 
     now_dt = parse_time(now) if now is not None else utc_now()
-    now_iso = iso_utc(now_dt)
+    now_iso_value = iso_utc(now_dt)
     token_hash = _token_hash(enrollment_token)
 
     try:
@@ -191,7 +171,7 @@ def enroll_agent(conn, enrollment_token, name="", remote_ip="", now=None):
                     agent_id,
                     _token_hash(agent_token),
                     str(name or "").strip()[:255],
-                    now_iso,
+                    now_iso_value,
                     str(remote_ip or "")[:64],
                     "",
                 ),
@@ -205,7 +185,7 @@ def enroll_agent(conn, enrollment_token, name="", remote_ip="", now=None):
     return {
         "agent_id": agent_id,
         "agent_token": agent_token,
-        "enrolled_at": now_iso,
+        "enrolled_at": now_iso_value,
     }
 
 
@@ -245,7 +225,7 @@ def record_agent_report(conn, agent, payload, remote_ip="", history_limit=100,
         raise
 
     now_dt = parse_time(now) if now is not None else utc_now()
-    now_iso = iso_utc(now_dt)
+    now_iso_value = iso_utc(now_dt)
     inventory = payload["inventory"]
     hostname = inventory["hostname"].strip()[:255]
     agent_version = str(payload.get("agent_version") or "")[:64]
@@ -296,7 +276,7 @@ def record_agent_report(conn, agent, payload, remote_ip="", history_limit=100,
                     macs=macs,
                     profile=profile,
                     status=STATUS_OCCUPIED,
-                    timestamp=now_iso,
+                    timestamp=now_iso_value,
                 )
 
             conn.execute(
@@ -317,7 +297,7 @@ def record_agent_report(conn, agent, payload, remote_ip="", history_limit=100,
                     device_id,
                     agent_version,
                     agent_version,
-                    now_iso,
+                    now_iso_value,
                     ip or str(remote_ip or "")[:64],
                     payload["collected_at"],
                     inventory_json,
@@ -333,7 +313,7 @@ def record_agent_report(conn, agent, payload, remote_ip="", history_limit=100,
                 """,
                 (
                     agent["id"],
-                    now_iso,
+                    now_iso_value,
                     payload["collected_at"],
                     REPORT_SCHEMA_VERSION,
                     payload_json,
@@ -360,7 +340,7 @@ def record_agent_report(conn, agent, payload, remote_ip="", history_limit=100,
         "accepted": True,
         "agent_id": agent["agent_id"],
         "device_id": device_id,
-        "received_at": now_iso,
+        "received_at": now_iso_value,
     }
 
 

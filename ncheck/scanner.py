@@ -21,11 +21,11 @@ NetworkCheck — оркестратор сканирования.
 import logging
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
 from ipaddress import IPv4Network, IPv4Address
 
 from ncheck import settings
 from ncheck.config import STATUS_CONFLICT, STATUS_OCCUPIED, STATUS_OFFLINE
+from ncheck.timeutil import now_iso
 from ncheck.utils import is_wsl
 from ncheck.classifier import classify_device
 from ncheck.discovery import (
@@ -67,7 +67,7 @@ def build_snapshot(subnet, known_devices, enrich_mode=None,
     if nmap_args is None:
         nmap_args = settings.get("scan.nmap_args")
     network = IPv4Network(subnet, strict=False)
-    timestamp = datetime.now().isoformat(timespec="seconds")
+    timestamp = now_iso()
 
     # ---------- Фаза 1: ARP ----------
     logger.info("Фаза 1/4: ARP-сканирование %s", network)

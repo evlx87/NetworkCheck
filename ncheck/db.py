@@ -8,17 +8,18 @@ NetworkCheck — работа с базой данных SQLite.
 • подключение;
 • апсерт устройств;
 • сохранение результатов сканирования;
-• миграцию из known_devices.json.
+• миграцию из known_devices.json;
+• перевод сохранённых меток времени в UTC.
 """
 
 import json
 import logging
 import sqlite3
-from datetime import datetime
 from pathlib import Path
 
 from ncheck import settings
 from ncheck.config import STATUS_OFFLINE
+from ncheck.timeutil import iso_utc, now_iso, parse_time
 
 logger = logging.getLogger(__name__)
 
@@ -126,11 +127,6 @@ CREATE INDEX IF NOT EXISTS idx_scan_devices_run
 CREATE INDEX IF NOT EXISTS idx_scan_devices_ip
     ON scan_devices(ip);
 """
-
-
-def now_iso():
-    """Текущее время в формате, совместимом с ISO."""
-    return datetime.now().isoformat(timespec="seconds")
 
 
 def get_db_path(db_path=None):
@@ -470,14 +466,15 @@ def save_snapshot_to_db(snapshot, db_path=None, mode="scan"):
                 conn.execute(
                     """
                     INSERT INTO events (
+                        created_at,
                         event_type,
                         device_id,
                         ip,
                         details
                     )
-                    VALUES (?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?)
                     """,
-                    ("IP_CONFLICT", device_id, ip, details),
+                    (now_iso(), "IP_CONFLICT", device_id, ip, details),
                 )
 
         conn.commit()
@@ -550,6 +547,81 @@ def migrate_known_devices_to_db(known_devices, db_path=None):
         conn.close()
 
 
+# Колонки с метками времени: (таблица, колонка, как трактовать значение без пояса).
+# Старые версии писали локальное время без пояса в устройства, MAC-адреса,
+# активы и запуски сканов; events.created_at заполнялся SQLite datetime('now'),
+# то есть UTC без пояса.
+TIMESTAMP_COLUMNS = (
+    ("devices", "first_seen", "local"),
+    ("devices", "last_seen", "local"),
+    ("mac_addresses", "first_seen", "local"),
+    ("mac_addresses", "last_seen", "local"),
+    ("assets", "updated_at", "local"),
+    ("scan_runs", "started_at", "local"),
+    ("scan_runs", "finished_at", "local"),
+    ("events", "created_at", "utc"),
+)
+
+
+def migrate_timestamps_to_utc(db_path=None):
+    """Переводит сохранённые метки времени в UTC с офсетом +00:00.
+
+    Значения без пояса в devices, mac_addresses, assets и scan_runs считаются
+    локальным временем (так их писала прежняя версия), в events — UTC
+    (SQLite datetime('now')). Значения с Z или смещением нормализуются к UTC.
+    NULL, пустые и нечитаемые значения пропускаются без изменения.
+    Неизменившиеся значения не перезаписываются, поэтому повторный запуск
+    ничего не меняет. Отсутствующий файл БД не создаётся.
+
+    Возвращает словарь {таблица: число изменённых значений} и "total".
+    """
+    counts = {table: 0 for table, _, _ in TIMESTAMP_COLUMNS}
+    counts["total"] = 0
+    path = get_db_path(db_path)
+    if not path.exists():
+        return counts
+
+    skipped = 0
+    conn = get_connection(path)
+    try:
+        for table, column, naive in TIMESTAMP_COLUMNS:
+            try:
+                rows = conn.execute(
+                    f"SELECT rowid AS _rid, {column} AS value FROM {table}"
+                ).fetchall()
+            except sqlite3.OperationalError:
+                # Старая/неполная БД без этой таблицы или колонки.
+                continue
+            for row in rows:
+                value = row["value"]
+                if value is None or (isinstance(value, str) and not value.strip()):
+                    continue
+                try:
+                    converted = iso_utc(parse_time(value, naive=naive))
+                except (TypeError, ValueError):
+                    skipped += 1
+                    continue
+                if converted != value:
+                    conn.execute(
+                        f"UPDATE {table} SET {column} = ? WHERE rowid = ?",
+                        (converted, row["_rid"]),
+                    )
+                    counts[table] += 1
+                    counts["total"] += 1
+        conn.commit()
+    finally:
+        conn.close()
+
+    if skipped:
+        logger.warning(
+            "Миграция времени: пропущено нечитаемых значений: %d", skipped
+        )
+    logger.info(
+        "Миграция времени завершена: обновлено значений: %d", counts["total"]
+    )
+    return counts
+
+
 # ---------- Быстрая самопроверка ----------
 if __name__ == "__main__":
     import tempfile
@@ -586,6 +658,14 @@ if __name__ == "__main__":
         assert row is not None
         assert row["hostname"] == "test-pc"
         assert row["primary_mac"] == "AA:BB:CC:DD:EE:FF"
+        assert row["last_seen"].endswith("+00:00")
+        assert row["first_seen"].endswith("+00:00")
+        mac_row = conn.execute(
+            "SELECT * FROM mac_addresses WHERE device_id = ?",
+            (device_id,),
+        ).fetchone()
+        assert mac_row["first_seen"].endswith("+00:00")
+        assert mac_row["last_seen"].endswith("+00:00")
 
         print("[✓] db.py: init/upsert — OK")
         print(f"[✓] test device id = {device_id}")
