@@ -74,6 +74,7 @@ def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
     configure_logging(level=logging.INFO)
+    logger = logging.getLogger(__name__)
 
     if args.command == "init-db":
         store.init_server_db()
@@ -162,8 +163,7 @@ def main(argv=None):
             logger.info("Запуск WSGI через waitress: %s://%s:%s",
                         scheme, args.host, args.port)
             try:
-                _wsgi_serve(app, host=args.host, port=args.port,
-                            ssl_context=ssl_context)
+                _wsgi_serve(app, host=args.host, port=args.port)
             except KeyboardInterrupt:
                 pass
         else:
