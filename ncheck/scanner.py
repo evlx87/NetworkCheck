@@ -23,14 +23,8 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from ipaddress import IPv4Network, IPv4Address
 
-from ncheck.config import (
-    DEFAULT_NMAP_ARGS,
-    DEFAULT_PORT_RANGE,
-    NETBIOS_MAX_WORKERS,
-    STATUS_CONFLICT,
-    STATUS_OCCUPIED,
-    STATUS_OFFLINE,
-)
+from ncheck import settings
+from ncheck.config import STATUS_CONFLICT, STATUS_OCCUPIED, STATUS_OFFLINE
 from ncheck.utils import is_wsl
 from ncheck.classifier import classify_device
 from ncheck.discovery import (
@@ -53,14 +47,22 @@ from ncheck.enrichment import (
 )
 
 
-def build_snapshot(subnet, known_devices, enrich_mode="fast",
-                   passive_timeout=0, interface=None,
-                   enable_ports=False, ports_range=DEFAULT_PORT_RANGE,
-                   nmap_args=DEFAULT_NMAP_ARGS):
+def build_snapshot(subnet, known_devices, enrich_mode=None,
+                   passive_timeout=None, interface=None,
+                   enable_ports=False, ports_range=None,
+                   nmap_args=None):
     """Полный скан подсети. Возвращает (snapshot, online_devices).
 
     Параметры — как в исходном run.py, сигнатура не менялась.
     """
+    if enrich_mode is None:
+        enrich_mode = settings.get("scan.enrich_mode")
+    if passive_timeout is None:
+        passive_timeout = settings.get("scan.passive_timeout")
+    if ports_range is None:
+        ports_range = settings.get("scan.ports")
+    if nmap_args is None:
+        nmap_args = settings.get("scan.nmap_args")
     network = IPv4Network(subnet, strict=False)
     timestamp = datetime.now().isoformat(timespec="seconds")
 
@@ -162,7 +164,8 @@ def build_snapshot(subnet, known_devices, enrich_mode="fast",
             ]
             if still_unresolved:
                 print(f"    NetBIOS: пробую {len(still_unresolved)} оставшихся "
-                      f"(параллельно, воркеров: {NETBIOS_MAX_WORKERS})...")
+                      f"(параллельно, воркеров: "
+                      f"{settings.get('limits.netbios_max_workers')})...")
                 t0 = time.time()
                 nb_names = resolve_hostnames_via_netbios(still_unresolved)
                 nb_resolved = 0

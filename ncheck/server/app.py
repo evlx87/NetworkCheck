@@ -9,11 +9,7 @@ from flask import Flask, Response, jsonify, request
 
 from ncheck import __version__
 from ncheck.agent_schema import ReportValidationError
-from ncheck.config import (
-    DB_FILE,
-    SERVER_AGENT_STALE_AFTER,
-    SERVER_REPORT_HISTORY_LIMIT,
-)
+from ncheck import settings
 from ncheck.server import store
 
 
@@ -33,15 +29,18 @@ def _bearer_token():
     return ""
 
 
-def create_app(db_path=None, stale_after_seconds=SERVER_AGENT_STALE_AFTER,
-               history_limit=SERVER_REPORT_HISTORY_LIMIT,
-               dashboard_path=None):
+def create_app(db_path=None, stale_after_seconds=None,
+               history_limit=None, dashboard_path=None):
     """Создаёт приложение. Для тестов можно передать временный путь БД."""
+    if stale_after_seconds is None:
+        stale_after_seconds = settings.get("server.agent_stale_after_seconds")
+    if history_limit is None:
+        history_limit = settings.get("server.report_history_limit")
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = 1024 * 1024
     app.config["JSON_AS_ASCII"] = False
 
-    store_path = str(db_path or DB_FILE)
+    store_path = str(db_path or settings.get("storage.database"))
     store.init_server_db(store_path)
     dashboard_file = Path(dashboard_path or _DASHBOARD_FILE)
 

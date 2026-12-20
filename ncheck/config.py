@@ -1,55 +1,68 @@
-"""Все константы и настройки в одном месте."""
+"""Фасад над настройками: имена совместимы с прежними константами.
 
-from openpyxl.styles import PatternFill, Alignment, Border, Side
+Значения читаются лениво, при первом обращении к имени, поэтому импорт
+этого модуля не читает файл конфигурации и не импортирует openpyxl.
+"""
 
-from ncheck.settings import get_config
+from ncheck import settings
 
-_cfg = get_config()
-
-# --- Подсеть и файлы ---
-DEFAULT_SUBNET       = _cfg["scan"]["subnet"]
-HISTORY_FILE         = _cfg["storage"]["history_file"]
-KNOWN_DEVICES_FILE   = _cfg["storage"]["known_devices_file"]
-DEFAULT_REPORT       = _cfg["reports"]["default_excel"]
-LOGS_DIR             = _cfg["storage"]["logs_dir"]
-DB_FILE              = _cfg["storage"]["database"]
-
-# --- Таймауты и лимиты ---
-CHUNK_SIZE           = _cfg["limits"]["chunk_size"]
-CHUNK_TIMEOUT        = _cfg["limits"]["chunk_timeout"]
-HOSTNAME_TIMEOUT     = _cfg["limits"]["hostname_timeout"]
-KNOWN_RETENTION_DAYS = _cfg["retention"]["known_retention_days"]
-NETBIOS_MAX_WORKERS  = _cfg["limits"]["netbios_max_workers"]
-
-DEFAULT_PASSIVE_TIMEOUT = _cfg["scan"]["passive_timeout"]
-DEFAULT_PORT_RANGE      = _cfg["scan"]["ports"]
-DEFAULT_NMAP_ARGS       = _cfg["scan"]["nmap_args"]
-DEFAULT_INSPECT_PORTS   = _cfg["scan"]["inspect_ports"]
-DEFAULT_ENRICH_MODE     = _cfg["scan"]["enrich_mode"]
-
-# --- Центральный сервер ---
-SERVER_HOST                   = _cfg["server"]["host"]
-SERVER_PORT                   = _cfg["server"]["port"]
-SERVER_SCAN_INTERVAL          = _cfg["server"]["scan_interval_seconds"]
-SERVER_AGENT_STALE_AFTER      = _cfg["server"]["agent_stale_after_seconds"]
-SERVER_AUTO_SCAN              = _cfg["server"]["auto_scan"]
-SERVER_REPORT_HISTORY_LIMIT   = _cfg["server"]["report_history_limit"]
-
-# --- Статусы ---
+# --- Статусы: чистые константы, побочных эффектов нет ---
 STATUS_OCCUPIED = "занят"
 STATUS_CONFLICT = "конфликт"
 STATUS_OFFLINE  = "не в сети"
 STATUS_FREE     = "свободен"
 
-# --- Стили Excel ---
-FILL_FREE     = PatternFill("solid", fgColor="C6EFCE")
-FILL_OCCUPIED = PatternFill("solid", fgColor="FFFFFF")
-FILL_CONFLICT = PatternFill("solid", fgColor="FFC7CE")
-FILL_OFFLINE  = PatternFill("solid", fgColor="FFE699")
-FILL_HEADER   = PatternFill("solid", fgColor="D9E1F2")
-FILL_CHANGE   = PatternFill("solid", fgColor="FFEB9C")
+# --- Имя константы -> путь в конфигурации ---
+_SETTING_PATHS = {
+    "DEFAULT_SUBNET":              "scan.subnet",
+    "DEFAULT_PASSIVE_TIMEOUT":     "scan.passive_timeout",
+    "DEFAULT_PORT_RANGE":          "scan.ports",
+    "DEFAULT_NMAP_ARGS":           "scan.nmap_args",
+    "DEFAULT_INSPECT_PORTS":       "scan.inspect_ports",
+    "DEFAULT_ENRICH_MODE":         "scan.enrich_mode",
 
-_THIN = Side(style="thin", color="BFBFBF")
-BORDER = Border(left=_THIN, right=_THIN, top=_THIN, bottom=_THIN)
-CENTER = Alignment(horizontal="center", vertical="center")
-LEFT   = Alignment(horizontal="left",   vertical="center")
+    "HISTORY_FILE":                "storage.history_file",
+    "KNOWN_DEVICES_FILE":          "storage.known_devices_file",
+    "LOGS_DIR":                    "storage.logs_dir",
+    "DB_FILE":                     "storage.database",
+
+    "DEFAULT_REPORT":              "reports.default_excel",
+
+    "CHUNK_SIZE":                  "limits.chunk_size",
+    "CHUNK_TIMEOUT":               "limits.chunk_timeout",
+    "HOSTNAME_TIMEOUT":            "limits.hostname_timeout",
+    "NETBIOS_MAX_WORKERS":         "limits.netbios_max_workers",
+
+    "KNOWN_RETENTION_DAYS":        "retention.known_retention_days",
+
+    "SERVER_HOST":                 "server.host",
+    "SERVER_PORT":                 "server.port",
+    "SERVER_SCAN_INTERVAL":        "server.scan_interval_seconds",
+    "SERVER_AGENT_STALE_AFTER":    "server.agent_stale_after_seconds",
+    "SERVER_AUTO_SCAN":            "server.auto_scan",
+    "SERVER_REPORT_HISTORY_LIMIT": "server.report_history_limit",
+}
+
+# --- Стили Excel живут в ncheck.excel_styles (лениво, ради совместимости) ---
+_EXCEL_STYLE_NAMES = frozenset({
+    "FILL_FREE", "FILL_OCCUPIED", "FILL_CONFLICT", "FILL_OFFLINE",
+    "FILL_HEADER", "FILL_CHANGE", "BORDER", "CENTER", "LEFT",
+})
+
+
+def __getattr__(name):
+    """Разрешает прежние имена констант лениво, при обращении."""
+    path = _SETTING_PATHS.get(name)
+    if path is not None:
+        return settings.get(path)
+
+    if name in _EXCEL_STYLE_NAMES:
+        from ncheck import excel_styles
+
+        return getattr(excel_styles, name)
+
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__():
+    return sorted(set(globals()) | set(_SETTING_PATHS) | set(_EXCEL_STYLE_NAMES))

@@ -7,20 +7,7 @@ import logging
 import sys
 
 from ncheck import __version__
-from ncheck.config import (
-    DB_FILE,
-    DEFAULT_ENRICH_MODE,
-    DEFAULT_NMAP_ARGS,
-    DEFAULT_PASSIVE_TIMEOUT,
-    DEFAULT_PORT_RANGE,
-    DEFAULT_SUBNET,
-    SERVER_AGENT_STALE_AFTER,
-    SERVER_AUTO_SCAN,
-    SERVER_HOST,
-    SERVER_PORT,
-    SERVER_REPORT_HISTORY_LIMIT,
-    SERVER_SCAN_INTERVAL,
-)
+from ncheck import settings
 from ncheck.server import store
 from ncheck.server.app import create_app
 from ncheck.server.scheduler import NetworkScanScheduler
@@ -50,23 +37,23 @@ def build_parser():
                        help="Сколько агентов можно зарегистрировать (по умолчанию 1)")
 
     serve = sub.add_parser("serve", help="Запустить API и веб-дашборд")
-    serve.add_argument("--host", default=SERVER_HOST)
-    serve.add_argument("--port", type=int, default=SERVER_PORT)
+    serve.add_argument("--host", default=settings.get("server.host"))
+    serve.add_argument("--port", type=int, default=settings.get("server.port"))
     serve.add_argument("--no-scheduler", action="store_true",
                        help="Не запускать фоновый сетевой скан")
     serve.add_argument("--cert", help="PEM-сертификат для встроенного HTTPS")
     serve.add_argument("--key", help="Приватный ключ для встроенного HTTPS")
 
     scan = sub.add_parser("scan-once", help="Выполнить один сетевой скан и выйти")
-    scan.add_argument("-s", "--subnet", default=DEFAULT_SUBNET)
+    scan.add_argument("-s", "--subnet", default=settings.get("scan.subnet"))
     scan.add_argument("--enrich-mode", choices=["fast", "normal", "deep"],
-                      default=DEFAULT_ENRICH_MODE)
+                      default=settings.get("scan.enrich_mode"))
     scan.add_argument("--passive-timeout", type=int,
-                      default=DEFAULT_PASSIVE_TIMEOUT)
+                      default=settings.get("scan.passive_timeout"))
     scan.add_argument("--iface", default=None)
     scan.add_argument("--enable-ports", action="store_true")
-    scan.add_argument("--ports", default=DEFAULT_PORT_RANGE)
-    scan.add_argument("--nmap-args", default=DEFAULT_NMAP_ARGS)
+    scan.add_argument("--ports", default=settings.get("scan.ports"))
+    scan.add_argument("--nmap-args", default=settings.get("scan.nmap_args"))
     scan.add_argument("--report", default=None,
                       help="Дополнительно сохранить Excel-отчёт")
 
@@ -83,7 +70,7 @@ def main(argv=None):
 
     if args.command == "init-db":
         store.init_server_db()
-        print(f"[+] Схема БД готова: {DB_FILE}")
+        print(f"[+] Схема БД готова: {settings.get('storage.database')}")
         return 0
 
     if args.command == "token":
@@ -112,7 +99,7 @@ def main(argv=None):
         try:
             snapshot = run_network_scan(
                 subnet=args.subnet,
-                db_path=DB_FILE,
+                db_path=settings.get("storage.database"),
                 enrich_mode=args.enrich_mode,
                 passive_timeout=args.passive_timeout,
                 interface=args.iface,
@@ -136,15 +123,17 @@ def main(argv=None):
             parser.error("--cert и --key нужно указывать вместе")
         store.init_server_db()
         app = create_app(
-            db_path=DB_FILE,
-            stale_after_seconds=SERVER_AGENT_STALE_AFTER,
-            history_limit=SERVER_REPORT_HISTORY_LIMIT,
+            db_path=settings.get("storage.database"),
+            stale_after_seconds=settings.get("server.agent_stale_after_seconds"),
+            history_limit=settings.get("server.report_history_limit"),
         )
         scheduler = None
-        if SERVER_AUTO_SCAN and not args.no_scheduler:
+        if settings.get("server.auto_scan") and not args.no_scheduler:
             scheduler = NetworkScanScheduler(
-                interval_seconds=SERVER_SCAN_INTERVAL,
-                scan_func=lambda: run_network_scan(db_path=DB_FILE),
+                interval_seconds=settings.get("server.scan_interval_seconds"),
+                scan_func=lambda: run_network_scan(
+                    db_path=settings.get("storage.database")
+                ),
                 run_immediately=True,
             )
             scheduler.start()
@@ -152,9 +141,10 @@ def main(argv=None):
         scheme = "https" if args.cert else "http"
         print(f"[*] NetworkCheck {__version__}")
         print(f"[*] Дашборд и API: {scheme}://{args.host}:{args.port}/")
-        print(f"[*] SQLite: {DB_FILE}")
+        print(f"[*] SQLite: {settings.get('storage.database')}")
         if scheduler is not None:
-            print(f"[*] Фоновый скан каждые {SERVER_SCAN_INTERVAL} с")
+            print("[*] Фоновый скан каждые "
+                  f"{settings.get('server.scan_interval_seconds')} с")
         else:
             print("[i] Фоновый сетевой скан отключён")
         ssl_context = (args.cert, args.key) if args.cert else None

@@ -275,6 +275,20 @@ def get_config():
     return load_config()
 
 
+def reset_settings():
+    """Сбрасывает кэш конфигурации.
+
+    Нужен тестам и смене NCHECK_CONFIG во время работы процесса:
+    следующий get_config() перечитает файл заново.
+    """
+    global _CONFIG
+    global _CONFIG_PATH
+
+    _CONFIG = None
+    _CONFIG_PATH = None
+    return load_config(force=True)
+
+
 def config_path():
     """Возвращает путь к использованному файлу конфигурации или None."""
     if _CONFIG is None:

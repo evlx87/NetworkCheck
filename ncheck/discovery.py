@@ -34,22 +34,20 @@ except Exception:
     nmap = None
     HAS_NMAP = False
 
-from ncheck.config import (
-    CHUNK_SIZE,
-    CHUNK_TIMEOUT,
-    DEFAULT_NMAP_ARGS,
-    DEFAULT_PORT_RANGE,
-)
+from ncheck import settings
 from ncheck.utils import _progress_bar, _safe_attr
 
 
 # ---------- ARP-скан ----------
-def arp_scan(subnet, chunk_size=CHUNK_SIZE):
+def arp_scan(subnet, chunk_size=None):
     """ARP-скан подсети. Отправляет запросы чанками по chunk_size адресов.
 
     Возвращает dict {ip: [mac1, mac2, ...]} — отсортированные уникальные MAC.
     Несколько MAC на IP — признак конфликта.
     """
+    if chunk_size is None:
+        chunk_size = settings.get("limits.chunk_size")
+    chunk_timeout = settings.get("limits.chunk_timeout")
     network = IPv4Network(subnet, strict=False)
     hosts = [str(ip) for ip in network.hosts()]
     total = len(hosts)
@@ -58,7 +56,7 @@ def arp_scan(subnet, chunk_size=CHUNK_SIZE):
     for i in range(0, total, chunk_size):
         chunk = hosts[i:i + chunk_size]
         pkt = Ether(dst="ff:ff:ff:ff:ff:ff") / ARP(pdst=chunk)
-        answered, _ = srp(pkt, timeout=CHUNK_TIMEOUT, verbose=False)
+        answered, _ = srp(pkt, timeout=chunk_timeout, verbose=False)
         for _, received in answered:
             ip = received[ARP].psrc
             mac = received[ARP].hwsrc.upper()
@@ -195,17 +193,19 @@ def _scan_ports_impl(ip, ports, arguments):
     return result
 
 
-def scan_ports(ip, ports=DEFAULT_PORT_RANGE, arguments=DEFAULT_NMAP_ARGS):
+def scan_ports(ip, ports=None, arguments=None):
     """Скан портов одного IP. Возвращает список [{port, service, product, version}].
 
     Используется в режиме инспекции (один IP).
     """
+    if ports is None:
+        ports = settings.get("scan.ports")
+    if arguments is None:
+        arguments = settings.get("scan.nmap_args")
     return _scan_ports_impl(ip, ports, arguments)
 
 
-def scan_ports_batch(ips, ports=DEFAULT_PORT_RANGE,
-                     arguments=DEFAULT_NMAP_ARGS,
-                     max_workers=20):
+def scan_ports_batch(ips, ports=None, arguments=None, max_workers=20):
     """Параллельный скан портов нескольких IP.
 
     Каждый IP сканируется отдельным nmap.PortScanner, но все — параллельно
@@ -219,6 +219,11 @@ def scan_ports_batch(ips, ports=DEFAULT_PORT_RANGE,
     """
     if nmap is None or not ips:
         return {ip: [] for ip in ips}
+
+    if ports is None:
+        ports = settings.get("scan.ports")
+    if arguments is None:
+        arguments = settings.get("scan.nmap_args")
 
     def scan_one(ip):
         return ip, _scan_ports_impl(ip, ports, arguments)

@@ -19,18 +19,6 @@ import sys
 from datetime import datetime
 
 from ncheck import __version__, settings
-from ncheck.config import (
-    DEFAULT_SUBNET,
-    HISTORY_FILE,
-    KNOWN_DEVICES_FILE,
-    DEFAULT_REPORT,
-    LOGS_DIR,
-    DEFAULT_PASSIVE_TIMEOUT,
-    DEFAULT_PORT_RANGE,
-    DEFAULT_NMAP_ARGS,
-    DEFAULT_INSPECT_PORTS,
-    DEFAULT_ENRICH_MODE,
-)
 from ncheck.utils import (
     Tee,
     _install_signal_handler,
@@ -74,19 +62,22 @@ def _build_parser():
     )
     parser.add_argument("ip_positional", nargs="?", default=None,
                         help="IP для инспекции (эквивалент --ip)")
-    parser.add_argument("-s", "--subnet",       default=DEFAULT_SUBNET)
-    parser.add_argument("-f", "--history-file", default=HISTORY_FILE)
-    parser.add_argument("-k", "--known-file",   default=KNOWN_DEVICES_FILE)
-    parser.add_argument("-o", "--output",       default=DEFAULT_REPORT)
+    parser.add_argument("-s", "--subnet",       default=settings.get("scan.subnet"))
+    parser.add_argument("-f", "--history-file",
+                        default=settings.get("storage.history_file"))
+    parser.add_argument("-k", "--known-file",
+                        default=settings.get("storage.known_devices_file"))
+    parser.add_argument("-o", "--output",
+                        default=settings.get("reports.default_excel"))
 
     parser.add_argument("--enrich-mode", choices=["fast", "normal", "deep"],
-                        default=DEFAULT_ENRICH_MODE)
+                        default=settings.get("scan.enrich_mode"))
     parser.add_argument("--passive-timeout", type=int,
-                        default=DEFAULT_PASSIVE_TIMEOUT)
+                        default=settings.get("scan.passive_timeout"))
     parser.add_argument("--iface", default=None)
     parser.add_argument("--enable-ports", action="store_true")
-    parser.add_argument("--ports", default=DEFAULT_PORT_RANGE)
-    parser.add_argument("--nmap-args", default=DEFAULT_NMAP_ARGS)
+    parser.add_argument("--ports", default=settings.get("scan.ports"))
+    parser.add_argument("--nmap-args", default=settings.get("scan.nmap_args"))
     parser.add_argument("--no-save", action="store_true")
     parser.add_argument("--ip", default=None,
                         help="Инспекция конкретного IP (можно несколько через запятую)")
@@ -98,9 +89,10 @@ def _build_parser():
     parser.add_argument("--html", default=None, metavar="FILE",
                         help="Дополнительно сохранить HTML-дашборд (например, dashboard.html)")
     parser.add_argument("--log", default=None, metavar="FILE",
-                        help=f"Дублировать вывод в файл. Если имя без пути — "
-                             f"сохраняется в {LOGS_DIR}/. "
-                             f"Пример: --log scan.log → {LOGS_DIR}/scan.log")
+                        help="Дублировать вывод в файл. Если имя без пути — "
+                             f"сохраняется в {settings.get('storage.logs_dir')}/. "
+                             "Пример: --log scan.log → "
+                             f"{settings.get('storage.logs_dir')}/scan.log")
     parser.add_argument("--show-config", action="store_true",
                         help="Показать активную конфигурацию и выйти")
     parser.add_argument("--version", action="version",
@@ -117,8 +109,9 @@ def _setup_logging(log_arg):
     try:
         log_path = log_arg
         if os.path.dirname(log_path) == "":
-            os.makedirs(LOGS_DIR, exist_ok=True)
-            log_path = os.path.join(LOGS_DIR, log_path)
+            logs_dir = settings.get("storage.logs_dir")
+            os.makedirs(logs_dir, exist_ok=True)
+            log_path = os.path.join(logs_dir, log_path)
         else:
             os.makedirs(os.path.dirname(log_path), exist_ok=True)
 
@@ -230,8 +223,8 @@ def main(argv=None):
             sys.exit(1)
 
         # В режиме инспекции: полный диапазон портов + deep-обогащение
-        if args.ports == DEFAULT_PORT_RANGE:
-            args.ports = DEFAULT_INSPECT_PORTS
+        if args.ports == settings.get("scan.ports"):
+            args.ports = settings.get("scan.inspect_ports")
         if args.enrich_mode == "fast":
             print("[i] В режиме инспекции используется deep-обогащение.")
             args.enrich_mode = "deep"
@@ -277,10 +270,10 @@ def main(argv=None):
         # ---------- Сохранение в SQLite ----------
         try:
             from ncheck.db import save_snapshot_to_db
-            from ncheck.config import DB_FILE
 
             save_snapshot_to_db(current, mode="scan")
-            print(f"[+] База данных обновлена: {DB_FILE}")
+            print("[+] База данных обновлена: "
+                  f"{settings.get('storage.database')}")
         except Exception as e:
             print(f"[!] Ошибка записи в базу данных: {e}", file=sys.stderr)
 

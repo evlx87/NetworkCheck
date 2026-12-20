@@ -16,10 +16,8 @@ import sqlite3
 from datetime import datetime
 from pathlib import Path
 
-from ncheck.config import (
-    DB_FILE,
-    STATUS_OFFLINE,
-)
+from ncheck import settings
+from ncheck.config import STATUS_OFFLINE
 
 
 SCHEMA = """
@@ -134,7 +132,7 @@ def now_iso():
 
 def get_db_path(db_path=None):
     """Возвращает путь к файлу базы данных."""
-    return Path(db_path or DB_FILE)
+    return Path(db_path or settings.get("storage.database"))
 
 
 def get_connection(db_path=None):

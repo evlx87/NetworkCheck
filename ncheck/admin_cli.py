@@ -20,12 +20,8 @@ import json
 import sys
 from pathlib import Path
 
-from ncheck import db
+from ncheck import db, settings
 from ncheck import assets as assets_mod
-from ncheck.config import (
-    DB_FILE,
-    KNOWN_DEVICES_FILE,
-)
 from ncheck.state import load_known_devices
 
 
@@ -79,7 +75,8 @@ def _print_table(rows, columns):
 # ---------- db ----------
 def cmd_db_init(args):
     db.init_db()
-    print(f"[+] База данных инициализирована: {DB_FILE}")
+    print("[+] База данных инициализирована: "
+          f"{settings.get('storage.database')}")
     return 0
 
 
@@ -130,7 +127,7 @@ def cmd_db_migrate(args):
 
     print("[+] Миграция завершена.")
     print(f"[+] Устройств перенесено: {count}")
-    print(f"[+] База данных: {DB_FILE}")
+    print(f"[+] База данных: {settings.get('storage.database')}")
 
     return 0
 
@@ -310,7 +307,7 @@ def build_parser():
     )
     db_migrate.add_argument(
         "--known-file",
-        default=KNOWN_DEVICES_FILE,
+        default=settings.get("storage.known_devices_file"),
         help="Путь к known_devices.json",
     )
 

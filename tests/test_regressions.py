@@ -1,7 +1,10 @@
+import inspect
 import io
 import json
 import os
 import socket
+import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -10,7 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from ncheck import cli, db, enrichment, scanner, settings, state
+from ncheck import cli, config, db, discovery, enrichment, scanner, settings, state
 from ncheck import reports as reports_mod
 from ncheck.config import STATUS_CONFLICT, STATUS_OFFLINE, STATUS_OCCUPIED
 
@@ -73,6 +76,62 @@ class SettingsTests(unittest.TestCase):
             missing = os.path.join(tmp, "missing.toml")
             with self.assertRaises(FileNotFoundError):
                 settings.find_config_file(missing)
+
+
+class LazySettingsTests(unittest.TestCase):
+    """Подэтап 1.1: конфигурация не должна иметь сайд-эффектов на импорте."""
+
+    def test_importing_config_does_not_load_config_or_openpyxl(self):
+        code = (
+            "import sys; import ncheck.config, ncheck.settings; "
+            "assert ncheck.settings._CONFIG is None, 'конфиг прочитан на импорте'; "
+            "assert 'openpyxl' not in sys.modules, 'openpyxl импортирован'; "
+            "assert ncheck.config.DEFAULT_SUBNET"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = subprocess.run(
+                [sys.executable, "-c", code],
+                cwd=tmp, capture_output=True, text=True,
+            )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_reset_settings_picks_up_new_config_file(self):
+        original = os.environ.get("NCHECK_CONFIG")
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "config.toml"
+            cfg.write_text('[scan]\nsubnet = "10.9.8.0/24"\n', encoding="utf-8")
+            try:
+                os.environ["NCHECK_CONFIG"] = str(cfg)
+                settings.reset_settings()
+                self.assertEqual(
+                    settings.get("scan.subnet"), "10.9.8.0/24"
+                )
+                # Фасад config.py читает то же значение лениво.
+                self.assertEqual(config.DEFAULT_SUBNET, "10.9.8.0/24")
+            finally:
+                if original is None:
+                    os.environ.pop("NCHECK_CONFIG", None)
+                else:
+                    os.environ["NCHECK_CONFIG"] = original
+                settings.reset_settings()
+
+    def test_lazy_defaults_are_resolved_at_call_time(self):
+        original = os.environ.get("NCHECK_CHUNK_SIZE")
+        try:
+            os.environ["NCHECK_CHUNK_SIZE"] = "7"
+            settings.reset_settings()
+            self.assertEqual(
+                inspect.signature(discovery.arp_scan)
+                .parameters["chunk_size"].default, None
+            )
+            self.assertEqual(settings.get("limits.chunk_size"), 7)
+            self.assertEqual(config.CHUNK_SIZE, 7)
+        finally:
+            if original is None:
+                os.environ.pop("NCHECK_CHUNK_SIZE", None)
+            else:
+                os.environ["NCHECK_CHUNK_SIZE"] = original
+            settings.reset_settings()
 
 
 class EnrichmentTests(unittest.TestCase):

@@ -29,9 +29,11 @@ from openpyxl.styles import Font
 from openpyxl.utils import get_column_letter
 
 from ncheck.config import (
+    STATUS_CONFLICT, STATUS_FREE, STATUS_OCCUPIED, STATUS_OFFLINE,
+)
+from ncheck.excel_styles import (
     BORDER, CENTER, LEFT,
     FILL_CHANGE, FILL_CONFLICT, FILL_FREE, FILL_HEADER, FILL_OCCUPIED, FILL_OFFLINE,
-    STATUS_CONFLICT, STATUS_FREE, STATUS_OCCUPIED, STATUS_OFFLINE,
 )
 from ncheck.utils import _confidence_str
 from ncheck.discovery import format_ports

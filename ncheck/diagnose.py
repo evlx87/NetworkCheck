@@ -18,7 +18,7 @@ NetworkCheck — диагностика окружения.
 
 from ipaddress import IPv4Network
 
-from ncheck.config import DEFAULT_SUBNET
+from ncheck import settings
 from ncheck.utils import (
     is_wsl,
     get_local_interfaces,
@@ -37,8 +37,10 @@ from ncheck.enrichment import (
 )
 
 
-def diagnose_environment(subnet=DEFAULT_SUBNET, interface=None):
+def diagnose_environment(subnet=None, interface=None):
     """Полная диагностика окружения. Возвращает True при готовности к скану."""
+    if subnet is None:
+        subnet = settings.get("scan.subnet")
 
     print("=" * 68)
     print("ДИАГНОСТИКА ОКРУЖЕНИЯ")

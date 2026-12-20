@@ -22,20 +22,17 @@ import os
 import sys
 from datetime import datetime, timedelta
 
-from ncheck.config import (
-    HISTORY_FILE,
-    KNOWN_DEVICES_FILE,
-    KNOWN_RETENTION_DAYS,
-    STATUS_CONFLICT,
-    STATUS_OFFLINE,
-)
+from ncheck import settings
+from ncheck.config import STATUS_CONFLICT, STATUS_OFFLINE
 
 
 # ---------- Реестр известных устройств ----------
-def load_known_devices(path=KNOWN_DEVICES_FILE):
+def load_known_devices(path=None):
     """Загружает реестр известных устройств из JSON.
     Возвращает dict {ip: entry}. Пустой dict — если файла нет или ошибка.
     """
+    if path is None:
+        path = settings.get("storage.known_devices_file")
     if not os.path.exists(path):
         return {}
     try:
@@ -51,19 +48,23 @@ def load_known_devices(path=KNOWN_DEVICES_FILE):
         return {}
 
 
-def save_known_devices(known, path=KNOWN_DEVICES_FILE):
+def save_known_devices(known, path=None):
     """Сохраняет реестр известных устройств в JSON (indent=2, utf-8)."""
+    if path is None:
+        path = settings.get("storage.known_devices_file")
     with open(path, "w", encoding="utf-8") as f:
         json.dump(known, f, ensure_ascii=False, indent=2)
 
 
-def cleanup_known_devices(known, retention_days=KNOWN_RETENTION_DAYS):
+def cleanup_known_devices(known, retention_days=None):
     """Удаляет из реестра записи, не появлявшиеся дольше retention_days.
 
     Запись считается устаревшей, если её `last_seen` старше cutoff.
     Записи с нечитаемым `last_seen` не трогаем (консервативно).
     Печатает в stdout, что именно удалено.
     """
+    if retention_days is None:
+        retention_days = settings.get("retention.known_retention_days")
     now = datetime.now().astimezone()
     cutoff = now - timedelta(days=retention_days)
     removed = []
@@ -123,10 +124,12 @@ def update_known_devices(known, online_devices, timestamp):
 
 
 # ---------- История сканирований ----------
-def load_previous_snapshot(history_file=HISTORY_FILE):
+def load_previous_snapshot(history_file=None):
     """Загружает последний снимок из истории.
     Возвращает dict или None, если истории нет / файл битый.
     """
+    if history_file is None:
+        history_file = settings.get("storage.history_file")
     if not os.path.exists(history_file):
         return None
     try:
@@ -142,10 +145,12 @@ def load_previous_snapshot(history_file=HISTORY_FILE):
     return None
 
 
-def load_full_history(history_file=HISTORY_FILE):
+def load_full_history(history_file=None):
     """Загружает всю историю сканирований (список снимков).
     Возвращает [] при отсутствии файла / ошибке.
     """
+    if history_file is None:
+        history_file = settings.get("storage.history_file")
     if not os.path.exists(history_file):
         return []
     try:
@@ -156,12 +161,14 @@ def load_full_history(history_file=HISTORY_FILE):
         return []
 
 
-def save_snapshot(snapshot, history_file=HISTORY_FILE, max_entries=100):
+def save_snapshot(snapshot, history_file=None, max_entries=100):
     """Добавляет снимок в историю (список) и сохраняет.
     Ограничивает историю последними max_entries записями.
     """
     if max_entries < 0:
         raise ValueError("max_entries не может быть отрицательным")
+    if history_file is None:
+        history_file = settings.get("storage.history_file")
 
     history = []
     if os.path.exists(history_file):

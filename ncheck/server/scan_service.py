@@ -2,15 +2,7 @@
 # -*- coding: utf-8 -*-
 """Фоновый сетевой скан, сохраняющий результат в общую базу и историю."""
 
-from ncheck.config import (
-    DEFAULT_ENRICH_MODE,
-    DEFAULT_NMAP_ARGS,
-    DEFAULT_PASSIVE_TIMEOUT,
-    DEFAULT_PORT_RANGE,
-    DEFAULT_SUBNET,
-    HISTORY_FILE,
-    KNOWN_DEVICES_FILE,
-)
+from ncheck import settings
 from ncheck.db import save_snapshot_to_db
 from ncheck.reports import write_excel_report
 from ncheck.scanner import build_snapshot
@@ -25,16 +17,16 @@ from ncheck.state import (
 
 
 def run_network_scan(
-    subnet=DEFAULT_SUBNET,
+    subnet=None,
     db_path=None,
-    known_file=KNOWN_DEVICES_FILE,
-    history_file=HISTORY_FILE,
-    enrich_mode=DEFAULT_ENRICH_MODE,
-    passive_timeout=DEFAULT_PASSIVE_TIMEOUT,
+    known_file=None,
+    history_file=None,
+    enrich_mode=None,
+    passive_timeout=None,
     interface=None,
     enable_ports=False,
-    ports_range=DEFAULT_PORT_RANGE,
-    nmap_args=DEFAULT_NMAP_ARGS,
+    ports_range=None,
+    nmap_args=None,
     report_path=None,
 ):
     """Выполняет полный скан и атомарно закрепляет его результаты в состоянии.
@@ -42,6 +34,21 @@ def run_network_scan(
     Возвращает snapshot. Исключения сканирования/записи пробрасываются
     вызывающему коду — планировщик сам регистрирует их в логе.
     """
+    if subnet is None:
+        subnet = settings.get("scan.subnet")
+    if known_file is None:
+        known_file = settings.get("storage.known_devices_file")
+    if history_file is None:
+        history_file = settings.get("storage.history_file")
+    if enrich_mode is None:
+        enrich_mode = settings.get("scan.enrich_mode")
+    if passive_timeout is None:
+        passive_timeout = settings.get("scan.passive_timeout")
+    if ports_range is None:
+        ports_range = settings.get("scan.ports")
+    if nmap_args is None:
+        nmap_args = settings.get("scan.nmap_args")
+
     known = load_known_devices(known_file)
     known = cleanup_known_devices(known)
     previous = load_previous_snapshot(history_file)

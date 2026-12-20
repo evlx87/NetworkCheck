@@ -2,7 +2,7 @@
 
 > Составлено по состоянию репозитория на 2026-12-19.
 > Версия в коде: `ncheck/__init__.py` → `2.1.0.dev1`; метаданные установленного пакета синхронизированы — `2.1.0.dev1` (R13 закрыт в Этапе 0).
-> Прогон тестов: `.venv/bin/python -m unittest discover -s tests -v` → **16 тестов, OK (0.45 с)**; `ruff check ncheck tests` → **0 замечаний** (baseline `E4,E7,E9,F`); `compileall` — OK.
+> Прогон тестов: `.venv/bin/python -m unittest discover -s tests -v` → **19 тестов, OK (0.49 с)**; `ruff check ncheck tests` → **0 замечаний** (baseline `E4,E7,E9,F`); `compileall` — OK.
 > Git-репозиторий инициализирован (`origin` → `git@github.com:evlx87/NetworkCheck.git`, ветка `main`, базовый коммит `d539e4d`). CI-пайплайн: `.github/workflows/ci.yml` (Linux 3.11–3.13 + Windows 3.12).
 > Push заблокирован до настройки SSH-ключа на GitHub (`Permission denied (publickey)`); до тех пор изменения фиксируются локальными коммитами.
 
@@ -26,7 +26,8 @@ NetworkCheck — это сканер локальной сети с инвент
 | `ncheck/__init__.py` | 6 | версия `2.1.0.dev1` | ок |
 | `ncheck/cli.py` | 370 | основной CLI `ncheck` (argparse), настройка логирования через `Tee` | нет `--version`, `print` |
 | `ncheck/settings.py` | 312 | чтение `config.toml`, env, дефолты `DEFAULT_CONFIG` | ок, но кэш `_CONFIG` |
-| `ncheck/config.py` | 55 | **сайд-эффект на импорте**: `_cfg = get_config()`, константы, русские статусы | требует рефакторинга |
+| `ncheck/config.py` | ~80 | ленивый фасад над `settings` (PEP 562 `__getattr__`), русские статусы | ок (1.1) |
+| `ncheck/excel_styles.py` | 20 | стили Excel, вынесены из `config.py` | ок (1.1) |
 | `ncheck/scanner.py` | 329 | `build_snapshot()` — оркестрация всех фаз скана | `print`, `asyncio.run` в цикле |
 | `ncheck/discovery.py` | 277 | ARP-скан, пассивное обнаружение, порты | последовательные чанки |
 | `ncheck/enrichment.py` | 866 | обогащение (hostlens, OUI, DNS, NetBIOS, баннеры, SNMP, SMB, LLMNR) | `asyncio.run` на хост, опциональные зависимости |
@@ -139,7 +140,7 @@ agent/client.run_agent():
 |---|---|---|---|
 | R7 | **`print` вместо `logging`** почти во всех модулях (кроме `server/scheduler.py`); `Tee` подменяет `sys.stdout/sys.stderr` | `scanner.py`, `discovery.py`, `enrichment.py`, `cli.py`, `diagnose.py`, `inspect.py`, `utils.py` | нельзя управлять уровнями/выводом, шум в тестах, конфликты с CLI-выводом |
 | R8 | **Последовательное обогащение**: `for ip in ips_sorted: enrich_device(...)` и `asyncio.run(_HostLens().identify(...))` на каждый хост | `ncheck/scanner.py` (фаза 2), `ncheck/enrichment.py:55` | скан `/20` (4094 адреса) крайне медленный |
-| R9 | **Сайд-эффект на импорте** `config.py`: `_cfg = get_config()` + константы + `openpyxl.styles`; кэш `_CONFIG` в `settings.py` | `ncheck/config.py`, `ncheck/settings.py` | нельзя переопределить конфиг в тестах без перезагрузки модулей; лишние зависимости при импорте |
+| R9 | ~~**Сайд-эффект на импорте** `config.py`~~ — **закрыто в 1.1**: ленивый фасад + `reset_settings()` + `excel_styles.py` | `ncheck/config.py`, `ncheck/settings.py`, `ncheck/excel_styles.py` | — |
 | R10 | **Дефолты продублированы**: `settings.DEFAULT_CONFIG`, `config.toml.example`, README | несколько файлов | рассинхрон значений |
 | R11 | **Русские статусы захардкожены в SQL и данных**: `занят/конфликт/не в сети`, сортировка по русским строкам в `store.list_devices`, `build_overview` | `ncheck/server/store.py`, `ncheck/config.py`, `ncheck/web/dashboard.html` | мешает API-контракту, локализации, фильтрам/сортировке |
 | R12 | **Flask dev-сервер (`app.run`) + поток планировщика в одном процессе** | `ncheck/server/cli.py`, `ncheck/server/app.py` | не годится для продакшена, нет graceful shutdown, дубли при нескольких воркерах |
@@ -213,12 +214,14 @@ agent/client.run_agent():
 
 **Цель:** конфигурация без сайд-эффектов, логирование, SQLite как единственное хранилище, UTC, миграции, API-статусы.
 
-**1.1. Ленивая конфигурация**
-- Ввести класс/объект `Settings` с `get_settings()` (lazy) вместо вычисления констант на импорте `config.py`; убрать зависимость от `openpyxl.styles` из конфига; константы оставить как фасад-свойства или перейти на `settings.X`.
-- Обеспечить сброс кэша (`get_settings.cache_clear()`/`reload_settings()`) для тестов.
-- **Файлы:** `ncheck/config.py`, `ncheck/settings.py`, все импорты `from ncheck.config import …` (механическая замена), `tests/`.
-- **Приёмка:** `import ncheck.settings` не читает файлы и не тянет openpyxl; тесты могут задать временный конфиг без перезагрузки модулей.
-- **Оценка:** 1.5 дня.
+**1.1. Ленивая конфигурация** — ✅ **выполнено**
+- `ncheck/settings.py` — единственный владелец конфигурации: кэш `_CONFIG`, `load_config(path, force)`, `get()`, `as_dict()`, `config_path()` и новый `reset_settings()` для сброса кэша (тесты, смена `NCHECK_CONFIG`).
+- `ncheck/config.py` переписан как ленивый фасад: словарь `_SETTING_PATHS` (имя → путь в конфиге) + PEP 562 `__getattr__`. Значения читаются при обращении, импорт модуля ничего не читает.
+- Стили Excel (`FILL_*`, `BORDER`, `CENTER`, `LEFT`) вынесены в `ncheck/excel_styles.py`; `ncheck.config` больше не импортирует `openpyxl` (обращения к этим именам проксируются лениво — обратная совместимость сохранена).
+- Все потребители переведены с «констант-на-импорте» на разрешение значений во время вызова: `discovery`, `state`, `scanner`, `enrichment`, `diagnose`, `db`, `server/scan_service`, `server/app`, `server/cli`, `admin_cli`, `cli`. Дефолты параметров стали `None` + разрешение внутри функции; argparse-defaults вычисляются в `build_parser()` (вызывается в runtime).
+- **Файлы:** `ncheck/config.py`, `ncheck/settings.py`, `ncheck/excel_styles.py` (новый), перечисленные модули, `tests/test_regressions.py`.
+- **Приёмка:** `import ncheck.config` не читает файл конфигурации и не импортирует `openpyxl` (проверено тестом в чистом процессе); `reset_settings()` подхватывает новый `NCHECK_CONFIG` без перезагрузки модулей; дефолты аргументов ленивые.
+- **Тесты:** 16 → **19 OK** (`LazySettingsTests`: 3 теста). `ruff` — 0 замечаний, `compileall` — OK, smoke `--version`/`--show-config` для всех трёх точек входа — OK.
 
 **1.2. `logging` вместо `print`**
 - Единая настройка логгера (`ncheck-…`), уровни `-v/--quiet`, вывод в stderr; CLI-итоговый отчёт оставить через `print`/`rich` только в точке входа.

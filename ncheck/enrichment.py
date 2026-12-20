@@ -32,7 +32,7 @@ import socket
 import ssl
 import subprocess
 
-from ncheck.config import HOSTNAME_TIMEOUT, NETBIOS_MAX_WORKERS
+from ncheck import settings
 from ncheck.utils import _safe_attr, is_wsl
 
 
@@ -118,7 +118,7 @@ def enrich_device(ip, macs, mode="fast"):
     if not profile["hostname"]:
         previous_timeout = socket.getdefaulttimeout()
         try:
-            socket.setdefaulttimeout(HOSTNAME_TIMEOUT)
+            socket.setdefaulttimeout(settings.get("limits.hostname_timeout"))
             hostname, _, _ = socket.gethostbyaddr(ip)
             profile["hostname"] = hostname or ""
         except Exception:
@@ -218,7 +218,7 @@ def resolve_hostnames_via_windows(ips, timeout=120):
         return {}
 
 
-def resolve_hostnames_via_netbios(ips, timeout=2, max_workers=NETBIOS_MAX_WORKERS):
+def resolve_hostnames_via_netbios(ips, timeout=2, max_workers=None):
     """Резолвит NetBIOS-имена через `nmblookup -A` (параллельно).
 
     Работает поверх UDP 137, не требует DNS. Покрывает Windows-ПК,
@@ -228,6 +228,9 @@ def resolve_hostnames_via_netbios(ips, timeout=2, max_workers=NETBIOS_MAX_WORKER
     """
     if not shutil.which("nmblookup") or not ips:
         return {}
+
+    if max_workers is None:
+        max_workers = settings.get("limits.netbios_max_workers")
 
     from concurrent.futures import ThreadPoolExecutor
 
