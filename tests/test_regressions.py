@@ -319,9 +319,10 @@ class ReportTests(unittest.TestCase):
         self.assertIn("\\u003c/script\\u003e", text)
         self.assertNotIn("\u2028", text)
         self.assertIn("\\u2028", text)
-        self.assertIn("&lt;img src=x onerror=&quot;alert(2)&quot;&gt;", text)
+        # Данные живут только во встроенном JSON: < экранируется в \u003c.
+        self.assertIn("\\u003cimg src=x onerror=", text)
 
-    def test_dashboard_timeline_includes_transition_to_current_snapshot(self):
+    def test_dashboard_embeds_changes_as_events(self):
         previous = make_snapshot([
             make_device("192.168.0.10", hostname="old-host"),
         ], timestamp="2026-12-18T11:00:00")
@@ -336,12 +337,12 @@ class ReportTests(unittest.TestCase):
             text = output.read_text(encoding="utf-8")
 
         self.assertEqual(history, [previous])
-        self.assertIn("Последние изменения", text)
-        self.assertIn(
-            "<tr><td>2026-12-18T12:00:00</td><td>1</td>"
-            "<td>Новое устройство</td></tr>",
-            text,
-        )
+        # Статический снимок (этап 3.2): изменения между снимками переносятся
+        # во вкладку «События/алерты» встроенным payload'ом.
+        self.assertIn('"event_type": "DEVICE_NEW"', text)
+        self.assertIn('"ip": "192.168.0.20"', text)
+        self.assertIn("Новое устройство", text)
+        self.assertIn('"total": 1', text)
 
 
 class CliTests(unittest.TestCase):

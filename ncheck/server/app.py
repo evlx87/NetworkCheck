@@ -169,6 +169,31 @@ def create_app(db_path=None, stale_after_seconds=None,
         finally:
             conn.close()
 
+    @app.get("/api/events")
+    def events():
+        """События (IP_CONFLICT, DEVICE_NEW, DEVICE_OFFLINE, ...) с
+        пагинацией и фильтром по типу — источник вкладки «События/алерты»
+        и уведомлений (этап 3.2/3.3)."""
+        conn = connect()
+        try:
+            try:
+                limit, offset = store.clamp_page_limit(
+                    request.args.get("limit") or store.DEFAULT_PAGE_LIMIT,
+                    request.args.get("offset") or 0,
+                )
+            except ValueError as exc:
+                return _error(str(exc), 400)
+            items, total = store.query_events(
+                conn,
+                event_type=request.args.get("event_type") or None,
+                limit=limit,
+                offset=offset,
+            )
+            return jsonify({"items": items, "total": total,
+                            "limit": limit, "offset": offset})
+        finally:
+            conn.close()
+
     @app.post("/api/v1/agents/enroll")
     def enroll():
         data = request.get_json(silent=True)

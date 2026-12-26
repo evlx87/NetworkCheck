@@ -320,11 +320,12 @@ agent/client.run_agent():
 - **Оценка:** 2 дня.
 - **Реализовано:** единый контракт `{items,total,limit,offset}` — `store.query_devices/query_agents/query_scan_runs` + `clamp_page_limit` (default 100, max 1000), валидация в `app.py` (нечисловой limit/offset и неизвестное поле sort → 400); 14 pytest-тестов `tests/test_api.py`; дашборд читает `items` и показывает `total`. Серверные фильтры в UI и пагинация — этап 3.2.
 
-**3.2. Единый веб-UI**
+**3.2. Единый веб-UI** — ✅ выполнено
 - Выбрать один UI (живой `dashboard.html`), встроить его в `reports.py` (или наоборот — статический снимок как экспорт того же шаблона); добавить вкладки «Активы», «История сканов», «События/алерты», «Агенты».
 - **Файлы:** `ncheck/web/`, `ncheck/reports.py`, `ncheck/server/app.py`.
 - **Приёмка:** один набор компонентов/стилей; статический HTML генерируется из того же источника.
 - **Оценка:** 3–4 дня.
+- **Реализовано:** `dashboard.html` — единый источник живого UI и статического снимка: вкладки «Активы», «История сканов», «События/алерты», «Агенты»; серверные фильтры (q/status/sort у устройств, status у агентов и событий) и пагинация `{items,total,limit,offset}`; новый `/api/events` + `store.query_events` (LEFT JOIN с devices). `reports.write_html_dashboard` строит `build_dashboard_payload` и встраивает его в тот же шаблон (`window.NCHECK_EMBEDDED`, экранирование `<`, `>`, `&`, U+2028/2029). Тесты: `tests/test_web_ui.py` (9) + обновлены 2 регрессионных теста под новый снимок.
 
 **3.3. Уведомления**
 - Читать таблицу `events` (`IP_CONFLICT`, новые устройства, уход в offline); правила и каналы: webhook, e-mail (SMTP), Telegram; настройки в `config.toml`; дедупликация.

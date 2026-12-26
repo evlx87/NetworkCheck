@@ -704,6 +704,47 @@ def query_scan_runs(conn, limit=20, offset=0):
     return [dict(row) for row in rows], int(total)
 
 
+# --- События (этап 3.2: вкладка «События/алерты»; R24) ----------------------
+
+def query_events(conn, event_type=None, limit=DEFAULT_PAGE_LIMIT, offset=0):
+    """События из таблицы events с фильтром по типу и пагинацией.
+
+    Возвращает (items, total). К событиям присоединяются hostname и
+    friendly_name устройства (events.device_id -> devices), чтобы UI
+    показывал, к чему относится событие. Фильтр event_type точный.
+    """
+    limit, offset = clamp_page_limit(limit, offset)
+    conditions = []
+    params = []
+    if event_type:
+        conditions.append("e.event_type = ?")
+        params.append(str(event_type))
+    where_sql = " WHERE " + " AND ".join(conditions) if conditions else ""
+
+    total = conn.execute(
+        f"SELECT COUNT(*) AS n FROM events e{where_sql}", params
+    ).fetchone()["n"]
+    rows = conn.execute(
+        f"""
+        SELECT e.id, e.created_at, e.event_type, e.device_id, e.ip,
+               e.details, d.hostname, d.friendly_name
+        FROM events e
+        LEFT JOIN devices d ON d.id = e.device_id
+        {where_sql}
+        ORDER BY e.id DESC
+        LIMIT ? OFFSET ?
+        """,
+        params + [limit, offset],
+    ).fetchall()
+    items = []
+    for row in rows:
+        item = dict(row)
+        item["hostname"] = item.get("hostname") or ""
+        item["friendly_name"] = item.get("friendly_name") or ""
+        items.append(item)
+    return items, int(total)
+
+
 def build_overview(conn, stale_after_seconds=900, now=None):
     """Сводка для KPI-карточек дашборда."""
     now_dt = parse_time(now) if now is not None else utc_now()
