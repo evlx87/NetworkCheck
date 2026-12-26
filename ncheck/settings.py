@@ -63,6 +63,14 @@ DEFAULT_CONFIG = {
         "auth_required": True,
         # Хранение записей журнала аудита в днях; 0 — не удалять.
         "audit_retention_days": 90,
+        # Rate limiting /api/* и регистрации (этап 4.2, R26): при
+        # превышении — 429 с заголовком Retry-After.
+        "rate_limit_enabled": True,
+        "api_rate_limit_per_minute": 300,
+        "enroll_attempts": 10,
+        "enroll_window_minutes": 15,
+        # Срок жизни постоянного токена агента в днях; 0 — бессрочно.
+        "agent_token_ttl_days": 0,
     },
     "retention": {
         "known_retention_days": 90,
@@ -186,6 +194,21 @@ def _apply_env(cfg):
         ),
         "NCHECK_SERVER_REPORT_HISTORY_LIMIT": (
             ("server", "report_history_limit"), int
+        ),
+        "NCHECK_SERVER_RATE_LIMIT_ENABLED": (
+            ("server", "rate_limit_enabled"), _to_bool
+        ),
+        "NCHECK_SERVER_API_RATE_LIMIT_PER_MIN": (
+            ("server", "api_rate_limit_per_minute"), int
+        ),
+        "NCHECK_SERVER_ENROLL_ATTEMPTS": (
+            ("server", "enroll_attempts"), int
+        ),
+        "NCHECK_SERVER_ENROLL_WINDOW_MINUTES": (
+            ("server", "enroll_window_minutes"), int
+        ),
+        "NCHECK_SERVER_AGENT_TOKEN_TTL_DAYS": (
+            ("server", "agent_token_ttl_days"), int
         ),
 
         "NCHECK_RETENTION_DAYS": (("retention", "known_retention_days"), int),
