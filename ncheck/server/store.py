@@ -19,6 +19,7 @@ from ncheck.agent_schema import (
     validate_report_payload,
 )
 from ncheck.config import STATUS_OCCUPIED
+from ncheck.server import auth
 from ncheck.timeutil import iso_utc, parse_time, utc_now
 
 
@@ -70,8 +71,10 @@ CREATE INDEX IF NOT EXISTS idx_agent_reports_agent
 # Версия серверной части схемы хранится отдельно от клиентской: обе живут
 # в одном файле SQLite, а PRAGMA user_version одна на базу. Поэтому серверная
 # версия лежит в таблице schema_meta с ключом 'server'.
+# v2 (этап 4.1): API-ключи RBAC и журнал аудита (ncheck/server/auth.py).
 SERVER_MIGRATIONS = (
     (1, SERVER_SCHEMA),
+    (2, auth.AUTH_SCHEMA),
 )
 
 # Актуальная версия серверной схемы.
@@ -94,7 +97,8 @@ def _has_server_tables(conn):
     row = conn.execute(
         "SELECT COUNT(*) FROM sqlite_master"
         " WHERE type = 'table' AND name IN ("
-        "'agents', 'agent_reports', 'agent_enrollment_tokens')"
+        "'agents', 'agent_reports', 'agent_enrollment_tokens',"
+        " 'api_keys', 'audit_log')"
     ).fetchone()
     return bool(row and row[0])
 

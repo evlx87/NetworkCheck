@@ -6,16 +6,30 @@ import logging
 from datetime import datetime, timezone
 from pathlib import Path
 
-from flask import Flask, Response, jsonify, request
+from flask import Flask, Response, g, jsonify, request
 
 from ncheck import __version__, reports
 from ncheck.agent_schema import ReportValidationError
 from ncheck import settings
-from ncheck.server import store
+from ncheck.server import auth, store
 
 
 logger = logging.getLogger(__name__)
 _DASHBOARD_FILE = Path(__file__).resolve().parent.parent / "web" / "dashboard.html"
+
+# Этап 4.1 (R26): пути API без аутентификации. Дашборд-страница (/)
+# остаётся публичной оболочкой — данные она берёт из защищённых /api/*.
+# Пути агентов (/api/v1/agents/*) аутентифицируются собственными
+# токенами агентов (enroll/report), ключи RBAC к ним не относятся.
+PUBLIC_API_PATHS = frozenset({"/api/health"})
+AGENT_API_PREFIX = "/api/v1/agents/"
+
+# Минимальная роль для префиксов путей (иначе — viewer). Экспорт и
+# журнал аудита — самые «тяжёлые/чувствительные» чтения.
+ROLE_BY_PATH_PREFIX = (
+    ("/api/audit", "admin"),
+    ("/api/export/", "operator"),
+)
 
 
 def _error(message, status):
@@ -31,18 +45,34 @@ def _bearer_token():
 
 
 def create_app(db_path=None, stale_after_seconds=None,
-               history_limit=None, dashboard_path=None):
-    """Создаёт приложение. Для тестов можно передать временный путь БД."""
+               history_limit=None, dashboard_path=None,
+               auth_required=None):
+    """Создаёт приложение. Для тестов можно передать временный путь БД.
+
+    ``auth_required`` — обязательна ли аутентификация /api/* ключами RBAC
+    (этап 4.1). None — брать из конфигурации ``server.auth_required``.
+    """
     if stale_after_seconds is None:
         stale_after_seconds = settings.get("server.agent_stale_after_seconds")
     if history_limit is None:
         history_limit = settings.get("server.report_history_limit")
+    if auth_required is None:
+        auth_required = bool(settings.get("server.auth_required"))
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = 1024 * 1024
     app.config["JSON_AS_ASCII"] = False
 
     store_path = str(db_path or settings.get("storage.database"))
     store.init_server_db(store_path)
+
+    # Retention журнала аудита (этап 4.1): чистим при старте приложения.
+    retention_days = settings.get("server.audit_retention_days")
+    if retention_days:
+        _conn = store.get_server_connection(store_path)
+        try:
+            auth.prune_audit(_conn, retention_days)
+        finally:
+            _conn.close()
     dashboard_file = Path(dashboard_path or _DASHBOARD_FILE)
 
     def connect():
@@ -64,6 +94,63 @@ def create_app(db_path=None, stale_after_seconds=None,
             "img-src 'self' data:; frame-ancestors 'none'",
         )
         return response
+
+    def _audit(actor, action, details="", ip=""):
+        """Запись аудита без падения основного запроса при ошибке БД."""
+        conn = connect()
+        try:
+            auth.record_audit(conn, actor=actor, action=action,
+                              details=details, ip=ip)
+        except Exception:
+            logger.exception("Журнал аудита: не удалось записать %s", action)
+        finally:
+            conn.close()
+
+    def _min_role_for(path):
+        for prefix, role in ROLE_BY_PATH_PREFIX:
+            if path.startswith(prefix):
+                return role
+        return "viewer"
+
+    @app.before_request
+    def require_api_key():
+        """Аутентификация /api/* API-ключами RBAC (этап 4.1, R26).
+
+        Без ключа или с неизвестным/истёкшим/отозванным — 401; с ключом
+        недостаточной роли — 403. Неудачи пишутся в журнал аудита.
+        """
+        if not auth_required:
+            return None
+        path = request.path
+        if not path.startswith("/api/"):
+            return None  # дашборд и статика — публичная оболочка
+        if path in PUBLIC_API_PATHS or path.startswith(AGENT_API_PREFIX):
+            return None
+        remote_ip = request.remote_addr or ""
+        token = _bearer_token()
+        conn = connect()
+        try:
+            key_row = auth.authenticate_api_key(conn, token)
+        finally:
+            conn.close()
+        if key_row is None:
+            _audit(actor=(token or "")[:16], action="auth_failed",
+                   details=f"{request.method} {path}", ip=remote_ip)
+            return _error(
+                "Требуется аутентификация: укажите выпущенный API-ключ "
+                "в заголовке Authorization: Bearer <ключ>", 401
+            )
+        required = _min_role_for(path)
+        if not auth.role_at_least(key_row["role"], required):
+            _audit(actor=key_row["label"] or key_row["role"],
+                   action="access_denied",
+                   details=f"{request.method} {path} needs {required}",
+                   ip=remote_ip)
+            return _error(
+                f"Недостаточно прав: для запроса нужна роль {required}", 403
+            )
+        g.api_key = key_row
+        return None
 
     @app.get("/")
     def dashboard():
@@ -218,6 +305,12 @@ def create_app(db_path=None, stale_after_seconds=None,
         response.headers["Content-Disposition"] = (
             f'attachment; filename="{filename}"'
         )
+        actor = ""
+        key_row = getattr(g, "api_key", None)
+        if key_row is not None:
+            actor = key_row["label"] or key_row["role"]
+        _audit(actor=actor, action=f"export_{base_name}",
+               details=f"format={fmt}", ip=request.remote_addr or "")
         return response
 
     @app.get("/api/export/devices")
@@ -259,6 +352,24 @@ def create_app(db_path=None, stale_after_seconds=None,
             return _export_response(
                 items, reports.EXPORT_EVENT_COLUMNS, "events"
             )
+        finally:
+            conn.close()
+
+    @app.get("/api/audit")
+    def audit():
+        """Журнал аудита действий (только роль admin, этап 4.1)."""
+        conn = connect()
+        try:
+            try:
+                limit, offset = store.clamp_page_limit(
+                    request.args.get("limit") or store.DEFAULT_PAGE_LIMIT,
+                    request.args.get("offset") or 0,
+                )
+            except ValueError as exc:
+                return _error(str(exc), 400)
+            items, total = auth.query_audit(conn, limit=limit, offset=offset)
+            return jsonify({"items": items, "total": total,
+                            "limit": limit, "offset": offset})
         finally:
             conn.close()
 

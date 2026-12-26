@@ -155,6 +155,44 @@ ncheck-agent enroll --server-url http://<IP-сервера>:8080 --token <ТОК
 ncheck-agent run --interval 300
 ```
 
+### Аутентификация API и роли (RBAC)
+
+Чтение сервера (`/api/*`, кроме `/api/health` и эндпоинтов агентов
+`/api/v1/agents/*`) требует API-ключ (этап 4.1). Ключи выпускаются на
+сервере и показываются один раз — в БД хранится только их SHA-256-хеш:
+
+```bash
+ncheck-server key create --role admin --label "консоль админа"
+ncheck-server key create --role viewer --label "дашборд склада" --expires-days 90
+ncheck-server key list
+ncheck-server key revoke 3
+```
+
+Роли (уровни доступа растут: viewer < operator < admin):
+
+| Роль | Что может |
+|---|---|
+| `viewer` | чтение устройств, агентов, сканов, событий и сводки |
+| `operator` | viewer + выгрузка данных (`/api/export/*`) |
+| `admin` | operator + журнал аудита (`/api/audit`) |
+
+Ключ передаётся заголовком `Authorization: Bearer nk_...`. Без ключа
+API отвечает 401, с недостаточной ролью — 403. Неудачные
+аутентификации, выпуск/отзыв ключей и экспорты пишутся в журнал
+аудита; срок хранения — `server.audit_retention_days` (по умолчанию
+90 дней, 0 — не удалять).
+
+В веб-дашборде ключ указывается в поле сверху (хранится в
+localStorage браузера этого компьютера). Токены агентов (`enr_`/`agnt_`)
+— отдельный контур регистрации и отчётов, к ключам RBAC не относятся.
+
+Отключить аутентификацию можно только в доверенной локальной сети:
+
+```toml
+[server]
+auth_required = false
+```
+
 ### Уведомления о событиях сети
 
 Сетевые события (конфликты IP, новые устройства, уход в offline) пишутся
@@ -416,6 +454,8 @@ enrich_max_concurrent = 32
 | `NCHECK_KNOWN_FILE` | `storage.known_devices_file` |
 | `NCHECK_LOGS_DIR` | `storage.logs_dir` |
 | `NCHECK_DB` | `storage.database` |
+| `NCHECK_SERVER_AUTH_REQUIRED` | `server.auth_required` |
+| `NCHECK_SERVER_AUDIT_RETENTION_DAYS` | `server.audit_retention_days` |
 | `NCHECK_DEFAULT_REPORT` | `reports.default_excel` |
 | `NCHECK_RETENTION_DAYS` | `retention.known_retention_days` |
 | `NCHECK_NOTIFY_ENABLED` | `notifications.enabled` |
@@ -594,8 +634,8 @@ NetworkCheck/
 # Быстрая проверка синтаксиса
 .venv/bin/python -m compileall -q ncheck tests
 
-# Регрессионные тесты (сейчас 40)
-.venv/bin/python -m unittest discover -s tests -v
+# Тесты (pytest + покрытие; сейчас 155 тестов)
+.venv/bin/python -m pytest --cov=ncheck --cov-report=term-missing
 
 # Статический анализ (нужен ruff: pip install -e ".[dev]")
 .venv/bin/ruff check ncheck tests
@@ -606,9 +646,9 @@ for module in classifier state reports db utils discovery enrichment inspect dia
 done
 ```
 
-Регрессионные тесты используют временные файлы/БД и mock-сеть; они проверяют конфигурацию, HostLens API, таймауты сокетов, очистку реестра, статистику истории, подсчёт offline, экранирование HTML, CLI, логирование (чистота `stdout` библиотеки, `assertLogs`, `--log`, идемпотентность настройки), UID в SQLite, а также время: запись UTC с `+00:00` в снимке, инспекции, БД и серверном хранилище, разбор naive/aware в `timeutil.parse_time`, retention реестра и идемпотентную миграцию `db fix-time`. При добавлении функциональности желательно добавлять тест в `tests/` и запускать все проверки.
+Тесты используют временные файлы/БД и mock-сеть; они проверяют конфигурацию, HostLens API, таймауты сокетов, очистку реестра, статистику истории, подсчёт offline, экранирование HTML, CLI, логирование (чистота `stdout` библиотеки, `assertLogs`, `--log`, идемпотентность настройки), UID в SQLite, время (UTC с `+00:00`, naive/aware в `timeutil.parse_time`, retention, миграция `db fix-time`), миграции схемы клиент/сервер, пагинацию и фильтры API, web-UI и статический снимок, доставку уведомлений с дедупликацией, экспорт CSV/JSON/XLSX, мультиподсети, IPv6-обнаружение и аутентификацию API с ролями RBAC и журналом аудита. При добавлении функциональности желательно добавлять тест в `tests/` и запускать все проверки.
 
-Непрерывная интеграция описана в `.github/workflows/ci.yml` (GitHub Actions): Linux-матрица Python 3.11, 3.12 и 3.13 плюс job на windows-latest с Python 3.12. CI выполняет `compileall`, `unittest`, `ruff check` и smoke-проверку `--version` всех трёх точек входа и `python -m ncheck --version`.
+Непрерывная интеграция описана в `.github/workflows/ci.yml` (GitHub Actions): Linux-матрица Python 3.11, 3.12 и 3.13 плюс job на windows-latest с Python 3.12. CI выполняет `compileall`, `pytest --cov` (XML-отчёт покрытия загружается артефактом), `ruff check` и smoke-проверку `--version` всех трёх точек входа и `python -m ncheck --version`.
 
 Структура зависимостей: `settings.py` — единственный владелец конфигурации, `config.py` — ленивый фасад (настройки читаются при обращении, импорт без сайд-эффектов); `scanner.py` не импортирует `cli.py`; `cli.py` — единственный общий оркестратор пользовательского сценария и вызывает `configure_logging()`; библиотечные модули только пишут в `logging`, а `print` в них остался лишь в самопроверках `__main__`. Для отчётов и SQLite используйте временные пути в тестах, не рабочий `ncheck.db`. Единый модуль времени — `ncheck/timeutil.py` (без print и логгера): им пользуются `db`, `scanner`, `inspect`, `state`, `assets` и `server/store`; серверные `store.utc_now/iso_utc/parse_time` — те же функции из `timeutil`.
 
