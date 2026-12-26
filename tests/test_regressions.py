@@ -1481,28 +1481,36 @@ class LoggingTests(unittest.TestCase):
     def test_configure_logging_writes_file_and_filters_by_level(self):
         with tempfile.TemporaryDirectory() as tmp:
             log_path = os.path.join(tmp, "scan.log")
-            with mock.patch("sys.stderr", new=io.StringIO()) as err:
-                logging_config.configure_logging(level=logging.INFO, log_file=log_path)
-                log = logging.getLogger("ncheck.test")
-                log.debug("debug-сообщение")
-                log.info("info-сообщение")
-                log.warning("warning-сообщение")
-                for handler in logging.getLogger("ncheck").handlers:
-                    handler.flush()
-                text = Path(log_path).read_text(encoding="utf-8")
+            try:
+                with mock.patch("sys.stderr", new=io.StringIO()) as err:
+                    logging_config.configure_logging(level=logging.INFO, log_file=log_path)
+                    log = logging.getLogger("ncheck.test")
+                    log.debug("debug-сообщение")
+                    log.info("info-сообщение")
+                    log.warning("warning-сообщение")
+                    for handler in logging.getLogger("ncheck").handlers:
+                        handler.flush()
+                    text = Path(log_path).read_text(encoding="utf-8")
 
-                self.assertNotIn("debug-сообщение", text)
-                self.assertIn("info-сообщение", text)
-                self.assertIn("warning-сообщение", text)
-                self.assertIn("ncheck.test", text)
-                self.assertNotIn("debug-сообщение", err.getvalue())
-                self.assertIn("info-сообщение", err.getvalue())
+                    self.assertNotIn("debug-сообщение", text)
+                    self.assertIn("info-сообщение", text)
+                    self.assertIn("warning-сообщение", text)
+                    self.assertIn("ncheck.test", text)
+                    self.assertNotIn("debug-сообщение", err.getvalue())
+                    self.assertIn("info-сообщение", err.getvalue())
 
-                logging_config.configure_logging(level=logging.DEBUG, log_file=log_path)
-                log.debug("debug-теперь-виден")
-                for handler in logging.getLogger("ncheck").handlers:
-                    handler.flush()
-                self.assertIn("debug-теперь-виден", Path(log_path).read_text(encoding="utf-8"))
+                    logging_config.configure_logging(level=logging.DEBUG, log_file=log_path)
+                    log.debug("debug-теперь-виден")
+                    for handler in logging.getLogger("ncheck").handlers:
+                        handler.flush()
+                    self.assertIn("debug-теперь-виден", Path(log_path).read_text(encoding="utf-8"))
+            finally:
+                # На Windows открытый FileHandler удерживает scan.log, и
+                # TemporaryDirectory.__exit__ не может удалить каталог
+                # (WinError 32). tearDown с reset_logging вызывается слишком
+                # поздно — уже после удаления временного каталога, поэтому
+                # закрываем обработчики здесь, до выхода из with.
+                logging_config.reset_logging()
 
     def test_repeated_configure_does_not_duplicate_handlers(self):
         logging_config.configure_logging(level=logging.INFO)
@@ -1529,18 +1537,23 @@ class LoggingTests(unittest.TestCase):
     def test_setup_logging_creates_log_file_and_routes_records(self):
         with tempfile.TemporaryDirectory() as tmp:
             log_path = os.path.join(tmp, "logs", "scan.log")
-            with mock.patch("sys.stderr", new=io.StringIO()) as err:
-                returned = cli._setup_logging(log_path, level=logging.INFO)
-                logging.getLogger("ncheck.scanner").info("сообщение-в-файл")
-                for handler in logging.getLogger("ncheck").handlers:
-                    handler.flush()
+            try:
+                with mock.patch("sys.stderr", new=io.StringIO()) as err:
+                    returned = cli._setup_logging(log_path, level=logging.INFO)
+                    logging.getLogger("ncheck.scanner").info("сообщение-в-файл")
+                    for handler in logging.getLogger("ncheck").handlers:
+                        handler.flush()
 
-            self.assertEqual(returned, log_path)
-            self.assertIn("сообщение-в-файл", Path(log_path).read_text(encoding="utf-8"))
-            self.assertIn("сообщение-в-файл", err.getvalue())
-            # Tee удалён: stdout/stderr — обычные потоки, не подменяются.
-            self.assertFalse(hasattr(cli, "Tee"))
-            self.assertFalse(hasattr(__import__("ncheck.utils", fromlist=["x"]), "Tee"))
+                self.assertEqual(returned, log_path)
+                self.assertIn("сообщение-в-файл", Path(log_path).read_text(encoding="utf-8"))
+                self.assertIn("сообщение-в-файл", err.getvalue())
+                # Tee удалён: stdout/stderr — обычные потоки, не подменяются.
+                self.assertFalse(hasattr(cli, "Tee"))
+                self.assertFalse(hasattr(__import__("ncheck.utils", fromlist=["x"]), "Tee"))
+            finally:
+                # См. комментарий в test_configure_logging_writes_file_and_filters_by_level:
+                # закрываем FileHandler до удаления временного каталога (Windows).
+                logging_config.reset_logging()
 
     def test_setup_logging_reports_unopenable_file(self):
         with tempfile.TemporaryDirectory() as tmp:
