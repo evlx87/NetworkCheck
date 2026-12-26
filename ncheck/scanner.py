@@ -211,6 +211,9 @@ def build_snapshot(subnet, known_devices, enrich_mode=None,
         # --- Фаза 3b: баннеры ---
         logger.info("Фаза 3b: Сбор баннеров, TLS, SSDP, TTL")
         t0 = time.time()
+        # Индекс ip -> устройство: фазы 3b/3c достают устройство за O(1)
+        # вместо линейного прохода по online_devices на каждый результат (R16).
+        by_ip = {d["ip"]: d for d in online_devices}
 
         def _gather(dev):
             return dev["ip"], gather_banners(
@@ -219,10 +222,7 @@ def build_snapshot(subnet, known_devices, enrich_mode=None,
 
         with ThreadPoolExecutor(max_workers=20) as ex:
             for ip, banners in ex.map(_gather, online_devices):
-                for dev in online_devices:
-                    if dev["ip"] == ip:
-                        dev["banners"] = banners
-                        break
+                by_ip[ip]["banners"] = banners
 
         n_http = sum(1 for d in online_devices
                      if d.get("banners", {}).get("http"))
@@ -254,19 +254,16 @@ def build_snapshot(subnet, known_devices, enrich_mode=None,
 
         with ThreadPoolExecutor(max_workers=20) as ex:
             for ip, extra in ex.map(_snmp_smb_llmnr, online_devices):
-                for dev in online_devices:
-                    if dev["ip"] != ip:
-                        continue
-                    if extra["snmp"]:
-                        dev["snmp"] = extra["snmp"]
-                    if extra["smb"]:
-                        dev["smb"] = extra["smb"]
-                    if extra["llmnr"] and not dev.get("hostname"):
-                        dev["hostname"] = extra["llmnr"]
-                    if (extra["smb"] and extra["smb"].get("server_name")
-                            and not dev.get("hostname")):
-                        dev["hostname"] = extra["smb"]["server_name"]
-                    break
+                dev = by_ip[ip]
+                if extra["snmp"]:
+                    dev["snmp"] = extra["snmp"]
+                if extra["smb"]:
+                    dev["smb"] = extra["smb"]
+                if extra["llmnr"] and not dev.get("hostname"):
+                    dev["hostname"] = extra["llmnr"]
+                if (extra["smb"] and extra["smb"].get("server_name")
+                        and not dev.get("hostname")):
+                    dev["hostname"] = extra["smb"]["server_name"]
 
         n_snmp = sum(1 for d in online_devices if d.get("snmp"))
         n_smb  = sum(1 for d in online_devices if d.get("smb"))

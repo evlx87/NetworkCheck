@@ -1571,5 +1571,72 @@ class LoggingTests(unittest.TestCase):
             self.assertIn("Не удалось открыть лог-файл", err.getvalue())
 
 
+class ScannerPhaseResultTests(unittest.TestCase):
+    """Регресс подэтапа 2.3: состав результата фаз 3b/3c (риск R16).
+
+    Индекс ``by_ip`` должен назначать каждый результат зонда своему
+    устройству (поиск за O(1) вместо линейного прохода по online_devices).
+    """
+
+    def test_banners_snmp_llmnr_assigned_to_correct_devices(self):
+        arp = {
+            "192.168.0.10": ["AA:BB:CC:DD:EE:0A"],
+            "192.168.0.20": ["AA:BB:CC:DD:EE:14"],
+        }
+        ports_by_ip = {
+            "192.168.0.10": [{"port": 80, "service": "http"}],
+            "192.168.0.20": [],
+        }
+
+        def fake_enrich(ips, **kwargs):
+            return {ip: dict(EMPTY_PROFILE) for ip in ips}
+
+        def fake_gather_banners(ip, ports):
+            return {"http": f"banner-{ip}"}
+
+        def fake_snmp(ip):
+            return {"sysName": f"snmp-{ip}"}
+
+        def fake_llmnr(ip):
+            return f"llmnr-{ip}"
+
+        with mock.patch.object(scanner, "arp_scan", return_value=arp), \
+                mock.patch.object(scanner, "enrich_devices",
+                                  side_effect=fake_enrich), \
+                mock.patch.object(scanner, "is_wsl", return_value=False), \
+                mock.patch.object(scanner, "HAS_NMAP", True), \
+                mock.patch.object(scanner, "scan_ports_batch",
+                                  return_value=ports_by_ip), \
+                mock.patch.object(scanner, "gather_banners",
+                                  side_effect=fake_gather_banners), \
+                mock.patch.object(scanner, "HAS_SNMPGET", True), \
+                mock.patch.object(scanner, "snmp_probe",
+                                  side_effect=fake_snmp), \
+                mock.patch.object(scanner, "HAS_IMPACKET", False), \
+                mock.patch.object(scanner, "llmnr_probe",
+                                  side_effect=fake_llmnr), \
+                mock.patch.object(scanner, "classify_device",
+                                  return_value=(None, 0)):
+            with self.assertLogs("ncheck.scanner", level="INFO"):
+                _snapshot, online = scanner.build_snapshot(
+                    "192.168.0.0/24", {}, enable_ports=True,
+                    ports_range="80", nmap_args="-T4",
+                )
+
+        by_ip = {d["ip"]: d for d in online}
+        self.assertEqual(by_ip["192.168.0.10"]["banners"],
+                         {"http": "banner-192.168.0.10"})
+        self.assertEqual(by_ip["192.168.0.20"]["banners"],
+                         {"http": "banner-192.168.0.20"})
+        self.assertEqual(by_ip["192.168.0.10"]["snmp"],
+                         {"sysName": "snmp-192.168.0.10"})
+        self.assertEqual(by_ip["192.168.0.20"]["snmp"],
+                         {"sysName": "snmp-192.168.0.20"})
+        self.assertEqual(by_ip["192.168.0.10"]["hostname"],
+                         "llmnr-192.168.0.10")
+        self.assertEqual(by_ip["192.168.0.20"]["hostname"],
+                         "llmnr-192.168.0.20")
+
+
 if __name__ == "__main__":
     unittest.main()
