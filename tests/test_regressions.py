@@ -592,7 +592,8 @@ class TimeTests(unittest.TestCase):
         self.assertEqual(mac["first_seen"], stamp)
         self.assertEqual(event["event_type"], "IP_CONFLICT")
         self.assertEqual(event["ip"], "192.168.0.10")
-        # created_at события — момент записи в БД (UTC), а не timestamp снимка
+        # created_at конфликта — момент записи в БД (UTC), а не timestamp
+        # снимка: конфликт фиксируется фактическим сканом (этап 3.3).
         self.assertTrue(event["created_at"].endswith("+00:00"), event["created_at"])
         self.assertLessEqual(
             abs((timeutil.parse_time(event["created_at"]) - timeutil.utc_now()).total_seconds()),
@@ -885,7 +886,7 @@ class SchemaMigrationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "new.db")
             self.assertEqual(db.SCHEMA_VERSION, db.MIGRATIONS[-1][0])
-            self.assertEqual(db.init_db(path), [1])
+            self.assertEqual(db.init_db(path), [1, 2])
 
             conn = db.get_connection(path)
             try:
@@ -938,7 +939,7 @@ class SchemaMigrationTests(unittest.TestCase):
             finally:
                 conn.close()
 
-            self.assertEqual(db.init_db(path), [1])
+            self.assertEqual(db.init_db(path), [1, 2])
 
             backup = path + ".v0.bak"
             self.assertTrue(os.path.exists(backup))
@@ -975,7 +976,7 @@ class SchemaMigrationTests(unittest.TestCase):
                 conn.close()
 
     def test_step_migration_n_to_n_plus_one_keeps_data(self):
-        v2_sql = "\n".join((
+        v3_sql = "\n".join((
             "ALTER TABLE devices ADD COLUMN firmware TEXT DEFAULT '';",
             "CREATE TABLE IF NOT EXISTS device_notes (id INTEGER PRIMARY KEY, note TEXT);",
         ))
@@ -991,16 +992,16 @@ class SchemaMigrationTests(unittest.TestCase):
             finally:
                 conn.close()
 
-            with mock.patch.object(db, "MIGRATIONS", db.MIGRATIONS + ((2, v2_sql),)), \
-                    mock.patch.object(db, "SCHEMA_VERSION", 2):
-                self.assertEqual(db.init_db(path), [2])
+            with mock.patch.object(db, "MIGRATIONS", db.MIGRATIONS + ((3, v3_sql),)), \
+                    mock.patch.object(db, "SCHEMA_VERSION", 3):
+                self.assertEqual(db.init_db(path), [3])
                 self.assertEqual(db.init_db(path), [])
 
-            backup = path + ".v1.bak"
+            backup = path + ".v2.bak"
             self.assertTrue(os.path.exists(backup))
             conn = sqlite3.connect(backup)
             try:
-                self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 1)
+                self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 2)
                 self.assertIn("model", self._columns(conn, "devices"))
                 self.assertEqual(
                     conn.execute("SELECT hostname FROM devices").fetchone()[0], "host-10"
@@ -1010,7 +1011,7 @@ class SchemaMigrationTests(unittest.TestCase):
 
             conn = db.get_connection(path)
             try:
-                self.assertEqual(db.current_schema_version(conn), 2)
+                self.assertEqual(db.current_schema_version(conn), 3)
                 self.assertIn("model", self._columns(conn, "devices"))
                 self.assertIn("device_notes", self._tables(conn))
                 self.assertEqual(
@@ -1019,7 +1020,8 @@ class SchemaMigrationTests(unittest.TestCase):
             finally:
                 conn.close()
 
-            # Старый код (версия схемы 1) отказывается работать с базой версии 2.
+            # Старый код (версия схемы ниже 3) отказывается работать
+            # с базой версии 3.
             with self.assertRaises(db.SchemaVersionError):
                 db.init_db(path)
 
@@ -1041,14 +1043,14 @@ class SchemaMigrationTests(unittest.TestCase):
             finally:
                 conn.close()
 
-            with mock.patch.object(db, "MIGRATIONS", db.MIGRATIONS + ((2, broken_sql),)), \
-                    mock.patch.object(db, "SCHEMA_VERSION", 2):
+            with mock.patch.object(db, "MIGRATIONS", db.MIGRATIONS + ((3, broken_sql),)), \
+                    mock.patch.object(db, "SCHEMA_VERSION", 3):
                 with self.assertRaises(sqlite3.OperationalError):
                     db.init_db(path)
 
             conn = db.get_connection(path)
             try:
-                self.assertEqual(db.current_schema_version(conn), 1)
+                self.assertEqual(db.current_schema_version(conn), 2)
                 self.assertIn("notes", self._columns(conn, "devices"))
                 self.assertEqual(
                     conn.execute("SELECT hostname FROM devices").fetchone()[0], "host-10"
@@ -1057,12 +1059,12 @@ class SchemaMigrationTests(unittest.TestCase):
                 conn.close()
 
             # После исправления миграции обновление проходит штатно.
-            with mock.patch.object(db, "MIGRATIONS", db.MIGRATIONS + ((2, good_sql),)), \
-                    mock.patch.object(db, "SCHEMA_VERSION", 2):
-                self.assertEqual(db.init_db(path), [2])
+            with mock.patch.object(db, "MIGRATIONS", db.MIGRATIONS + ((3, good_sql),)), \
+                    mock.patch.object(db, "SCHEMA_VERSION", 3):
+                self.assertEqual(db.init_db(path), [3])
             conn = db.get_connection(path)
             try:
-                self.assertEqual(db.current_schema_version(conn), 2)
+                self.assertEqual(db.current_schema_version(conn), 3)
                 self.assertIn("notes", self._columns(conn, "devices"))
             finally:
                 conn.close()
@@ -1099,7 +1101,7 @@ class SchemaMigrationTests(unittest.TestCase):
             self.assertEqual(store.SERVER_SCHEMA_VERSION, store.SERVER_MIGRATIONS[-1][0])
             self.assertEqual(
                 store.init_server_db(path),
-                {"client": [1], "server": [1]},
+                {"client": [1, 2], "server": [1]},
             )
 
             conn = db.get_connection(path)

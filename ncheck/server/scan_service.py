@@ -2,6 +2,8 @@
 # -*- coding: utf-8 -*-
 """Фоновый сетевой скан, сохраняющий результат в общую базу и историю."""
 
+import logging
+
 from ncheck import settings
 from ncheck.db import (
     load_known_devices_from_db,
@@ -14,6 +16,8 @@ from ncheck.state import (
     cleanup_known_devices,
     update_known_devices,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def run_network_scan(
@@ -67,6 +71,20 @@ def run_network_scan(
     # выполняется при init_db (db.migrate_data_to_db). При ошибке БД данные
     # не трогаем.
     save_snapshot_to_db(snapshot, db_path=db_path, mode="server_scan")
+
+    # Уведомления по событиям (этап 3.3, R24): ошибки доставки не должны
+    # ронять скан — notify_pending_events их глотает и логирует.
+    try:
+        from ncheck.server import notifications
+        result = notifications.notify_pending_events(db_path)
+        if result["delivered"] or result["failed"]:
+            logger.info(
+                "Уведомления по событиям: обработано %d, доставлено %d, "
+                "ошибок %d",
+                result["events"], result["delivered"], result["failed"],
+            )
+    except Exception:
+        logger.exception("Не удалось разослать уведомления по событиям")
 
     if report_path:
         write_excel_report(snapshot, previous, report_path, len(known))

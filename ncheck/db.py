@@ -16,10 +16,11 @@ NetworkCheck — работа с базой данных SQLite.
 import json
 import logging
 import sqlite3
+from datetime import timedelta
 from pathlib import Path
 
 from ncheck import settings
-from ncheck.config import STATUS_OFFLINE, STATUS_OCCUPIED
+from ncheck.config import STATUS_CONFLICT, STATUS_OFFLINE, STATUS_OCCUPIED
 from ncheck.timeutil import iso_utc, now_iso, parse_time
 
 logger = logging.getLogger(__name__)
@@ -134,8 +135,22 @@ CREATE INDEX IF NOT EXISTS idx_scan_devices_ip
 # базовая схема; дальнейшие изменения добавляются новыми элементами. Операторы
 # идемпотентны (IF NOT EXISTS), поэтому база, созданная до появления
 # user_version, обновляется без потери данных.
+NOTIFICATION_SCHEMA = """
+CREATE TABLE IF NOT EXISTS notification_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+    channel TEXT NOT NULL,
+    sent_at TEXT NOT NULL,
+    UNIQUE(event_id, channel)
+);
+
+CREATE INDEX IF NOT EXISTS idx_notification_log_event
+    ON notification_log(event_id);
+"""
+
 MIGRATIONS = (
     (1, BASE_SCHEMA),
+    (2, NOTIFICATION_SCHEMA),
 )
 
 # Актуальная версия схемы. Хранится в PRAGMA user_version и равна версии
@@ -413,6 +428,52 @@ def _normalize_macs(macs):
     return normalized
 
 
+def record_event(conn, event_type, device_id=None, ip=None, details="",
+                 created_at=None, dedup_hours=None):
+    """Пишет событие в events с окном дедупликации (этап 3.3, R24).
+
+    Если событие того же типа для того же IP (или device_id, когда IP не
+    задан) уже записано в пределах ``dedup_hours`` (по умолчанию
+    ``notifications.dedup_window_hours``, 24 часа), новое событие не
+    пишется — повторные сканы не плодят одинаковые состояния в events.
+
+    Возвращает id записанного события или None, если сработала дедупликация.
+    """
+    if dedup_hours is None:
+        dedup_hours = settings.get("notifications.dedup_window_hours", 24)
+    ts = created_at or now_iso()
+    if dedup_hours is not None and float(dedup_hours) > 0:
+        try:
+            cutoff = iso_utc(
+                parse_time(ts) - timedelta(hours=float(dedup_hours))
+            )
+        except (TypeError, ValueError, OverflowError):
+            cutoff = None
+        if cutoff is not None:
+            if ip is not None:
+                duplicate = conn.execute(
+                    "SELECT id FROM events WHERE event_type = ? AND ip = ?"
+                    " AND created_at >= ? LIMIT 1",
+                    (event_type, ip, cutoff),
+                ).fetchone()
+            else:
+                duplicate = conn.execute(
+                    "SELECT id FROM events WHERE event_type = ?"
+                    " AND device_id = ? AND created_at >= ? LIMIT 1",
+                    (event_type, device_id, cutoff),
+                ).fetchone()
+            if duplicate is not None:
+                return None
+    cur = conn.execute(
+        """
+        INSERT INTO events (created_at, event_type, device_id, ip, details)
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        (ts, event_type, device_id, ip, details),
+    )
+    return cur.lastrowid
+
+
 def upsert_device(
     conn,
     ip,
@@ -591,7 +652,8 @@ def save_snapshot_to_db(snapshot, db_path=None, mode="scan"):
     • запись в scan_runs;
     • устройства в devices;
     • привязку устройств к скану в scan_devices;
-    • события конфликтов, если они есть.
+    • события в events: конфликты IP (с окном дедупликации), новые
+      устройства, уход в offline и возврат в сеть (этап 3.3, R24).
     """
     init_db(db_path)
 
@@ -600,6 +662,19 @@ def save_snapshot_to_db(snapshot, db_path=None, mode="scan"):
     try:
         ts = snapshot.get("timestamp") or now_iso()
         devices = snapshot.get("devices", [])
+        dedup_hours = settings.get("notifications.dedup_window_hours", 24)
+
+        # Предыдущий снимок нужен для событий жизненного цикла устройств
+        # (DEVICE_NEW / DEVICE_OFFLINE / DEVICE_ONLINE, этап 3.3, R24).
+        # Читается до вставки нового скана — это последний прошлый запуск.
+        previous = load_previous_snapshot_from_db(db_path)
+        prev_devices = {}
+        if previous:
+            prev_devices = {
+                d.get("ip", ""): d
+                for d in previous.get("devices", [])
+                if isinstance(d, dict)
+            }
 
         total_hosts = snapshot.get("total_hosts", 0)
         online_count = snapshot.get("online_count", 0)
@@ -668,24 +743,59 @@ def save_snapshot_to_db(snapshot, db_path=None, mode="scan"):
                 (run_id, device_id, ip, status, raw_json),
             )
 
+            # События жизненного цикла и конфликты (этап 3.3, R24).
+            is_online = status in (STATUS_OCCUPIED, STATUS_CONFLICT)
+            if previous is not None:
+                prev_dev = prev_devices.get(ip)
+                prev_online = bool(
+                    prev_dev
+                    and prev_dev.get("status")
+                    in (STATUS_OCCUPIED, STATUS_CONFLICT)
+                )
+                if prev_dev is None and is_online:
+                    record_event(
+                        conn, "DEVICE_NEW",
+                        device_id=device_id, ip=ip,
+                        details=json.dumps(
+                            {"hostname": dev.get("hostname", ""),
+                             "macs": macs},
+                            ensure_ascii=False,
+                        ),
+                        created_at=ts,
+                        dedup_hours=dedup_hours,
+                    )
+                elif prev_online and not is_online:
+                    record_event(
+                        conn, "DEVICE_OFFLINE",
+                        device_id=device_id, ip=ip,
+                        details=json.dumps(
+                            {"last_seen": prev_dev.get("last_seen", "")},
+                            ensure_ascii=False,
+                        ),
+                        created_at=ts,
+                        dedup_hours=dedup_hours,
+                    )
+                elif prev_dev is not None and not prev_online and is_online:
+                    record_event(
+                        conn, "DEVICE_ONLINE",
+                        device_id=device_id, ip=ip,
+                        details="",
+                        created_at=ts,
+                        dedup_hours=dedup_hours,
+                    )
+
             if dev.get("conflict"):
                 details = json.dumps(
                     {"macs": macs},
                     ensure_ascii=False,
                 )
 
-                conn.execute(
-                    """
-                    INSERT INTO events (
-                        created_at,
-                        event_type,
-                        device_id,
-                        ip,
-                        details
-                    )
-                    VALUES (?, ?, ?, ?, ?)
-                    """,
-                    (now_iso(), "IP_CONFLICT", device_id, ip, details),
+                # created_at не передаётся: конфликт фиксируется моментом
+                # записи в БД (прежний контракт, см. TimeTests).
+                record_event(
+                    conn, "IP_CONFLICT",
+                    device_id=device_id, ip=ip, details=details,
+                    dedup_hours=dedup_hours,
                 )
 
         conn.commit()

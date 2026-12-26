@@ -26,6 +26,10 @@ def build_parser():
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("init-db", help="Создать/обновить схему SQLite")
+    sub.add_parser(
+        "notify-test",
+        help="Отправить тестовое событие по настроенным каналам уведомлений",
+    )
 
     token = sub.add_parser(
         "token", help="Выпустить токен регистрации агента"
@@ -81,6 +85,51 @@ def main(argv=None):
         print(f"[+] Схема БД готова: {settings.get('storage.database')}")
         return 0
 
+    if args.command == "notify-test":
+        from ncheck.server import notifications
+        from ncheck.timeutil import now_iso
+
+        store.init_server_db()
+        problems = notifications.validate_config()
+        for problem in problems:
+            print(f"[!] {problem}")
+        if problems:
+            print("[!] Конфигурация уведомлений некорректна — "
+                  "исправьте [notifications] в config.toml")
+            return 1
+        cfg = notifications.get_settings()
+        if not cfg["enabled"]:
+            print("[i] Уведомления отключены (notifications.enabled = false)")
+            return 0
+        channels = notifications.iter_channels(cfg)
+        if not channels:
+            print("[i] Не настроен ни один канал: заполните webhook_url, "
+                  "smtp_* или telegram_* в [notifications]")
+            return 1
+        event = {
+            "id": 0,
+            "created_at": now_iso(),
+            "event_type": "DEVICE_NEW",
+            "device_id": None,
+            "ip": "192.0.2.1",
+            "details": "тестовое событие (ncheck-server notify-test)",
+            "hostname": "",
+            "friendly_name": "",
+        }
+        subject, text = notifications.build_message(event)
+        delivered = []
+        for channel, sender in channels:
+            try:
+                sender(event, subject, text)
+                delivered.append(channel)
+            except Exception as exc:
+                print(f"[!] Канал {channel}: {exc}")
+        if delivered:
+            print(f"[+] Тестовое событие доставлено: {', '.join(delivered)}")
+            return 0
+        print("[!] Ни один канал не доставил событие")
+        return 1
+
     if args.command == "token":
         store.init_server_db()
         conn = store.get_server_connection()
@@ -130,6 +179,11 @@ def main(argv=None):
         if bool(args.cert) != bool(args.key):
             parser.error("--cert и --key нужно указывать вместе")
         store.init_server_db()
+        # Валидация конфигурации уведомлений (этап 3.3): предупреждаем
+        # при старте, а не при первой доставке.
+        from ncheck.server import notifications
+        for problem in notifications.validate_config():
+            logger.warning("Конфигурация уведомлений: %s", problem)
         app = create_app(
             db_path=settings.get("storage.database"),
             stale_after_seconds=settings.get("server.agent_stale_after_seconds"),

@@ -327,11 +327,12 @@ agent/client.run_agent():
 - **Оценка:** 3–4 дня.
 - **Реализовано:** `dashboard.html` — единый источник живого UI и статического снимка: вкладки «Активы», «История сканов», «События/алерты», «Агенты»; серверные фильтры (q/status/sort у устройств, status у агентов и событий) и пагинация `{items,total,limit,offset}`; новый `/api/events` + `store.query_events` (LEFT JOIN с devices). `reports.write_html_dashboard` строит `build_dashboard_payload` и встраивает его в тот же шаблон (`window.NCHECK_EMBEDDED`, экранирование `<`, `>`, `&`, U+2028/2029). Тесты: `tests/test_web_ui.py` (9) + обновлены 2 регрессионных теста под новый снимок.
 
-**3.3. Уведомления**
+**3.3. Уведомления** — ✅ выполнено
 - Читать таблицу `events` (`IP_CONFLICT`, новые устройства, уход в offline); правила и каналы: webhook, e-mail (SMTP), Telegram; настройки в `config.toml`; дедупликация.
 - **Файлы:** новый `ncheck/server/notifications.py`, `ncheck/db.py`, `ncheck/server/scheduler.py`, `ncheck/settings.py`.
 - **Приёмка:** событие из скана доставляется в тестовый webhook; повторно не дублируется; конфиг валидируется.
 - **Оценка:** 2.5 дня.
+- **Реализовано:** новый `ncheck/server/notifications.py` (webhook POST JSON, SMTP, Telegram Bot API; `validate_config`, `build_message`, `notify_pending_events`); миграция схемы v2 — `notification_log` (UNIQUE(event_id, channel)); `db.record_event` с окном дедупликации (`notifications.dedup_window_hours`, по умолчанию 24 ч) и события жизненного цикла DEVICE_NEW/DEVICE_OFFLINE/DEVICE_ONLINE в `save_snapshot_to_db`; рассылка после скана в `scan_service.run_network_scan` (планировщик вызывает его же — `scheduler.py` не менялся); секция `[notifications]` в конфиге и переменные `NCHECK_NOTIFY_*`; `ncheck-server notify-test` и валидация конфига при `serve`. Тесты: `tests/test_notifications.py` (13, включая доставку в локальный webhook-сервер и повторную недоставку).
 
 **3.4. Экспорт из API**
 - CSV/JSON/XLSX для устройств/активов/событий с учётом фильтров.

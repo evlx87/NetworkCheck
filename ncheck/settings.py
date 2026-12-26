@@ -58,6 +58,30 @@ DEFAULT_CONFIG = {
     "retention": {
         "known_retention_days": 90,
     },
+    "notifications": {
+        # Доставка уведомлений о сетевых событиях (этап 3.3, R24).
+        "enabled": True,
+        # Типы событий для уведомления (таблица events).
+        "events": ["IP_CONFLICT", "DEVICE_NEW", "DEVICE_OFFLINE"],
+        # Окно дедупликации событий, часы: повторное то же состояние
+        # не создаёт новое событие чаще, чем раз в окно.
+        "dedup_window_hours": 24,
+        # Webhook: POST JSON на URL.
+        "webhook_url": "",
+        "webhook_timeout_seconds": 10,
+        # E-mail через SMTP.
+        "smtp_host": "",
+        "smtp_port": 587,
+        "smtp_user": "",
+        "smtp_password": "",
+        "smtp_from": "",
+        "smtp_to": "",
+        "smtp_starttls": True,
+        "smtp_ssl": False,
+        # Telegram Bot API.
+        "telegram_bot_token": "",
+        "telegram_chat_id": "",
+    },
     "limits": {
         "chunk_size": 64,
         "chunk_timeout": 1.0,
@@ -146,6 +170,22 @@ def _apply_env(cfg):
         ),
 
         "NCHECK_RETENTION_DAYS": (("retention", "known_retention_days"), int),
+
+        "NCHECK_NOTIFY_ENABLED": (("notifications", "enabled"), _to_bool),
+        "NCHECK_NOTIFY_WEBHOOK_URL": (("notifications", "webhook_url"), str),
+        "NCHECK_NOTIFY_DEDUP_HOURS": (
+            ("notifications", "dedup_window_hours"), float
+        ),
+        "NCHECK_NOTIFY_SMTP_HOST": (("notifications", "smtp_host"), str),
+        "NCHECK_NOTIFY_SMTP_PORT": (("notifications", "smtp_port"), int),
+        "NCHECK_NOTIFY_SMTP_FROM": (("notifications", "smtp_from"), str),
+        "NCHECK_NOTIFY_SMTP_TO": (("notifications", "smtp_to"), str),
+        "NCHECK_NOTIFY_TELEGRAM_TOKEN": (
+            ("notifications", "telegram_bot_token"), str
+        ),
+        "NCHECK_NOTIFY_TELEGRAM_CHAT": (
+            ("notifications", "telegram_chat_id"), str
+        ),
 
         "NCHECK_CHUNK_SIZE": (("limits", "chunk_size"), int),
         "NCHECK_CHUNK_TIMEOUT": (("limits", "chunk_timeout"), float),
