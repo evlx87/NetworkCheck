@@ -1,10 +1,10 @@
 # NetworkCheck — план развития
 
-> Составлено по состоянию репозитория на 2026-12-19; **актуализировано 2026-12-26** после слияния PR #1–#4 в `main`.
+> Составлено по состоянию репозитория на 2026-12-19; **актуализировано 2026-12-26** после слияния PR #1–#5 в `main`.
 > Версия в коде: `ncheck/__init__.py` → `2.1.0.dev1`; метаданные установленного пакета синхронизированы — `2.1.0.dev1` (R13 закрыт в Этапе 0).
-> Прогон тестов: `.venv/bin/python -m unittest discover -s tests -v` → **49 тестов, OK (~1.0 с)**; `ruff check .` → **0 замечаний** (полный набор PEP8 `E/W/F`, длина строки 100); `compileall` — OK.
+> Прогон тестов: `.venv/bin/python -m unittest discover -s tests -v` → **53 теста, OK (~1.0 с)**; `ruff check .` → **0 замечаний** (полный набор PEP8 `E/W/F`, длина строки 100); `compileall` — OK.
 > Git-репозиторий (`origin` → `git@github.com:evlx87/NetworkCheck.git`, ветка `main`, базовый коммит `d539e4d`). CI-пайплайн: `.github/workflows/ci.yml` (Linux 3.11–3.13 + Windows 3.12). Push настроен; изменения идут через pull request.
-> Слиянные PR: **#1** `fix/test-regressions` — корректные утверждения трёх регрессионных тестов; **#2** `feature/pep8` — полное соответствие PEP8 (ruff `E/W/F`); **#3** `feature/project-structure` — удалён `run.py`, единая точка входа `ncheck`, README; **#4** `feature/deploy-ubuntu` — `deploy/setup_ubuntu.sh` (развёртывание на Ubuntu Server, systemd).
+> Слиянные PR: **#1** `fix/test-regressions` — корректные утверждения трёх регрессионных тестов; **#2** `feature/pep8` — полное соответствие PEP8 (ruff `E/W/F`); **#3** `feature/project-structure` — удалён `run.py`, единая точка входа `ncheck`, README; **#4** `feature/deploy-ubuntu` — `deploy/setup_ubuntu.sh` (развёртывание на Ubuntu Server, systemd); **#5** `chore/plan-sync-agent-extra` — синхронизация UPDATE_PLAN.md и фикс extras `[agent]` (requests).
 
 ---
 
@@ -17,7 +17,7 @@ NetworkCheck — это сканер локальной сети с инвент
 - **Сервер** (`ncheck-server`): Flask-приложение, REST API, дашборд `ncheck/web/dashboard.html`, планировщик периодических сканов.
 - **Агент** (`ncheck-agent`): сбор инвентаря Linux/Windows, привязка к серверу, периодическая отправка отчётов.
 
-Это работоспособный продукт для энтузиаста/небольшой сети, но в нём накопился заметный технический долг: мёртвый legacy-каталог `server/`, двойное хранение состояния (JSON + SQLite), naive/aware-время в одной БД, отсутствие миграций, `print` вместо логирования, последовательное обогащение, смесь языков/статусов в данных. Дальнейшее развитие без стабилизации будет умножать расходы на поддержку. На 1.4 закрыты логирование, ленивый конфиг и наивное время (все метки, которые пишет библиотека, — UTC с `+00:00`). После составления плана закрыты также: миграции схемы (1.5), статусы-коды с локализацией (1.6), WSGI через waitress (4.4), полное соответствие PEP8, чистка структуры и удаление `run.py` (R25), скрипт развёртывания на Ubuntu Server (R22, частично).
+Это работоспособный продукт для энтузиаста/небольшой сети, но в нём накопился заметный технический долг: мёртвый legacy-каталог `server/`, двойное хранение состояния (JSON + SQLite), naive/aware-время в одной БД, отсутствие миграций, `print` вместо логирования, последовательное обогащение, смесь языков/статусов в данных. Дальнейшее развитие без стабилизации будет умножать расходы на поддержку. На 1.4 закрыты логирование, ленивый конфиг и наивное время (все метки, которые пишет библиотека, — UTC с `+00:00`). После составления плана закрыты также: миграции схемы (1.5), статусы-коды с локализацией (1.6), WSGI через waitress (4.4), полное соответствие PEP8, чистка структуры и удаление `run.py` (R25), скрипт развёртывания на Ubuntu Server (R22, частично), единый источник истины SQLite (1.3 — все P0 закрыты).
 
 ### 1.1. Карта модулей
 
@@ -50,7 +50,7 @@ NetworkCheck — это сканер локальной сети с инвент
 |---|---|---|---|
 | `ncheck/server/` | `store.py` (476), `app.py` (204), `cli.py` (177), `scan_service.py` (68), `scheduler.py` (49) | Flask API, SQLite сервера, планировщик, серверный скан | `app.run` в проде, нет пагинации/auth чтения, `unsafe-inline` CSP; время из общего `timeutil` |
 | `ncheck/agent/` | `client.py` (193), `cli.py` (126), `collector.py` (472) | агент: сбор инвентаря, enroll, периодическая отправка | ок |
-| `tests/` | `tests/test_regressions.py` | 49 юнит-тестов (unittest), включая `LoggingTests`, `TimeTests`, `SchemaMigrationTests` | узкое покрытие, только регрессии |
+| `tests/` | `tests/test_regressions.py` | 53 юнит-теста (unittest), включая `LoggingTests`, `TimeTests`, `SchemaMigrationTests`, `DbSourceTests` | узкое покрытие, только регрессии |
 | **`server/` (корень)** | ~15 файлов | **legacy-прототип на FastAPI/SQLAlchemy/Alembic/Celery/Redis/Mongo/MySQL** | **нерабочий, импорт падает; удалить** |
 
 ### 1.2. Потоки данных
@@ -109,12 +109,12 @@ agent/client.run_agent():
 ## 2. Сильные стороны (что сохраняем и развиваем)
 
 1. **Реальная функциональность end-to-end**: скан → хранение → отчёты → сервер → агент → дашборд; продукт можно показывать и использовать уже сейчас.
-2. **Хорошая производственная база тестов**: 49 регрессионных тестов покрывают критические инварианты (hostlens-режимы, SSDP, таймауты сокетов, экранирование HTML, таймлайн, offline только своей подсети, aware/naive и `max_entries` в state, uid при смене MAC, `--show-config`, проброс аргументов CLI, логирование: чистота stdout, `assertLogs`, `--log`, идемпотентность настройки, время: UTC-запись `now_iso`/`iso_utc`, `parse_time` naive/aware, retention, миграция `fix-time` и её идемпотентность, миграции схемы `user_version`/`db upgrade`/`db status`).
+2. **Хорошая производственная база тестов**: 53 регрессионных теста покрывают критические инварианты (hostlens-режимы, SSDP, таймауты сокетов, экранирование HTML, таймлайн, offline только своей подсети, aware/naive и `max_entries` в state, uid при смене MAC, `--show-config`, проброс аргументов CLI, логирование: чистота stdout, `assertLogs`, `--log`, идемпотентность настройки, время: UTC-запись `now_iso`/`iso_utc`, `parse_time` naive/aware, retention, миграция `fix-time` и её идемпотентность, миграции схемы `user_version`/`db upgrade`/`db status`, реестр и история из SQLite (1.3)).
 3. **Единая конфигурация** `config.toml` + env + дефолты (`settings.py`), понятный `config.toml.example`.
 4. **Опциональность внешних зависимостей**: `scapy`, `nmap`, `hostlens`, `impacket`, `mac-vendor-lookup`, `zeroconf`, `snmpget` подключаются мягко — без них сканер не падает.
 5. **Безопасность заложена в сервере**: enroll-токены хранятся в виде SHA-256-хэша, сырой токен выдаётся один раз; атомарная запись состояния агента (0600/0700); WAL и `busy_timeout` в SQLite; security-заголовки; лимит тела запроса 1 МБ; проверка IPv4; retention.
 6. **Автономные отчёты**: Excel с несколькими листами и SVG-диаграммами, JSON, самодостаточный HTML без внешних CDN.
-7. **Хорошая документация**: README (494 строки) описывает установку, CLI, БД, архитектуру, ограничения и направления развития.
+7. **Хорошая документация**: README (593 строк) описывает установку, CLI, БД, архитектуру, ограничения и направления развития.
 8. **Чёткое разделение зависимостей по ролям**: сканер, сервер, агент — разные точки входа и разные потребности (агент обходится `requests` + `platformdirs`).
 9. **Продуманная валидация** отчётов агента (ручная, с явными ошибками `ReportValidationError`).
 10. **Аккуратные мелочи**: `platformdirs` для путей состояния агента, signal handler, чанки ARP, прогресс-бар, классификатор эвристик, `diagnose` для WSL.
@@ -131,7 +131,7 @@ agent/client.run_agent():
 |---|---|---|---|
 | R1 | ~~**Нет git-репозитория**~~ **Решено в Этапе 0**: репозиторий есть, базовый коммит `d539e4d`, CI добавлен | корень | история, ветки, откат, code review обеспечены |
 | R2 | ~~**Legacy-каталог `server/`**~~ **Решено в Этапе 0**: каталог удалён через `git rm -r server/` (ранее — нерабочий FastAPI/SQLAlchemy/Alembic/Celery-прототип, конфликтовал с `ncheck/server/`) | `server/` | путал новичков, конфликтовал с `ncheck/server/`, тянул тяжёлый стек в репозиторий |
-| R3 | **Двойное хранение состояния**: `known_devices.json` пишется параллельно с SQLite (`update_known_devices` + `save_snapshot_to_db`), при сбое одного из них данные расходятся. Частично снято: `scan_history.json` больше не пишется из скана (история — только SQLite); есть `ncheck db migrate` для перевода реестра в БД | `ncheck/server/scan_service.py`, `ncheck/cli.py`, `ncheck/state.py`, `ncheck/db.py` | расхождение данных, баги сравнения, рост сложности |
+| R3 | ~~**Двойное хранение состояния**~~ **Решено (этап 1.3)**: реестр и история сканов читаются из SQLite (`db.load_known_devices_from_db`, `db.load_previous_snapshot_from_db`, `db.load_history_from_db`); JSON-реестр и JSON-история — только для миграции (`db.migrate_data_to_db` при инициализации БД, `ncheck db migrate`) | `ncheck/db.py`, `ncheck/cli.py`, `ncheck/server/scan_service.py`, `ncheck/state.py` | — |
 | R4 | ~~**Смешение naive/aware времени**~~ **Решено в 1.4**: единый `ncheck/timeutil.py`; `db`, `scanner`, `inspect`, `assets` и `server/store` пишут UTC с `+00:00`; `events.created_at` заполняется явно; retention реестра трактует старые naive-записи как локальные; существующие БД переводятся `ncheck db fix-time` | `ncheck/timeutil.py`, `ncheck/db.py`, `ncheck/scanner.py`, `ncheck/inspect.py`, `ncheck/state.py`, `ncheck/server/store.py`, `ncheck/admin_cli.py` | — |
 | R5 | ~~**Нет миграций схемы**~~ **Решено (commit `f3288cd`)**: `MIGRATIONS` + `PRAGMA user_version` в `ncheck/db.py`; серверная версия — в таблице `schema_meta` (`ncheck/server/store.py`); CLI: `ncheck db upgrade`, `ncheck db status`; тесты `SchemaMigrationTests` | `ncheck/db.py`, `ncheck/server/store.py`, `ncheck/admin_cli.py` | — |
 | R6 | ~~**В основном CLI нет `--version`**~~ **Решено в Этапе 0**: добавлен `--version` (`%(prog)s {__version__}`), покрыт тестом; все три entrypoint печатают `2.1.0.dev1` | `ncheck/cli.py` | скрипты и README согласованы |
@@ -156,7 +156,7 @@ agent/client.run_agent():
 
 | ID | Проблема | Где | Влияние |
 |---|---|---|---|
-| R18 | **Тесты только в `tests/test_regressions.py`** (49 шт., unittest); нет pytest, coverage, mypy. CI и ruff уже есть: workflow на push/PR, ruff с полным PEP8-набором `E/W/F` | `tests/`, `pyproject.toml` | узкое покрытие; регрессии ловятся поздно |
+| R18 | **Тесты только в `tests/test_regressions.py`** (53 шт., unittest); нет pytest, coverage, mypy. CI и ruff уже есть: workflow на push/PR, ruff с полным PEP8-набором `E/W/F` | `tests/`, `pyproject.toml` | узкое покрытие; регрессии ловятся поздно |
 | R19 | **Базовые зависимости — `requirements.txt` (64 строки)** со всеми транзитивными зависимостями; extras `[server]`/`[agent]`/`[dev]` введены (commit `9d627de`, waitress вынесен из базы), но ядро по-прежнему ставит весь стек сразу | `requirements.txt`, `pyproject.toml` | тяжёлая установка, неясные границы ролей |
 | R20 | **Похоже неиспользуемые прямые зависимости**: `numpy`, `pandas`, `ldap3`, `ldapdomaindump`, `etherlyzer` (в `ncheck/` не импортируются; `cryptography` используется в `enrichment.py`) | `requirements.txt` | вес, поверхность атаки, время установки |
 | R21 | **Нет IPv6 и мультиподсетей**; распознавание сервисов ограничено фиксированными портами | `ncheck/scanner.py`, `ncheck/discovery.py` | функциональные ограничения |
@@ -234,11 +234,12 @@ agent/client.run_agent():
 - **Тесты:** 19 → **26 OK** (`LoggingTests`: 7 тестов — чистота stdout сканера + `assertLogs`, AST-проверка отсутствия `print` вне `__main__` в библиотечных модулях, запись/фильтрация по уровню в файл и stderr, идемпотентность `configure_logging`, флаги `-v/-q` и взаимоисключение, создание лог-файла через `cli._setup_logging`, обработка недоступного пути). Старые `ScannerTests`/`StateTests` переведены на `assertLogs`, `CliTests` сбрасывают логгер. `ruff` — 0, `compileall` — OK. Smoke: `--check -q` → пустой stderr; `--check --log` → файл создан и заполнен; `--log scan.log` → `logs/scan.log`; `ncheck-server --version` — OK.
 - **Оценка:** 2 дня.
 
-**1.3. SQLite — единственный источник истины**
-- Отказаться от параллельной записи `known_devices.json`/`scan_history.json` в `scan_service.py` и `cli.py`: реестр/история читаются из БД (или генерируются как экспорт по запросу).
-- Предусмотреть миграцию существующих JSON в БД (одноразовый скрипт/`db migrate`).
-- **Файлы:** `ncheck/server/scan_service.py`, `ncheck/cli.py`, `ncheck/state.py` (сократить/пометить deprecated), `ncheck/db.py`, `ncheck/server/store.py`.
-- **Приёмка:** после скана данные только в `ncheck.db`; повторный скан не создаёт `known_devices.json`; отчёты/API дают те же данные; тесты обновлены.
+**1.3. SQLite — единственный источник истины** — ✅ **выполнено**
+- Реестр и история читаются из SQLite: `db.load_known_devices_from_db` (devices + mac_addresses + последний профиль из `scan_devices.raw_json`; формат как у JSON-реестра), `db.load_previous_snapshot_from_db` (сравнение отчётов), `db.load_history_from_db` (таймлайн HTML и статистика инспекции). `cli.py` и `server/scan_service.py` переведены на них; аргументы `-f/--history-file`, `-k/--known-file` и параметры `known_file/history_file` помечены устаревшими.
+- Миграция JSON в БД: `db.migrate_data_to_db` при инициализации (если таблицы пусты — перенос реестра и истории) плюс явная команда `ncheck db migrate`.
+- `state.py`: JSON-функции помечены legacy (остались для миграции и обратной совместимости); скан-путь не пишет и не читает JSON; чтение из БД не создаёт файл базы.
+- **Файлы:** `ncheck/db.py`, `ncheck/cli.py`, `ncheck/server/scan_service.py`, `ncheck/state.py`, `tests/test_regressions.py`, `README.md`.
+- **Тесты:** 49 → **53 OK** (`DbSourceTests`: отсутствие БД не создаёт файл; roundtrip реестра с offline-устройством и профилем из raw_json; `first_seen` сохраняется между сканами; previous/history из БД; CLI-тест: JSON-реестр не создаётся, реестр после скана читается из БД).
 - **Оценка:** 3 дня.
 
 **1.4. Время в UTC** — ✅ **выполнено**
@@ -265,7 +266,7 @@ agent/client.run_agent():
 - Сортировка и выборки в SQL — по кодам; регрессионные тесты, утверждавшие русские строки в данных, переведены на коды (см. PR #1).
 - **Оценка:** 1.5 дня.
 
-**Итог этапа 1:** ~10–11 дней. Проект становится предсказуемым и расширяемым.
+**Итог этапа 1:** ✅ этап выполнен: ленивый конфиг, логирование, SQLite как единый источник истины (1.3), UTC, миграции схемы, статусы-коды. Все P0-риски (R1–R6) закрыты.
 
 ---
 
@@ -413,11 +414,11 @@ agent/client.run_agent():
 | Метрика | Текущее значение | Цель (после этапа) |
 |---|---|---|
 | Полное время скана `/20` (4094 адреса) | не измерялось; ARP последовательный, обогащение по одному | зафиксированный бенчмарк; **≥2× ускорение** после этапа 2, фаза обогащения — с ограниченным параллелизмом |
-| Покрытие тестами критических модулей | 49 тестов, только `test_regressions.py` (unittest) | ≥70% строк по `ncheck/` (coverage.py), pytest, тесты для scanner/db/state/server-API/agent |
-| Количество открытых P0-рисков (R1–R6) | 1 из 6 (открыт R3; R1/R2/R4/R5/R6 закрыты) | **0** после этапа 1 |
+| Покрытие тестами критических модулей | 53 теста, только `test_regressions.py` (unittest) | ≥70% строк по `ncheck/` (coverage.py), pytest, тесты для scanner/db/state/server-API/agent |
+| Количество открытых P0-рисков (R1–R6) | 0 из 6 — все P0 закрыты (R3 — этап 1.3) | **0** после этапа 1 |
 | P1-рисков (R7–R17) | 11 | ≤3 после этапа 2 (оставшиеся — осознанно отложенные) |
 | Наивные timestamp в БД | 0 (1.4): библиотека пишет UTC с `+00:00`, старые БД переводятся `db fix-time` | **0** после этапа 1.4 |
-| Параллельно пишущиеся хранилища (JSON + SQLite) | `known_devices.json` + SQLite (`scan_history.json` больше не пишется — история только в БД) | **1 (SQLite)** после этапа 1.3 |
+| Параллельно пишущиеся хранилища (JSON + SQLite) | 1 (SQLite): JSON-реестр и история не пишутся и не читаются сканом (этап 1.3) | **1 (SQLite)** после этапа 1.3 |
 | Миграции схемы | есть: `PRAGMA user_version` + `ncheck db upgrade`/`db status` (1.5) | версионирование `user_version` с тестом миграции |
 | CI | есть (`.github/workflows/ci.yml`), прогон на push/PR | зелёный на каждый PR |
 | Установка агента | вручную | extras `[agent]` (2 пакета) + инструкция/скрипт |
