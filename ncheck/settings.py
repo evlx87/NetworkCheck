@@ -64,6 +64,7 @@ DEFAULT_CONFIG = {
         "hostname_timeout": 1,
         "netbios_max_workers": 20,
         "arp_workers": 4,
+        "enrich_max_concurrent": 32,
     },
 }
 
@@ -151,6 +152,9 @@ def _apply_env(cfg):
         "NCHECK_HOSTNAME_TIMEOUT": (("limits", "hostname_timeout"), int),
         "NCHECK_NETBIOS_MAX_WORKERS": (("limits", "netbios_max_workers"), int),
         "NCHECK_ARP_WORKERS": (("limits", "arp_workers"), int),
+        "NCHECK_ENRICH_MAX_CONCURRENT": (
+            ("limits", "enrich_max_concurrent"), int
+        ),
     }
 
     for env_name, mapping_item in mapping.items():

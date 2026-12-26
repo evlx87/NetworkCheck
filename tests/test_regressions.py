@@ -35,6 +35,11 @@ EMPTY_PROFILE = {
 }
 
 
+def fake_enrich_devices(ips, **kwargs):
+    """Патч для scanner.enrich_devices: пустой профиль на каждый IP."""
+    return {ip: dict(EMPTY_PROFILE) for ip in ips}
+
+
 def make_device(ip, status=STATUS_OCCUPIED, **overrides):
     device = {
         "ip": ip,
@@ -269,8 +274,8 @@ class ScannerTests(unittest.TestCase):
         }
         with mock.patch.object(scanner, "arp_scan",
                                return_value={"192.168.0.10": ["AA:BB:CC:DD:EE:10"]}), \
-                mock.patch.object(scanner, "enrich_device",
-                                  return_value=dict(EMPTY_PROFILE)), \
+                mock.patch.object(scanner, "enrich_devices",
+                                  side_effect=fake_enrich_devices), \
                 mock.patch.object(scanner, "is_wsl", return_value=False):
             with self.assertLogs("ncheck.scanner", level="INFO") as captured:
                 snapshot, _ = scanner.build_snapshot(
@@ -601,8 +606,8 @@ class TimeTests(unittest.TestCase):
     def test_scanner_snapshot_timestamp_is_utc(self):
         with mock.patch.object(scanner, "arp_scan",
                                return_value={"192.168.0.10": ["AA:BB:CC:DD:EE:10"]}), \
-                mock.patch.object(scanner, "enrich_device",
-                                  return_value=dict(EMPTY_PROFILE)), \
+                mock.patch.object(scanner, "enrich_devices",
+                                  side_effect=fake_enrich_devices), \
                 mock.patch.object(scanner, "is_wsl", return_value=False):
             with self.assertLogs("ncheck.scanner", level="INFO"):
                 snapshot, online = scanner.build_snapshot(
@@ -1437,8 +1442,8 @@ class LoggingTests(unittest.TestCase):
     def test_scanner_logs_phases_and_keeps_stdout_clean(self):
         with mock.patch.object(scanner, "arp_scan",
                                return_value={"192.168.0.10": ["AA:BB:CC:DD:EE:10"]}), \
-                mock.patch.object(scanner, "enrich_device",
-                                  return_value=dict(EMPTY_PROFILE)), \
+                mock.patch.object(scanner, "enrich_devices",
+                                  side_effect=fake_enrich_devices), \
                 mock.patch.object(scanner, "is_wsl", return_value=False):
             with self.assertLogs("ncheck.scanner", level="INFO") as captured, \
                     redirect_stdout(io.StringIO()) as out:

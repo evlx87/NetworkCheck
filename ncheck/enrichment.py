@@ -32,6 +32,7 @@ import shutil
 import socket
 import ssl
 import subprocess
+import threading
 
 from ncheck import settings
 from ncheck.utils import _safe_attr, is_wsl
@@ -48,13 +49,72 @@ except Exception:
     HAS_HOSTLENS = False
 
 
+def _run_coroutine(coro_func):
+    """Запускает корутину в выделенном event loop.
+
+    Обычно это ``asyncio.run``. Если в текущем потоке уже есть запущенный
+    event loop (вызов из async-контекста), корутина выполняется в отдельном
+    потоке со своим loop — так не возникает
+    ``RuntimeError: asyncio.run() cannot be called from a running event loop``.
+    """
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coro_func())
+    box = {}
+
+    def _target():
+        try:
+            box["result"] = asyncio.run(coro_func())
+        except Exception as exc:
+            box["error"] = exc
+
+    thread = threading.Thread(target=_target, daemon=True)
+    thread.start()
+    thread.join()
+    if "error" in box:
+        raise box["error"]
+    return box.get("result")
+
+
 def _hl_identify(ip, mode="fast"):
     """Вызывает HostLens с поддержкой режима сканирования.
 
     Модульная функция hostlens.identify() не принимает mode, поэтому
-    нужен клиент HostLens. Его асинхронный API запускаем из синхронного кода.
+    нужен клиент HostLens. Его асинхронный API запускаем из синхронного
+    кода; батчем по многим IP занимается :func:`_hl_identify_batch`.
     """
-    return asyncio.run(_HostLens().identify(ip, mode=mode))
+    return _run_coroutine(lambda: _HostLens().identify(ip, mode=mode))
+
+
+async def _hl_identify_many(ips, mode, max_concurrent):
+    """hostlens.identify для всех IP в одном event loop.
+
+    Число одновременных запросов ограничено семафором ``max_concurrent``.
+    Возвращает {ip: результат_identify}; при ошибке конкретного хоста — None.
+    """
+    semaphore = asyncio.Semaphore(max_concurrent)
+    client = _HostLens()
+    results = {}
+
+    async def _one(ip):
+        async with semaphore:
+            try:
+                results[ip] = await client.identify(ip, mode=mode)
+            except Exception:
+                results[ip] = None
+
+    await asyncio.gather(*(_one(ip) for ip in ips))
+    return results
+
+
+def _hl_identify_batch(ips, mode="fast", max_concurrent=32):
+    """Пакетный вызов hostlens для набора IP в одном event loop."""
+    if not ips:
+        return {}
+    return _run_coroutine(
+        lambda: _hl_identify_many(ips, mode, max_concurrent)
+    )
 
 try:
     from mac_vendor_lookup import MacLookup as _MacLookup
@@ -79,6 +139,61 @@ HAS_SNMPGET = bool(shutil.which("snmpget"))
 
 
 # ---------- Обогащение: hostlens + reverse DNS + OUI ----------
+def _empty_profile():
+    """Пустой профиль со всеми гарантированными ключами."""
+    return {
+        "hostname":      "",
+        "friendly_name": "",
+        "manufacturer":  "",
+        "device_type":   "",
+        "model":         "",
+        "os":            "",
+        "confidence":    None,
+    }
+
+
+def _apply_hostlens(profile, dev):
+    """Переносит результат hostlens.identify в профиль (пропуская None)."""
+    if dev is None:
+        return
+    profile["hostname"]      = _safe_attr(dev, "hostname", "")      or ""
+    profile["friendly_name"] = _safe_attr(dev, "friendly_name", "") or ""
+    profile["manufacturer"]  = _safe_attr(dev, "manufacturer", "")  or ""
+    profile["device_type"]   = _safe_attr(dev, "device_type", "")   or ""
+    profile["model"]         = _safe_attr(dev, "model", "")         or ""
+    profile["os"]            = _safe_attr(dev, "os", "")            or ""
+    conf = _safe_attr(dev, "confidence", None)
+    profile["confidence"] = float(conf) if conf is not None else None
+
+
+def _apply_dns_fallback(profile, ip):
+    """reverse DNS — fallback для имени, если hostlens не дал."""
+    if profile["hostname"]:
+        return
+    previous_timeout = socket.getdefaulttimeout()
+    try:
+        socket.setdefaulttimeout(settings.get("limits.hostname_timeout"))
+        hostname, _, _ = socket.gethostbyaddr(ip)
+        profile["hostname"] = hostname or ""
+    except Exception:
+        pass
+    finally:
+        # Не оставляем процессу изменённый глобальный таймаут сокетов.
+        socket.setdefaulttimeout(previous_timeout)
+
+
+def _apply_oui_fallback(profile, macs):
+    """mac-vendor-lookup — fallback для производителя, если hostlens не дал."""
+    if profile["manufacturer"] or not macs or not HAS_MAC_VENDOR:
+        return
+    try:
+        org = _mac_lookup.lookup(macs[0])
+        if org:
+            profile["manufacturer"] = org
+    except Exception:
+        pass
+
+
 def enrich_device(ip, macs, mode="fast"):
     """Базовое обогащение одного устройства.
 
@@ -91,55 +206,53 @@ def enrich_device(ip, macs, mode="fast"):
     Возвращает dict с ключами:
         hostname, friendly_name, manufacturer, device_type, model, os, confidence
     Все поля гарантированно присутствуют (пустые строки / None).
-    """
-    profile = {
-        "hostname":      "",
-        "friendly_name": "",
-        "manufacturer":  "",
-        "device_type":   "",
-        "model":         "",
-        "os":            "",
-        "confidence":    None,
-    }
 
-    # 1) hostlens
+    Для батча IP используйте :func:`enrich_devices` — она вызывает hostlens
+    в одном event loop вместо ``asyncio.run`` на каждый хост.
+    """
+    profile = _empty_profile()
     if HAS_HOSTLENS:
         try:
-            dev = _hl_identify(ip, mode=mode)
-            profile["hostname"]      = _safe_attr(dev, "hostname", "")      or ""
-            profile["friendly_name"] = _safe_attr(dev, "friendly_name", "") or ""
-            profile["manufacturer"]  = _safe_attr(dev, "manufacturer", "")  or ""
-            profile["device_type"]   = _safe_attr(dev, "device_type", "")   or ""
-            profile["model"]         = _safe_attr(dev, "model", "")         or ""
-            profile["os"]            = _safe_attr(dev, "os", "")            or ""
-            conf = _safe_attr(dev, "confidence", None)
-            profile["confidence"] = float(conf) if conf is not None else None
+            _apply_hostlens(profile, _hl_identify(ip, mode=mode))
         except Exception:
             pass
-
-    # 2) reverse DNS — fallback для имени
-    if not profile["hostname"]:
-        previous_timeout = socket.getdefaulttimeout()
-        try:
-            socket.setdefaulttimeout(settings.get("limits.hostname_timeout"))
-            hostname, _, _ = socket.gethostbyaddr(ip)
-            profile["hostname"] = hostname or ""
-        except Exception:
-            pass
-        finally:
-            # Не оставляем процессу изменённый глобальный таймаут сокетов.
-            socket.setdefaulttimeout(previous_timeout)
-
-    # 3) OUI — fallback для производителя
-    if not profile["manufacturer"] and macs and HAS_MAC_VENDOR:
-        try:
-            org = _mac_lookup.lookup(macs[0])
-            if org:
-                profile["manufacturer"] = org
-        except Exception:
-            pass
-
+    _apply_dns_fallback(profile, ip)
+    _apply_oui_fallback(profile, macs)
     return profile
+
+
+def enrich_devices(ips, macs_by_ip=None, mode="fast", max_concurrent=None):
+    """Пакетное обогащение нескольких устройств.
+
+    Отличие от цикла по :func:`enrich_device`: hostlens вызывается для всех
+    IP в одном event loop (одновременность ограничена семафором
+    ``max_concurrent``), тогда как ``enrich_device`` в цикле создавал бы
+    ``asyncio.run`` на каждый хост. Reverse DNS и OUI применяются по
+    каждому устройству как fallback.
+
+    Возвращает {ip: profile} в том же формате, что и :func:`enrich_device`.
+    """
+    if macs_by_ip is None:
+        macs_by_ip = {}
+    if max_concurrent is None:
+        max_concurrent = settings.get("limits.enrich_max_concurrent", 32)
+    ips = list(ips)
+    profiles = {ip: _empty_profile() for ip in ips}
+
+    if HAS_HOSTLENS and ips:
+        try:
+            hl_results = _hl_identify_batch(
+                ips, mode=mode, max_concurrent=max_concurrent
+            )
+        except Exception:
+            hl_results = {}
+        for ip in ips:
+            _apply_hostlens(profiles[ip], hl_results.get(ip))
+
+    for ip in ips:
+        _apply_dns_fallback(profiles[ip], ip)
+        _apply_oui_fallback(profiles[ip], macs_by_ip.get(ip))
+    return profiles
 
 
 # ---------- Резолвинг имён: Windows DNS, NetBIOS, LLMNR ----------

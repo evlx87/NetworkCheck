@@ -38,7 +38,7 @@ from ncheck.discovery import (
 from ncheck.enrichment import (
     HAS_SNMPGET,
     HAS_IMPACKET,
-    enrich_device,
+    enrich_devices,
     gather_banners,
     snmp_probe,
     smb_probe,
@@ -104,10 +104,12 @@ def build_snapshot(subnet, known_devices, enrich_mode=None,
     logger.info("Фаза 2/4: Обогащение профилей (%d шт., режим: %s)",
                 total, enrich_mode)
     t0 = time.time()
+    profiles = enrich_devices(ips_sorted, macs_by_ip=ip_macs,
+                              mode=enrich_mode)
     online_devices = []
     for i, ip in enumerate(ips_sorted, 1):
         macs = ip_macs[ip]
-        info = enrich_device(ip, macs, mode=enrich_mode)
+        info = profiles[ip]
         is_conflict = len(macs) > 1
         passive_only = (not macs)
         online_devices.append({
