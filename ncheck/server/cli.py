@@ -9,7 +9,7 @@ import sys
 from ncheck import __version__
 from ncheck import settings
 from ncheck.logging_config import configure_logging
-from ncheck.server import store
+from ncheck.server import auth, store
 from ncheck.server.app import create_app
 from ncheck.server.scheduler import NetworkScanScheduler
 from ncheck.server.scan_service import (
@@ -34,6 +34,27 @@ def build_parser():
         "notify-test",
         help="Отправить тестовое событие по настроенным каналам уведомлений",
     )
+
+    key = sub.add_parser(
+        "key", help="Управление API-ключами аутентификации и RBAC (4.1)"
+    )
+    key_sub = key.add_subparsers(dest="key_command", required=True)
+
+    key_create = key_sub.add_parser("create", help="Выпустить API-ключ")
+    key_create.add_argument(
+        "--role", choices=list(auth.ROLES), default="viewer",
+        help="Роль ключа: viewer (чтение), operator (+экспорт), "
+             "admin (+журнал аудита)",
+    )
+    key_create.add_argument("--label", default="",
+                            help="Метка ключа (для журнала и списка)")
+    key_create.add_argument("--expires-days", type=int, default=None,
+                            help="Срок жизни в днях (по умолчанию — бессрочно)")
+
+    key_sub.add_parser("list", help="Список API-ключей")
+
+    key_revoke = key_sub.add_parser("revoke", help="Отозвать API-ключ")
+    key_revoke.add_argument("key_id", type=int, help="Id ключа из key list")
 
     token = sub.add_parser(
         "token", help="Выпустить токен регистрации агента"
@@ -137,6 +158,48 @@ def main(argv=None):
             return 0
         print("[!] Ни один канал не доставил событие")
         return 1
+
+    if args.command == "key":
+        store.init_server_db()
+        conn = store.get_server_connection()
+        try:
+            if args.key_command == "create":
+                raw_key, expires_at = auth.create_api_key(
+                    conn,
+                    role=args.role,
+                    label=args.label,
+                    ttl_days=args.expires_days,
+                )
+                print("[+] Выпущен API-ключ:")
+                print(f"    {raw_key}")
+                print(f"    Роль: {args.role}; метка: {args.label or '(нет)'}")
+                print(f"    Действует до: {expires_at or 'бессрочно'}")
+                print("[!] Ключ показывается один раз; в БД хранится только хеш.")
+                return 0
+            if args.key_command == "list":
+                keys = auth.list_api_keys(conn)
+                if not keys:
+                    print("[i] Ни одного API-ключа нет. Создать: "
+                          "ncheck-server key create --role admin")
+                    return 0
+                for row in keys:
+                    state = "отозван" if row["revoked_at"] else "активен"
+                    expires = row["expires_at"] or "бессрочно"
+                    print(f"[{row['id']}] {state}; роль={row['role']}; "
+                          f"метка={row['label'] or '(нет)'}; "
+                          f"до={expires}; последний вход={row['last_used_at'] or '—'}")
+                return 0
+            # revoke
+            if auth.revoke_api_key(conn, args.key_id):
+                print(f"[+] Ключ {args.key_id} отозван")
+                return 0
+            print(f"[!] Ключ {args.key_id} не найден или уже отозван",
+                  file=sys.stderr)
+            return 1
+        except auth.AuthError as exc:
+            parser.error(str(exc))
+        finally:
+            conn.close()
 
     if args.command == "token":
         store.init_server_db()

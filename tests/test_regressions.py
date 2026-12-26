@@ -1101,7 +1101,8 @@ class SchemaMigrationTests(unittest.TestCase):
             self.assertEqual(store.SERVER_SCHEMA_VERSION, store.SERVER_MIGRATIONS[-1][0])
             self.assertEqual(
                 store.init_server_db(path),
-                {"client": [1, 2], "server": [1]},
+                {"client": [1, 2],
+                 "server": list(range(1, store.SERVER_SCHEMA_VERSION + 1))},
             )
 
             conn = db.get_connection(path)
@@ -1109,7 +1110,8 @@ class SchemaMigrationTests(unittest.TestCase):
                 self.assertEqual(db.current_schema_version(conn), db.SCHEMA_VERSION)
                 self.assertEqual(store.server_schema_version(conn), store.SERVER_SCHEMA_VERSION)
                 self.assertTrue({
-                    "agents", "agent_enrollment_tokens", "agent_reports", "schema_meta",
+                    "agents", "agent_enrollment_tokens", "agent_reports",
+                    "schema_meta", "api_keys", "audit_log",
                 } <= self._tables(conn))
                 store.create_enrollment_token(
                     conn, label="keep-me", ttl_minutes=60,
@@ -1152,7 +1154,11 @@ class SchemaMigrationTests(unittest.TestCase):
             finally:
                 conn.close()
 
-            self.assertEqual(store.init_server_db(path), {"client": [], "server": [1]})
+            self.assertEqual(
+                store.init_server_db(path),
+                {"client": [],
+                 "server": list(range(1, store.SERVER_SCHEMA_VERSION + 1))},
+            )
 
             backup = path + ".server-v0.bak"
             self.assertTrue(os.path.exists(backup))
@@ -1168,7 +1174,9 @@ class SchemaMigrationTests(unittest.TestCase):
 
             conn = db.get_connection(path)
             try:
-                self.assertEqual(store.server_schema_version(conn), 1)
+                self.assertEqual(
+                    store.server_schema_version(conn), store.SERVER_SCHEMA_VERSION
+                )
                 self.assertEqual(db.current_schema_version(conn), db.SCHEMA_VERSION)
                 self.assertEqual(
                     conn.execute("SELECT label FROM agent_enrollment_tokens").fetchone()["label"],
@@ -1178,7 +1186,10 @@ class SchemaMigrationTests(unittest.TestCase):
                 conn.close()
 
     def test_server_step_migration_and_rollback(self):
-        v2_sql = "ALTER TABLE agents ADD COLUMN note TEXT DEFAULT '';"
+        # Синтетическая следующая версия (3): реальная серверная схема
+        # уже содержит v1 (агенты) и v2 (ключи/аудит, этап 4.1).
+        v_next = store.SERVER_SCHEMA_VERSION + 1
+        next_sql = "ALTER TABLE agents ADD COLUMN note TEXT DEFAULT '';"
         broken_sql = (
             "ALTER TABLE agents ADD COLUMN note TEXT DEFAULT '';\n"
             "INSERT INTO missing_table (x) VALUES (1);"
@@ -1198,15 +1209,18 @@ class SchemaMigrationTests(unittest.TestCase):
 
             with (
                 mock.patch.object(
-                    store, "SERVER_MIGRATIONS", store.SERVER_MIGRATIONS + ((2, broken_sql),)
+                    store, "SERVER_MIGRATIONS",
+                    store.SERVER_MIGRATIONS + ((v_next, broken_sql),)
                 ),
-                mock.patch.object(store, "SERVER_SCHEMA_VERSION", 2)
+                mock.patch.object(store, "SERVER_SCHEMA_VERSION", v_next)
             ):
                 with self.assertRaises(sqlite3.OperationalError):
                     store.init_server_db(path)
             conn = db.get_connection(path)
             try:
-                self.assertEqual(store.server_schema_version(conn), 1)
+                self.assertEqual(
+                    store.server_schema_version(conn), store.SERVER_SCHEMA_VERSION
+                )
                 self.assertEqual(db.current_schema_version(conn), db.SCHEMA_VERSION)
                 self.assertIn("hostname", self._columns(conn, "agents"))
                 self.assertEqual(
@@ -1217,23 +1231,26 @@ class SchemaMigrationTests(unittest.TestCase):
 
             with (
                 mock.patch.object(
-                    store, "SERVER_MIGRATIONS", store.SERVER_MIGRATIONS + ((2, v2_sql),)
+                    store, "SERVER_MIGRATIONS",
+                    store.SERVER_MIGRATIONS + ((v_next, next_sql),)
                 ),
-                mock.patch.object(store, "SERVER_SCHEMA_VERSION", 2)
+                mock.patch.object(store, "SERVER_SCHEMA_VERSION", v_next)
             ):
                 self.assertEqual(
                     store.init_server_db(path),
-                    {"client": [], "server": [2]},
+                    {"client": [], "server": [v_next]},
                 )
                 self.assertEqual(
                     store.init_server_db(path),
                     {"client": [], "server": []},
                 )
-            self.assertTrue(os.path.exists(path + ".server-v1.bak"))
+            self.assertTrue(
+                os.path.exists(path + f".server-v{store.SERVER_SCHEMA_VERSION}.bak")
+            )
 
             conn = db.get_connection(path)
             try:
-                self.assertEqual(store.server_schema_version(conn), 2)
+                self.assertEqual(store.server_schema_version(conn), v_next)
                 self.assertEqual(db.current_schema_version(conn), db.SCHEMA_VERSION)
                 self.assertIn("hostname", self._columns(conn, "agents"))
                 self.assertEqual(
