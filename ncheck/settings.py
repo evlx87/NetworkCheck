@@ -63,6 +63,7 @@ DEFAULT_CONFIG = {
         "chunk_timeout": 1.0,
         "hostname_timeout": 1,
         "netbios_max_workers": 20,
+        "arp_workers": 4,
     },
 }
 
@@ -149,6 +150,7 @@ def _apply_env(cfg):
         "NCHECK_CHUNK_TIMEOUT": (("limits", "chunk_timeout"), float),
         "NCHECK_HOSTNAME_TIMEOUT": (("limits", "hostname_timeout"), int),
         "NCHECK_NETBIOS_MAX_WORKERS": (("limits", "netbios_max_workers"), int),
+        "NCHECK_ARP_WORKERS": (("limits", "arp_workers"), int),
     }
 
     for env_name, mapping_item in mapping.items():
