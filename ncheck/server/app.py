@@ -103,8 +103,22 @@ def create_app(db_path=None, stale_after_seconds=None,
     def agents():
         conn = connect()
         try:
-            items = store.list_agents(conn, stale_after_seconds=stale_after_seconds)
-            return jsonify({"agents": items, "count": len(items)})
+            try:
+                limit, offset = store.clamp_page_limit(
+                    request.args.get("limit") or store.DEFAULT_PAGE_LIMIT,
+                    request.args.get("offset") or 0,
+                )
+            except ValueError as exc:
+                return _error(str(exc), 400)
+            items, total = store.query_agents(
+                conn,
+                status=request.args.get("status") or None,
+                limit=limit,
+                offset=offset,
+                stale_after_seconds=stale_after_seconds,
+            )
+            return jsonify({"items": items, "total": total,
+                            "limit": limit, "offset": offset})
         finally:
             conn.close()
 
@@ -112,21 +126,46 @@ def create_app(db_path=None, stale_after_seconds=None,
     def devices():
         conn = connect()
         try:
-            items = store.list_devices(conn)
-            return jsonify({"devices": items, "count": len(items)})
+            try:
+                limit, offset = store.clamp_page_limit(
+                    request.args.get("limit") or store.DEFAULT_PAGE_LIMIT,
+                    request.args.get("offset") or 0,
+                )
+            except ValueError as exc:
+                return _error(str(exc), 400)
+            query = (request.args.get("q") or "")[:200]
+            try:
+                items, total = store.query_devices(
+                    conn,
+                    status=request.args.get("status") or None,
+                    q=query or None,
+                    sort=request.args.get("sort") or None,
+                    limit=limit,
+                    offset=offset,
+                )
+            except ValueError as exc:
+                return _error(str(exc), 400)
+            return jsonify({"items": items, "total": total,
+                            "limit": limit, "offset": offset})
         finally:
             conn.close()
 
     @app.get("/api/scans")
     def scans():
-        try:
-            limit = int(request.args.get("limit", "20"))
-        except ValueError:
-            return _error("Параметр limit должен быть целым числом", 400)
         conn = connect()
         try:
-            items = store.list_scan_runs(conn, limit=limit)
-            return jsonify({"scans": items, "count": len(items)})
+            try:
+                limit, offset = store.clamp_page_limit(
+                    request.args.get("limit") or 20,
+                    request.args.get("offset") or 0,
+                )
+            except ValueError as exc:
+                return _error(str(exc), 400)
+            items, total = store.query_scan_runs(
+                conn, limit=limit, offset=offset
+            )
+            return jsonify({"items": items, "total": total,
+                            "limit": limit, "offset": offset})
         finally:
             conn.close()
 
