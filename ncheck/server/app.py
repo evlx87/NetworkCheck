@@ -3,19 +3,35 @@
 """Flask-приложение: API агентов, чтение базы и веб-дашборд."""
 
 import logging
+import secrets
 from datetime import datetime, timezone
 from pathlib import Path
 
-from flask import Flask, Response, jsonify, request
+from flask import Flask, Response, g, jsonify, request
 
 from ncheck import __version__, reports
 from ncheck.agent_schema import ReportValidationError
 from ncheck import settings
-from ncheck.server import store
+from ncheck.server import auth, store
+from ncheck.server.ratelimit import SlidingWindowLimiter
 
 
 logger = logging.getLogger(__name__)
 _DASHBOARD_FILE = Path(__file__).resolve().parent.parent / "web" / "dashboard.html"
+
+# Этап 4.1 (R26): пути API без аутентификации. Дашборд-страница (/)
+# остаётся публичной оболочкой — данные она берёт из защищённых /api/*.
+# Пути агентов (/api/v1/agents/*) аутентифицируются собственными
+# токенами агентов (enroll/report), ключи RBAC к ним не относятся.
+PUBLIC_API_PATHS = frozenset({"/api/health"})
+AGENT_API_PREFIX = "/api/v1/agents/"
+
+# Минимальная роль для префиксов путей (иначе — viewer). Экспорт и
+# журнал аудита — самые «тяжёлые/чувствительные» чтения.
+ROLE_BY_PATH_PREFIX = (
+    ("/api/audit", "admin"),
+    ("/api/export/", "operator"),
+)
 
 
 def _error(message, status):
@@ -31,19 +47,73 @@ def _bearer_token():
 
 
 def create_app(db_path=None, stale_after_seconds=None,
-               history_limit=None, dashboard_path=None):
-    """Создаёт приложение. Для тестов можно передать временный путь БД."""
+               history_limit=None, dashboard_path=None,
+               auth_required=None, rate_limit_enabled=None,
+               api_rate_limit_per_minute=None, enroll_attempts=None,
+               enroll_window_minutes=None, agent_token_ttl_days=None):
+    """Создаёт приложение. Для тестов можно передать временный путь БД.
+
+    ``auth_required`` — обязательна ли аутентификация /api/* ключами RBAC
+    (этап 4.1). None — брать из конфигурации ``server.auth_required``.
+    Параметры rate-limit и ``agent_token_ttl_days`` (этап 4.2) аналогично
+    берутся из конфигурации ``server.*`` при None.
+    """
     if stale_after_seconds is None:
         stale_after_seconds = settings.get("server.agent_stale_after_seconds")
     if history_limit is None:
         history_limit = settings.get("server.report_history_limit")
+    if auth_required is None:
+        auth_required = bool(settings.get("server.auth_required"))
+    if rate_limit_enabled is None:
+        rate_limit_enabled = bool(settings.get("server.rate_limit_enabled"))
+    if api_rate_limit_per_minute is None:
+        api_rate_limit_per_minute = settings.get(
+            "server.api_rate_limit_per_minute"
+        )
+    if enroll_attempts is None:
+        enroll_attempts = settings.get("server.enroll_attempts")
+    if enroll_window_minutes is None:
+        enroll_window_minutes = settings.get("server.enroll_window_minutes")
+    if agent_token_ttl_days is None:
+        agent_token_ttl_days = settings.get("server.agent_token_ttl_days")
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = 1024 * 1024
     app.config["JSON_AS_ASCII"] = False
 
     store_path = str(db_path or settings.get("storage.database"))
     store.init_server_db(store_path)
+
+    # Retention журнала аудита (этап 4.1): чистим при старте приложения.
+    retention_days = settings.get("server.audit_retention_days")
+    if retention_days:
+        _conn = store.get_server_connection(store_path)
+        try:
+            auth.prune_audit(_conn, retention_days)
+        finally:
+            _conn.close()
     dashboard_file = Path(dashboard_path or _DASHBOARD_FILE)
+
+    # Rate limiting (этап 4.2): внутрипроцессный, на IP клиента.
+    api_limiter = (
+        SlidingWindowLimiter(api_rate_limit_per_minute, 60)
+        if rate_limit_enabled else None
+    )
+    enroll_limiter = (
+        SlidingWindowLimiter(
+            enroll_attempts, max(1, int(enroll_window_minutes)) * 60
+        )
+        if rate_limit_enabled else None
+    )
+
+    def _rate_limited(retry_after):
+        """429 с заголовком Retry-After (секунды до освобождения окна)."""
+        response = jsonify({
+            "ok": False,
+            "error": "Слишком много запросов: превышен лимит частоты. "
+                     "Повторите позже.",
+        })
+        response.headers["Retry-After"] = str(int(retry_after))
+        return response, 429
 
     def connect():
         return store.get_server_connection(store_path)
@@ -57,13 +127,86 @@ def create_app(db_path=None, stale_after_seconds=None,
             response.headers.setdefault("Cache-Control", "no-store")
         else:
             response.headers.setdefault("Cache-Control", "no-cache")
-        response.headers.setdefault(
-            "Content-Security-Policy",
-            "default-src 'self'; style-src 'self' 'unsafe-inline'; "
-            "script-src 'self' 'unsafe-inline'; connect-src 'self'; "
-            "img-src 'self' data:; frame-ancestors 'none'",
+        # Этап 4.3: строгий CSP без 'unsafe-inline'. Инлайн <style>/<script>
+        # дашборда разрешены одноразовым nonce (g.csp_nonce); у API-ответов
+        # nonce нет — только 'self'.
+        nonce = getattr(g, "csp_nonce", "")
+        nonce_part = f" 'nonce-{nonce}'" if nonce else ""
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; "
+            f"style-src 'self'{nonce_part}; "
+            f"script-src 'self'{nonce_part}; "
+            "connect-src 'self'; "
+            "img-src 'self' data:; "
+            "frame-ancestors 'none'"
         )
         return response
+
+    def _audit(actor, action, details="", ip=""):
+        """Запись аудита без падения основного запроса при ошибке БД."""
+        conn = connect()
+        try:
+            auth.record_audit(conn, actor=actor, action=action,
+                              details=details, ip=ip)
+        except Exception:
+            logger.exception("Журнал аудита: не удалось записать %s", action)
+        finally:
+            conn.close()
+
+    def _min_role_for(path):
+        for prefix, role in ROLE_BY_PATH_PREFIX:
+            if path.startswith(prefix):
+                return role
+        return "viewer"
+
+    @app.before_request
+    def require_api_key():
+        """Аутентификация /api/* API-ключами RBAC (этап 4.1, R26).
+
+        Без ключа или с неизвестным/истёкшим/отозванным — 401; с ключом
+        недостаточной роли — 403. Неудачи пишутся в журнал аудита.
+        """
+        path = request.path
+        # Rate limiting (4.2) — до аутентификации: дешёвая защита всей
+        # поверхности /api/*, включая саму проверку ключей.
+        if (api_limiter is not None and path.startswith("/api/")
+                and path not in PUBLIC_API_PATHS):
+            allowed, retry_after = api_limiter.allow(
+                request.remote_addr or "?"
+            )
+            if not allowed:
+                return _rate_limited(retry_after)
+        if not auth_required:
+            return None
+        if not path.startswith("/api/"):
+            return None  # дашборд и статика — публичная оболочка
+        if path in PUBLIC_API_PATHS or path.startswith(AGENT_API_PREFIX):
+            return None
+        remote_ip = request.remote_addr or ""
+        token = _bearer_token()
+        conn = connect()
+        try:
+            key_row = auth.authenticate_api_key(conn, token)
+        finally:
+            conn.close()
+        if key_row is None:
+            _audit(actor=(token or "")[:16], action="auth_failed",
+                   details=f"{request.method} {path}", ip=remote_ip)
+            return _error(
+                "Требуется аутентификация: укажите выпущенный API-ключ "
+                "в заголовке Authorization: Bearer <ключ>", 401
+            )
+        required = _min_role_for(path)
+        if not auth.role_at_least(key_row["role"], required):
+            _audit(actor=key_row["label"] or key_row["role"],
+                   action="access_denied",
+                   details=f"{request.method} {path} needs {required}",
+                   ip=remote_ip)
+            return _error(
+                f"Недостаточно прав: для запроса нужна роль {required}", 403
+            )
+        g.api_key = key_row
+        return None
 
     @app.get("/")
     def dashboard():
@@ -75,6 +218,12 @@ def create_app(db_path=None, stale_after_seconds=None,
                 "Файл веб-дашборда не найден", status=500,
                 mimetype="text/plain",
             )
+        # Этап 4.3: одноразовый nonce для инлайн-<style>/<script> — CSP
+        # без 'unsafe-inline'. Placeholder в шаблоне безвреден при прямом
+        # открытии файла и в статических снимках (там CSP нет).
+        nonce = secrets.token_urlsafe(16)
+        html = html.replace("__CSP_NONCE__", nonce)
+        g.csp_nonce = nonce
         return Response(html, mimetype="text/html")
 
     @app.get("/favicon.ico")
@@ -218,6 +367,12 @@ def create_app(db_path=None, stale_after_seconds=None,
         response.headers["Content-Disposition"] = (
             f'attachment; filename="{filename}"'
         )
+        actor = ""
+        key_row = getattr(g, "api_key", None)
+        if key_row is not None:
+            actor = key_row["label"] or key_row["role"]
+        _audit(actor=actor, action=f"export_{base_name}",
+               details=f"format={fmt}", ip=request.remote_addr or "")
         return response
 
     @app.get("/api/export/devices")
@@ -262,6 +417,24 @@ def create_app(db_path=None, stale_after_seconds=None,
         finally:
             conn.close()
 
+    @app.get("/api/audit")
+    def audit():
+        """Журнал аудита действий (только роль admin, этап 4.1)."""
+        conn = connect()
+        try:
+            try:
+                limit, offset = store.clamp_page_limit(
+                    request.args.get("limit") or store.DEFAULT_PAGE_LIMIT,
+                    request.args.get("offset") or 0,
+                )
+            except ValueError as exc:
+                return _error(str(exc), 400)
+            items, total = auth.query_audit(conn, limit=limit, offset=offset)
+            return jsonify({"items": items, "total": total,
+                            "limit": limit, "offset": offset})
+        finally:
+            conn.close()
+
     @app.post("/api/v1/agents/enroll")
     def enroll():
         data = request.get_json(silent=True)
@@ -273,17 +446,33 @@ def create_app(db_path=None, stale_after_seconds=None,
             return _error("Не указан токен регистрации", 400)
         if not isinstance(name, str):
             return _error("Поле name должно быть строкой", 400)
+        # Усиленный лимит попыток регистрации на IP (этап 4.2).
+        if enroll_limiter is not None:
+            allowed, retry_after = enroll_limiter.allow(
+                request.remote_addr or "?"
+            )
+            if not allowed:
+                return _rate_limited(retry_after)
 
         conn = connect()
         try:
             result = store.enroll_agent(
                 conn, token.strip(), name=name,
                 remote_ip=request.remote_addr or "",
+                token_ttl_days=agent_token_ttl_days,
             )
         except store.EnrollmentError:
+            _audit(actor=request.remote_addr or "",
+                   action="agent_enroll_denied",
+                   details=f"name={str(name)[:64]}",
+                   ip=request.remote_addr or "")
             return _error("Токен регистрации недействителен или истёк", 401)
         finally:
             conn.close()
+        _audit(actor=str(name)[:64] or request.remote_addr or "",
+               action="agent_enrolled",
+               details=f"agent_id={result['agent_id']}",
+               ip=request.remote_addr or "")
         result["ok"] = True
         return jsonify(result), 201
 
@@ -298,6 +487,19 @@ def create_app(db_path=None, stale_after_seconds=None,
 
         conn = connect()
         try:
+            # Точный статус токена (этап 4.2): отозванному/истёкшему
+            # объясняем повторную регистрацию, неизвестному — отказ.
+            status = store.agent_token_status(conn, token)
+            if status == "unknown":
+                return _error("Неизвестный токен агента", 401)
+            if status != "ok":
+                return _error(
+                    "Токен агента отозван или истёк: требуется повторная "
+                    "регистрация — выпустите новый токен регистрации "
+                    "(ncheck-server token create) и выполните "
+                    "ncheck-agent enroll --force",
+                    401,
+                )
             agent = store.authenticate_agent(conn, token)
             if agent is None:
                 return _error("Неизвестный токен агента", 401)

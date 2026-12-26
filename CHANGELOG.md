@@ -1,0 +1,59 @@
+# Changelog
+
+Все значимые изменения проекта описаны в этом файле.
+Формат — [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/),
+версионирование — [SemVer](https://semver.org/lang/ru/).
+
+## [2.1.0] - 2026-12-26
+
+Первый релиз после серии внутренних этапов 0–4 (см. UPDATE_PLAN.md
+до очистки и историю слияний PR #1–#14).
+
+### Added
+
+- **Этап 0:** git-репозиторий, CI GitHub Actions (Linux Python 3.11/3.12/3.13
+  + Windows 3.12), `--version` во всех трёх entrypoint, extras
+  `[server]`/`[agent]`/`[dev]`, `deploy/setup_ubuntu.sh` (systemd-развёртывание
+  на Ubuntu Server).
+- **Этап 1:** ленивая конфигурация (`ncheck/settings.py`, фасад
+  `ncheck/config.py`), единое логирование (`ncheck/logging_config.py`),
+  SQLite как единственный источник истины (реестр/история из БД, миграция
+  JSON), время в UTC (`ncheck/timeutil.py`, `ncheck db fix-time`),
+  миграции схемы (`ncheck db upgrade`/`db status`, `schema_meta` для сервера),
+  статусы-коды в БД/API с русской локализацией на уровне представления.
+- **Этап 2:** конкурентный ARP (`limits.arp_workers`), батч-обогащение
+  в одном event loop (`limits.enrich_max_concurrent`), O(1)-поиск устройств,
+  фазовые тайминги в логе, бенчмарк `scripts/bench.py` (ARP 3.9×,
+  обогащение 27.5×).
+- **Этап 3:** пагинация/фильтры/сортировка API (`{items,total,limit,offset}`),
+  единый веб-UI (вкладки Активы/История/События/Агенты, статический снимок
+  из того же шаблона), уведомления (webhook/SMTP/Telegram, дедупликация),
+  экспорт CSV/JSON/XLSX из API, мультиподсети (`scan.subnets`), IPv6
+  (пассивное NDP/mDNS-обнаружение, отчёты).
+- **Этап 4 (безопасность и эксплуатация):**
+  - 4.1: аутентификация API ключами (`ncheck-server key create/list/revoke`),
+    RBAC viewer/operator/admin, журнал аудита с retention;
+  - 4.2: жизненный цикл токенов агентов — срок жизни
+    (`server.agent_token_ttl_days`), ротация и отзыв
+    (`ncheck-server agent list/rotate/revoke`), отзыв токенов регистрации
+    (`ncheck-server token list/revoke`), rate limiting `/api/*` и enroll
+    (429 + Retry-After), аудит регистраций;
+  - 4.3: строгий CSP без `unsafe-inline` (одноразовый nonce для инлайн
+    `<style>`/`<script>` дашборда);
+  - 4.4: WSGI через waitress в проде, graceful-остановка планировщика;
+  - 4.5: разделение зависимостей по ролям (ядро/`[server]`/`[agent]`),
+    Dockerfile + docker-compose, служба Windows (WinSW), скрипт установки
+    агента, release-workflow (wheel/sdist + GitHub Release по тегу `v*`),
+    LICENSE (MIT), CHANGELOG.
+
+### Changed
+
+- Тесты: переход на pytest + coverage (`tests/` по подсистемам, 176 тестов),
+  CI гоняет `pytest --cov` на всей матрице.
+- Дашборд и API-контракт версионируются вместе с сервером (миграции схемы
+  клиента `PRAGMA user_version` и сервера `schema_meta`).
+
+### Fixed
+
+- Тесты мультиподсетей на Windows: путь `tmp_path` в TOML через `as_posix()`
+  (backslash-пути ломали `tomllib`).

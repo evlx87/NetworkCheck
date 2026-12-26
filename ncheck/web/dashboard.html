@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>NetworkCheck — центр мониторинга</title>
-<style>
+<style nonce="__CSP_NONCE__">
   :root {
     --bg: #09111f;
     --bg-soft: #0f1a2d;
@@ -110,6 +110,12 @@
   }
   .search:focus { border-color: var(--accent-2); box-shadow: 0 0 0 3px rgba(56, 189, 248, .11); }
   .search::placeholder { color: #6e829f; }
+  .api-key {
+    min-width: 180px; width: min(240px, 100%); border: 1px solid var(--border); border-radius: 9px;
+    background: var(--bg-soft); color: var(--text); padding: 9px 12px; outline: none;
+  }
+  .api-key:focus { border-color: var(--accent-2); box-shadow: 0 0 0 3px rgba(56, 189, 248, .11); }
+  .api-key::placeholder { color: #6e829f; }
   .select {
     border: 1px solid var(--border); border-radius: 9px; background: var(--bg-soft);
     color: var(--text); padding: 9px 10px; outline: none; cursor: pointer;
@@ -185,6 +191,9 @@
     </div>
     <div class="top-actions">
       <span class="updated"><span id="status-dot" class="dot"></span><span id="updated-at">Загрузка…</span></span>
+      <input id="api-key-input" class="api-key" type="password" placeholder="API-ключ"
+             autocomplete="off" spellcheck="false" aria-label="API-ключ сервера"
+             title="API-ключ, выпущенный командой ncheck-server key create">
       <button id="refresh-btn" class="btn" type="button">Обновить</button>
     </div>
   </header>
@@ -360,8 +369,8 @@
   </div>
 </dialog>
 
-<script>window.NCHECK_EMBEDDED = /*__EMBEDDED_DATA__*/ null;</script>
-<script>
+<script nonce="__CSP_NONCE__">window.NCHECK_EMBEDDED = /*__EMBEDDED_DATA__*/ null;</script>
+<script nonce="__CSP_NONCE__">
 'use strict';
 // Единый источник UI (этап 3.2): этот же файл используется живым сервером
 // (данные подтягиваются из /api/*) и статическим снимком из reports.py
@@ -460,11 +469,30 @@ function hideError() {
   $('error-banner').classList.add('hidden');
   $('status-dot').classList.remove('error');
 }
+// --- API-ключ RBAC (этап 4.1) ----------------------------------------------
+// Ключ выдаётся администратором (ncheck-server key create) и хранится
+// в localStorage браузера этого компьютера. В статическом снимке API не
+// опрашивается, поэтому ключ не нужен.
+const API_KEY_STORAGE = 'ncheck_api_key';
+function getApiKey() {
+  try { return localStorage.getItem(API_KEY_STORAGE) || ''; } catch (_) { return ''; }
+}
+function saveApiKey(value) {
+  try { localStorage.setItem(API_KEY_STORAGE, String(value || '').trim()); } catch (_) {}
+}
 async function getJSON(url) {
-  const response = await fetch(url, { cache: 'no-store', headers: { 'Accept': 'application/json' } });
+  const headers = { 'Accept': 'application/json' };
+  const apiKey = STATIC_MODE ? '' : getApiKey();
+  if (apiKey) headers['Authorization'] = 'Bearer ' + apiKey;
+  const response = await fetch(url, { cache: 'no-store', headers });
   if (!response.ok) {
     let detail = 'HTTP ' + response.status;
     try { const data = await response.json(); detail = data.error || detail; } catch (_) {}
+    if (response.status === 401 && !STATIC_MODE) {
+      const keyInput = $('api-key-input');
+      if (keyInput) keyInput.focus();
+      detail += '. Укажите API-ключ в поле сверху и нажмите «Обновить».';
+    }
     throw new Error(detail);
   }
   return response.json();
@@ -859,6 +887,18 @@ function bindControls() {
     });
   });
   $('refresh-btn').addEventListener('click', () => loadAll(false));
+  const apiKeyInput = $('api-key-input');
+  if (apiKeyInput) {
+    apiKeyInput.value = getApiKey();
+    // change срабатывает при потере фокуса и по Enter — сохраняем и перезагружаем.
+    apiKeyInput.addEventListener('change', () => {
+      saveApiKey(apiKeyInput.value);
+      loadAll(false);
+    });
+    apiKeyInput.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') apiKeyInput.blur();
+    });
+  }
   $('device-search').addEventListener('input', onDeviceSearchInput);
   $('device-status').addEventListener('change', () => {
     state.devices.status = $('device-status').value;
@@ -886,6 +926,8 @@ function bindControls() {
 }
 
 function initStaticMode() {
+  const keyInput = $('api-key-input');
+  if (keyInput) keyInput.classList.add('hidden');
   const note = $('static-note');
   note.textContent = 'Статический снимок дашборда: сформирован из того же шаблона, что и живой интерфейс. Данные встроены в файл, API не опрашивается.';
   note.classList.remove('hidden');

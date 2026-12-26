@@ -9,7 +9,7 @@ import sys
 from ncheck import __version__
 from ncheck import settings
 from ncheck.logging_config import configure_logging
-from ncheck.server import store
+from ncheck.server import auth, store
 from ncheck.server.app import create_app
 from ncheck.server.scheduler import NetworkScanScheduler
 from ncheck.server.scan_service import (
@@ -35,15 +35,69 @@ def build_parser():
         help="Отправить тестовое событие по настроенным каналам уведомлений",
     )
 
-    token = sub.add_parser(
-        "token", help="Выпустить токен регистрации агента"
+    key = sub.add_parser(
+        "key", help="Управление API-ключами аутентификации и RBAC (4.1)"
     )
-    token.add_argument("--label", default="",
-                       help="Метка назначения токена")
-    token.add_argument("--expires-minutes", type=int, default=60,
-                       help="Срок действия в минутах (по умолчанию 60)")
-    token.add_argument("--max-uses", type=int, default=1,
-                       help="Сколько агентов можно зарегистрировать (по умолчанию 1)")
+    key_sub = key.add_subparsers(dest="key_command", required=True)
+
+    key_create = key_sub.add_parser("create", help="Выпустить API-ключ")
+    key_create.add_argument(
+        "--role", choices=list(auth.ROLES), default="viewer",
+        help="Роль ключа: viewer (чтение), operator (+экспорт), "
+             "admin (+журнал аудита)",
+    )
+    key_create.add_argument("--label", default="",
+                            help="Метка ключа (для журнала и списка)")
+    key_create.add_argument("--expires-days", type=int, default=None,
+                            help="Срок жизни в днях (по умолчанию — бессрочно)")
+
+    key_sub.add_parser("list", help="Список API-ключей")
+
+    key_revoke = key_sub.add_parser("revoke", help="Отозвать API-ключ")
+    key_revoke.add_argument("key_id", type=int, help="Id ключа из key list")
+
+    token = sub.add_parser(
+        "token", help="Управление токенами регистрации агентов (этап 4.2)"
+    )
+    token_sub = token.add_subparsers(dest="token_command", required=True)
+
+    token_create = token_sub.add_parser(
+        "create", help="Выпустить токен регистрации агента"
+    )
+    token_create.add_argument("--label", default="",
+                              help="Метка назначения токена")
+    token_create.add_argument("--expires-minutes", type=int, default=60,
+                              help="Срок действия в минутах (по умолчанию 60)")
+    token_create.add_argument("--max-uses", type=int, default=1,
+                              help="Сколько агентов можно зарегистрировать "
+                                   "(по умолчанию 1)")
+
+    token_sub.add_parser("list", help="Список токенов регистрации")
+
+    token_revoke = token_sub.add_parser(
+        "revoke", help="Отозвать токен регистрации"
+    )
+    token_revoke.add_argument("token_id", type=int,
+                              help="Id токена из token list")
+
+    agent = sub.add_parser(
+        "agent", help="Управление агентами: список, ротация и отзыв "
+                      "постоянных токенов (этап 4.2)"
+    )
+    agent_sub = agent.add_subparsers(dest="agent_command", required=True)
+
+    agent_sub.add_parser("list", help="Список агентов и их статусы")
+
+    agent_rotate = agent_sub.add_parser(
+        "rotate", help="Ротация постоянного токена агента"
+    )
+    agent_rotate.add_argument("agent_id",
+                              help="Id агента из agent list")
+
+    agent_revoke = agent_sub.add_parser(
+        "revoke", help="Отозвать агента (его токен перестанет приниматься)"
+    )
+    agent_revoke.add_argument("agent_id", help="Id агента из agent list")
 
     serve = sub.add_parser("serve", help="Запустить API и веб-дашборд")
     serve.add_argument("--host", default=settings.get("server.host"))
@@ -138,26 +192,135 @@ def main(argv=None):
         print("[!] Ни один канал не доставил событие")
         return 1
 
+    if args.command == "key":
+        store.init_server_db()
+        conn = store.get_server_connection()
+        try:
+            if args.key_command == "create":
+                raw_key, expires_at = auth.create_api_key(
+                    conn,
+                    role=args.role,
+                    label=args.label,
+                    ttl_days=args.expires_days,
+                )
+                print("[+] Выпущен API-ключ:")
+                print(f"    {raw_key}")
+                print(f"    Роль: {args.role}; метка: {args.label or '(нет)'}")
+                print(f"    Действует до: {expires_at or 'бессрочно'}")
+                print("[!] Ключ показывается один раз; в БД хранится только хеш.")
+                return 0
+            if args.key_command == "list":
+                keys = auth.list_api_keys(conn)
+                if not keys:
+                    print("[i] Ни одного API-ключа нет. Создать: "
+                          "ncheck-server key create --role admin")
+                    return 0
+                for row in keys:
+                    state = "отозван" if row["revoked_at"] else "активен"
+                    expires = row["expires_at"] or "бессрочно"
+                    print(f"[{row['id']}] {state}; роль={row['role']}; "
+                          f"метка={row['label'] or '(нет)'}; "
+                          f"до={expires}; последний вход={row['last_used_at'] or '—'}")
+                return 0
+            # revoke
+            if auth.revoke_api_key(conn, args.key_id):
+                print(f"[+] Ключ {args.key_id} отозван")
+                return 0
+            print(f"[!] Ключ {args.key_id} не найден или уже отозван",
+                  file=sys.stderr)
+            return 1
+        except auth.AuthError as exc:
+            parser.error(str(exc))
+        finally:
+            conn.close()
+
     if args.command == "token":
         store.init_server_db()
         conn = store.get_server_connection()
         try:
-            token, expires_at = store.create_enrollment_token(
-                conn,
-                label=args.label,
-                ttl_minutes=args.expires_minutes,
-                max_uses=args.max_uses,
-            )
-        except ValueError as exc:
-            parser.error(str(exc))
+            if args.token_command == "create":
+                token, expires_at = store.create_enrollment_token(
+                    conn,
+                    label=args.label,
+                    ttl_minutes=args.expires_minutes,
+                    max_uses=args.max_uses,
+                )
+                print("[+] Токен регистрации агента:")
+                print(f"    {token}")
+                print(f"    Действует до: {expires_at}")
+                print(f"    Лимит регистраций: {args.max_uses}")
+                print("[!] Токен показывается один раз; в БД хранится "
+                      "только его хеш.")
+                return 0
+            if args.token_command == "list":
+                tokens = store.list_enrollment_tokens(conn)
+                if not tokens:
+                    print("[i] Токенов регистрации нет. Создать: "
+                          "ncheck-server token create")
+                    return 0
+                for row in tokens:
+                    uses = f"{row['used_count']}/{row['max_uses']}"
+                    print(f"[{row['id']}] {row['state']}; "
+                          f"метка={row['label'] or '(нет)'}; "
+                          f"создан={row['created_at']}; "
+                          f"до={row['expires_at']}; регистраций={uses}")
+                return 0
+            # revoke
+            if store.revoke_enrollment_token(conn, args.token_id):
+                print(f"[+] Токен регистрации {args.token_id} отозван")
+                return 0
+            print(f"[!] Токен {args.token_id} не найден или уже отозван",
+                  file=sys.stderr)
+            return 1
         finally:
             conn.close()
-        print("[+] Токен регистрации агента:")
-        print(f"    {token}")
-        print(f"    Действует до: {expires_at}")
-        print(f"    Лимит регистраций: {args.max_uses}")
-        print("[!] Токен показывается один раз; в БД хранится только его хеш.")
-        return 0
+
+    if args.command == "agent":
+        store.init_server_db()
+        conn = store.get_server_connection()
+        try:
+            if args.agent_command == "list":
+                agents = store.list_agents(
+                    conn,
+                    stale_after_seconds=settings.get(
+                        "server.agent_stale_after_seconds"
+                    ),
+                )
+                if not agents:
+                    print("[i] Агентов нет")
+                    return 0
+                for row in agents:
+                    expires = row.get("token_expires_at") or "бессрочно"
+                    print(f"{row['agent_id']}; статус={row['status']}; "
+                          f"хост={row['hostname'] or '(нет)'}; "
+                          f"версия={row['agent_version'] or '—'}; "
+                          f"last_seen={row['last_seen'] or '—'}; "
+                          f"токен до={expires}")
+                return 0
+            if args.agent_command == "rotate":
+                try:
+                    raw_token, rotated_at = store.rotate_agent_token(
+                        conn, args.agent_id
+                    )
+                except ValueError as exc:
+                    print(f"[!] {exc}", file=sys.stderr)
+                    return 1
+                print("[+] Токен агента ротирован:")
+                print(f"    {raw_token}")
+                print(f"    Момент ротации: {rotated_at}")
+                print("[!] Старый токен больше не действует; новый "
+                      "показывается один раз.")
+                return 0
+            # revoke
+            if store.revoke_agent(conn, args.agent_id):
+                print(f"[+] Агент {args.agent_id} отозван: его токен "
+                      "больше не принимается")
+                return 0
+            print(f"[!] Агент {args.agent_id} не найден или уже отозван",
+                  file=sys.stderr)
+            return 1
+        finally:
+            conn.close()
 
     if args.command == "scan-once":
         store.init_server_db()

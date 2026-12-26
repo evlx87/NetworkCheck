@@ -1,0 +1,29 @@
+# NetworkCheck — центральный сервер (этап 4.5).
+#
+#   docker compose up -d --build
+#   docker compose exec ncheck-server ncheck-server key create --role admin
+#
+# Дашборд: http://localhost:8080/ (API-ключ — из команды выше).
+# Данные: том ncheck-data (/data/ncheck.db).
+#
+# Активный ARP-скан из контейнера (Linux): раскомментируйте network_mode
+# и уберите ports — контейнер выйдет в host-сеть хоста.
+services:
+  ncheck-server:
+    build: .
+    container_name: ncheck-server
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    # network_mode: host
+    volumes:
+      - ncheck-data:/data
+    environment:
+      NCHECK_DB: /data/ncheck.db
+      # Требовать API-ключ для /api/* (этап 4.1); false — открытая модель.
+      NCHECK_SERVER_AUTH_REQUIRED: "true"
+    cap_add:
+      - NET_RAW
+
+volumes:
+  ncheck-data:

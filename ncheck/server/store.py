@@ -19,6 +19,7 @@ from ncheck.agent_schema import (
     validate_report_payload,
 )
 from ncheck.config import STATUS_OCCUPIED
+from ncheck.server import auth
 from ncheck.timeutil import iso_utc, parse_time, utc_now
 
 
@@ -70,8 +71,23 @@ CREATE INDEX IF NOT EXISTS idx_agent_reports_agent
 # Версия серверной части схемы хранится отдельно от клиентской: обе живут
 # в одном файле SQLite, а PRAGMA user_version одна на базу. Поэтому серверная
 # версия лежит в таблице schema_meta с ключом 'server'.
+# v2 (этап 4.1): API-ключи RBAC и журнал аудита (ncheck/server/auth.py).
+# v3 (этап 4.2): срок жизни/отзыв/ротация токенов агентов.
+
+# Этап 4.2: отзыв токенов регистрации и жизненный цикл постоянных токенов
+# агентов (срок жизни, ротация, отзыв). Колонки добавляются к существующим
+# таблицам; для новой базы применяются все миграции по порядку.
+TOKEN_LIFETIME_SCHEMA = """
+ALTER TABLE agent_enrollment_tokens ADD COLUMN revoked_at TEXT;
+ALTER TABLE agents ADD COLUMN revoked_at TEXT;
+ALTER TABLE agents ADD COLUMN token_expires_at TEXT;
+ALTER TABLE agents ADD COLUMN rotated_at TEXT;
+"""
+
 SERVER_MIGRATIONS = (
     (1, SERVER_SCHEMA),
+    (2, auth.AUTH_SCHEMA),
+    (3, TOKEN_LIFETIME_SCHEMA),
 )
 
 # Актуальная версия серверной схемы.
@@ -94,7 +110,8 @@ def _has_server_tables(conn):
     row = conn.execute(
         "SELECT COUNT(*) FROM sqlite_master"
         " WHERE type = 'table' AND name IN ("
-        "'agents', 'agent_reports', 'agent_enrollment_tokens')"
+        "'agents', 'agent_reports', 'agent_enrollment_tokens',"
+        " 'api_keys', 'audit_log')"
     ).fetchone()
     return bool(row and row[0])
 
@@ -233,13 +250,75 @@ def create_enrollment_token(conn, label="", ttl_minutes=60, max_uses=1,
     return raw_token, iso_utc(expires_dt)
 
 
-def enroll_agent(conn, enrollment_token, name="", remote_ip="", now=None):
-    """Обменивает токен регистрации на постоянный токен агента."""
+def revoke_enrollment_token(conn, token_id, now=None):
+    """Отзывает токен регистрации по id.
+
+    True, если токен найден и не был отозван ранее. Повторный отзыв — False,
+    запись аудита не дублируется.
+    """
+    now_dt = parse_time(now) if now is not None else utc_now()
+    cur = conn.execute(
+        """
+        UPDATE agent_enrollment_tokens SET revoked_at = ?
+        WHERE id = ? AND revoked_at IS NULL
+        """,
+        (iso_utc(now_dt), int(token_id)),
+    )
+    conn.commit()
+    if cur.rowcount == 1:
+        auth.record_audit(conn, actor="cli", action="enroll_token_revoked",
+                          details=f"id={int(token_id)}")
+        return True
+    return False
+
+
+def list_enrollment_tokens(conn, now=None):
+    """Токены регистрации без хешей (CLI, этап 4.2).
+
+    Каждому элементу добавлено вычисленное состояние: ``active`` /
+    ``expired`` / ``revoked``.
+    """
+    now_dt = parse_time(now) if now is not None else utc_now()
+    rows = conn.execute(
+        """
+        SELECT id, label, created_at, expires_at, max_uses, used_count,
+               revoked_at
+        FROM agent_enrollment_tokens
+        ORDER BY id
+        """
+    ).fetchall()
+    items = []
+    for row in rows:
+        item = dict(row)
+        if item["revoked_at"]:
+            state = "revoked"
+        else:
+            try:
+                state = ("active"
+                         if parse_time(item["expires_at"]) > now_dt
+                         else "expired")
+            except (TypeError, ValueError):
+                state = "expired"
+        item["state"] = state
+        items.append(item)
+    return items
+
+
+def enroll_agent(conn, enrollment_token, name="", remote_ip="", now=None,
+                 token_ttl_days=None):
+    """Обменивает токен регистрации на постоянный токен агента.
+
+    ``token_ttl_days`` — срок жизни постоянного токена в днях (0/None —
+    бессрочный токен; этап 4.2).
+    """
     if not isinstance(enrollment_token, str) or not enrollment_token:
         raise EnrollmentError("Токен регистрации недействителен или истёк")
 
     now_dt = parse_time(now) if now is not None else utc_now()
     now_iso_value = iso_utc(now_dt)
+    token_expires_at = None
+    if token_ttl_days is not None and int(token_ttl_days) > 0:
+        token_expires_at = iso_utc(now_dt + timedelta(days=int(token_ttl_days)))
     token_hash = _token_hash(enrollment_token)
 
     try:
@@ -253,6 +332,8 @@ def enroll_agent(conn, enrollment_token, name="", remote_ip="", now=None):
             expired = parse_time(row["expires_at"]) <= now_dt
         except (TypeError, ValueError):
             expired = True
+        if row["revoked_at"]:
+            raise EnrollmentError("Токен регистрации недействителен или истёк")
         if expired or row["used_count"] >= row["max_uses"]:
             raise EnrollmentError("Токен регистрации недействителен или истёк")
 
@@ -276,8 +357,8 @@ def enroll_agent(conn, enrollment_token, name="", remote_ip="", now=None):
                 """
                 INSERT INTO agents (
                     agent_id, token_hash, hostname, created_at,
-                    last_ip, agent_version
-                ) VALUES (?, ?, ?, ?, ?, ?)
+                    last_ip, agent_version, token_expires_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     agent_id,
@@ -286,6 +367,7 @@ def enroll_agent(conn, enrollment_token, name="", remote_ip="", now=None):
                     now_iso_value,
                     str(remote_ip or "")[:64],
                     "",
+                    token_expires_at,
                 ),
             )
     except EnrollmentError:
@@ -301,14 +383,99 @@ def enroll_agent(conn, enrollment_token, name="", remote_ip="", now=None):
     }
 
 
-def authenticate_agent(conn, token):
-    """Возвращает запись агента по Bearer-токену или None."""
+def authenticate_agent(conn, token, now=None):
+    """Возвращает запись агента по Bearer-токену или None.
+
+    None для неизвестного, отозванного и истёкшего токена (этап 4.2).
+    """
     if not isinstance(token, str) or not token:
         return None
-    return conn.execute(
+    row = conn.execute(
         "SELECT * FROM agents WHERE token_hash = ?",
         (_token_hash(token),),
     ).fetchone()
+    if row is None:
+        return None
+    now_dt = parse_time(now) if now is not None else utc_now()
+    if row["revoked_at"]:
+        return None
+    if row["token_expires_at"]:
+        try:
+            if parse_time(row["token_expires_at"]) <= now_dt:
+                return None
+        except (TypeError, ValueError):
+            return None
+    return row
+
+
+def agent_token_status(conn, token, now=None):
+    """Статус токена агента: ``ok``/``unknown``/``revoked``/``expired``.
+
+    Нужен API для точного ответа 401: отозванному/истёкшему токену
+    объясняют повторную регистрацию, неизвестному — просто отказ.
+    """
+    if not isinstance(token, str) or not token:
+        return "unknown"
+    row = conn.execute(
+        "SELECT * FROM agents WHERE token_hash = ?",
+        (_token_hash(token),),
+    ).fetchone()
+    if row is None:
+        return "unknown"
+    now_dt = parse_time(now) if now is not None else utc_now()
+    if row["revoked_at"]:
+        return "revoked"
+    if row["token_expires_at"]:
+        try:
+            if parse_time(row["token_expires_at"]) <= now_dt:
+                return "expired"
+        except (TypeError, ValueError):
+            return "expired"
+    return "ok"
+
+
+def rotate_agent_token(conn, agent_id, now=None):
+    """Ротирует постоянный токен агента. Возвращает (сырой_токен, когда).
+
+    Старый токен немедленно недействителен: token_hash заменяется.
+    """
+    now_dt = parse_time(now) if now is not None else utc_now()
+    row = conn.execute(
+        "SELECT id FROM agents WHERE agent_id = ?", (str(agent_id),)
+    ).fetchone()
+    if row is None:
+        raise ValueError(f"Агент не найден: {agent_id}")
+    agent_token = "agnt_" + secrets.token_urlsafe(32)
+    rotated_at = iso_utc(now_dt)
+    conn.execute(
+        "UPDATE agents SET token_hash = ?, rotated_at = ? WHERE id = ?",
+        (_token_hash(agent_token), rotated_at, row["id"]),
+    )
+    conn.commit()
+    auth.record_audit(conn, actor="cli", action="agent_token_rotated",
+                      details=f"agent_id={agent_id}")
+    return agent_token, rotated_at
+
+
+def revoke_agent(conn, agent_id, now=None):
+    """Отзывает агента: его постоянный токен перестаёт приниматься.
+
+    True, если агент найден и не был отозван ранее.
+    """
+    now_dt = parse_time(now) if now is not None else utc_now()
+    cur = conn.execute(
+        """
+        UPDATE agents SET revoked_at = ?
+        WHERE agent_id = ? AND revoked_at IS NULL
+        """,
+        (iso_utc(now_dt), str(agent_id)),
+    )
+    conn.commit()
+    if cur.rowcount == 1:
+        auth.record_audit(conn, actor="cli", action="agent_revoked",
+                          details=f"agent_id={agent_id}")
+        return True
+    return False
 
 
 def _valid_ipv4(value):
@@ -476,8 +643,8 @@ def list_agents(conn, stale_after_seconds=900, now=None):
         except (TypeError, ValueError):
             inventory = {}
 
-        status = "pending"
-        if row["last_seen"]:
+        status = "revoked" if row["revoked_at"] else "pending"
+        if status != "revoked" and row["last_seen"]:
             try:
                 age = now_dt - parse_time(row["last_seen"])
                 status = ("online" if age.total_seconds() <= stale_after_seconds
@@ -495,6 +662,9 @@ def list_agents(conn, stale_after_seconds=900, now=None):
             "last_ip": row["last_ip"],
             "latest_collected_at": row["latest_collected_at"],
             "status": status,
+            "token_expires_at": row["token_expires_at"],
+            "revoked_at": row["revoked_at"],
+            "rotated_at": row["rotated_at"],
             "inventory": inventory,
         })
     return result

@@ -71,6 +71,28 @@ auto_scan = true
 # Сколько последних отчётов агента хранить в agent_reports.
 report_history_limit = 100
 
+# Требовать ли API-ключ (RBAC) для чтения /api/* (этап 4.1).
+# Ключи выпускаются командой ncheck-server key create; дашборд
+# спрашивает ключ в поле сверху (хранит в localStorage браузера).
+# Токены агентов (/api/v1/agents/*) — отдельный контур, к ним не
+# относится. false — открытая модель, только для доверенной сети.
+auth_required = true
+
+# Срок хранения журнала аудита в днях: неудачные аутентификации,
+# выпуск/отзыв ключей, экспорты данных. 0 — записи не удалять.
+audit_retention_days = 90
+
+# Rate limiting /api/* и регистрации (этап 4.2): при превышении — 429
+# с заголовком Retry-After. Лимиты считаются по IP в рамках процесса.
+rate_limit_enabled = true
+api_rate_limit_per_minute = 300
+enroll_attempts = 10
+enroll_window_minutes = 15
+
+# Срок жизни постоянного токена агента в днях; 0 — бессрочно (этап 4.2).
+# Ротация и отзыв: ncheck-server agent rotate/revoke.
+agent_token_ttl_days = 0
+
 [notifications]
 # Уведомления о сетевых событиях (этап 3.3): конфликты IP, новые
 # устройства, уход в offline. События берутся из таблицы events, доставка
