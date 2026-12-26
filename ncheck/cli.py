@@ -328,18 +328,31 @@ def main(argv=None):
             logger.error("Ошибка записи HTML: %s", e)
 
     # ---------- Итог ----------
-    total     = current["total_hosts"]
+    total     = current.get("total_hosts")
     online    = current["online_count"]
     offline   = current["offline_count"]
     passive   = current.get("passive_count", 0)
     conflicts = [d for d in current["devices"] if d.get("conflict")]
 
+    # IPv6 (этап 3.6): total_hosts = None — «всего адресов» и «свободно»
+    # не вычисляются.
+    total_line = (
+        f"Всего адресов                : {total}"
+        if isinstance(total, int)
+        else "Всего адресов                : не оценивается (IPv6)"
+    )
+    free_line = (
+        f"Свободно (никогда не видели) : {total - online - offline}"
+        if isinstance(total, int)
+        else "Свободно (никогда не видели) : —"
+    )
+
     print("\n" + "-" * 50)
-    print(f"Всего адресов                : {total}")
+    print(total_line)
     print(f"В сети сейчас                : {online}")
     print(f"   из них только в трафике   : {passive}")
     print(f"Не в сети (известны, молчат) : {offline}")
-    print(f"Свободно (никогда не видели) : {total - online - offline}")
+    print(free_line)
     print(f"Конфликтов                   : {len(conflicts)}")
     for c in conflicts:
         print(f"   [!] {c['ip']} -> {', '.join(c['macs'])}")

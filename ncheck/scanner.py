@@ -16,12 +16,16 @@ NetworkCheck — оркестратор сканирования.
   3b  Сбор баннеров (HTTP, TLS, SSH/FTP/VNC, SSDP, TTL)
   3c  SNMP, SMB, LLMNR
   Сборка: online-устройства + offline из реестра
+
+IPv6 (этап 3.6): отдельная ветка build_snapshot — NDP/mDNS-пассивное
+обнаружение вместо ARP, без обогащения и резолвинга имён; порты — nmap
+с флагом -6; total_hosts = None (число адресов /64 не имеет смысла).
 """
 
 import logging
 import time
 from concurrent.futures import ThreadPoolExecutor
-from ipaddress import IPv4Network, IPv4Address
+from ipaddress import IPv4Network, IPv4Address, IPv6Network, IPv6Address
 
 from ncheck import settings
 from ncheck.config import STATUS_CONFLICT, STATUS_OCCUPIED, STATUS_OFFLINE
@@ -31,6 +35,7 @@ from ncheck.classifier import classify_device
 from ncheck.discovery import (
     HAS_NMAP,
     arp_scan,
+    ndp_passive_discovery,
     passive_discovery,
     scan_ports_batch,
     format_ports,
@@ -60,6 +65,169 @@ def _log_phase(phase, t0, **extra):
                  f" {parts}" if parts else "")
 
 
+def _ipv6_sort_key(ip):
+    """Числовая сортировка IPv6-адресов; нечитаемые значения — в конце."""
+    try:
+        return (0, IPv6Address(ip))
+    except (TypeError, ValueError):
+        return (1, str(ip))
+
+
+def _build_snapshot_ipv6(network, known_devices, timestamp,
+                         passive_timeout=None, interface=None,
+                         enable_ports=False, ports_range=None,
+                         nmap_args=None):
+    """Скан IPv6-подсети (этап 3.6): пассивное NDP-обнаружение, без ARP.
+
+    Отличия от IPv4:
+    • активного обнаружения нет: NDP-перебор /64 (1.8·10^19 адресов)
+      практически невыполним, хосты обнаруживаются по NDP/mDNS-трафику
+      в окне прослушивания (``passive_timeout``);
+    • ``total_hosts`` — None: число адресов префикса не имеет смысла,
+      отчёты показывают «не оценивается»;
+    • фазы обогащения и резолвинга имён пропускаются (hostlens/DNS/
+      NetBIOS работают только для IPv4); при ``--enable-ports`` порты
+      сканируются nmap с флагом -6.
+    """
+    if passive_timeout is None:
+        passive_timeout = settings.get("scan.passive_timeout")
+    if passive_timeout <= 0:
+        passive_timeout = 15
+        logger.info(
+            "IPv6: passive_timeout не задан — использую %d с прослушивания NDP",
+            passive_timeout,
+        )
+
+    logger.info("Фаза 1/4: IPv6 NDP-обнаружение (пассивное) %s", network)
+    t0 = time.time()
+    found = ndp_passive_discovery(
+        str(network), interface=interface, timeout=passive_timeout
+    )
+    _log_phase("ndp", t0, devices=len(found))
+
+    online_devices = []
+    for ip in sorted(found, key=_ipv6_sort_key):
+        mac = found[ip]
+        online_devices.append({
+            "ip":            ip,
+            "macs":          [mac] if mac else [],
+            "hostname":      "",
+            "friendly_name": "",
+            "manufacturer":  "",
+            "device_type":   "",
+            "model":         "",
+            "os":            "",
+            "confidence":    None,
+            "open_ports":    [],
+            "banners":       {},
+            "snmp":          {},
+            "smb":           None,
+            "conflict":      False,
+            "status":        STATUS_OCCUPIED,
+            "online":        True,
+            "passive_only":  True,
+            "last_seen":     timestamp,
+        })
+    logger.info("По NDP замечено %d IPv6-хостов (%.1f с)",
+                len(online_devices), time.time() - t0)
+    if not online_devices:
+        logger.warning(
+            "IPv6 NDP-обнаружение вернуло 0 хостов. Проверьте: виден ли "
+            "NDP/mDNS-трафик интерфейсу (passive_timeout), не слишком ли "
+            "короткое окно прослушивания, есть ли IPv6-хосты в сети."
+        )
+
+    # Фаза 3 (IPv6-вариант): порты с -6, классификация, баннеры.
+    if enable_ports and HAS_NMAP and online_devices:
+        if ports_range is None:
+            ports_range = settings.get("scan.ports")
+        if nmap_args is None:
+            nmap_args = settings.get("scan.nmap_args")
+        if "-6" not in (nmap_args or ""):
+            nmap_args = f"{nmap_args or ''} -6".strip()
+        logger.info("Фаза 3/4: IPv6-сканирование портов (args: %s)", nmap_args)
+        t0 = time.time()
+        ips_for_ports = [d["ip"] for d in online_devices]
+        ports_by_ip = scan_ports_batch(ips_for_ports, ports_range, nmap_args)
+        for dev in online_devices:
+            dev["open_ports"] = ports_by_ip.get(dev["ip"], [])
+            dtype, conf = classify_device(dev["open_ports"],
+                                          dev.get("manufacturer", ""))
+            if dtype:
+                cur_conf = dev.get("confidence") or 0
+                if not dev.get("device_type") or conf >= cur_conf:
+                    dev["device_type"] = dtype
+                    if conf > cur_conf:
+                        dev["confidence"] = conf
+            dev["passive_only"] = not dev["open_ports"]
+        _log_phase("ports6", t0, devices=len(online_devices))
+
+        t0 = time.time()
+        for dev in online_devices:
+            dev["banners"] = gather_banners(
+                dev["ip"], dev.get("open_ports", [])
+            )
+        _log_phase("banners6", t0)
+    elif enable_ports and not HAS_NMAP:
+        logger.warning("python-nmap не установлен — сканирование портов "
+                       "пропущено.")
+
+    # Offline: известные из реестра в текущем префиксе.
+    online_ips = {d["ip"] for d in online_devices}
+    offline_devices = []
+    for ip, entry in known_devices.items():
+        if ip in online_ips or not isinstance(entry, dict):
+            continue
+        try:
+            ip_obj = IPv6Address(ip)
+        except (TypeError, ValueError):
+            continue  # IPv4 в реестре — не часть этого снимка
+        if ip_obj not in network:
+            continue
+        offline_devices.append({
+            "ip":            ip,
+            "macs":          entry.get("macs", []),
+            "hostname":      entry.get("hostname", ""),
+            "friendly_name": entry.get("friendly_name", ""),
+            "manufacturer":  entry.get("manufacturer", ""),
+            "device_type":   entry.get("device_type", ""),
+            "model":         entry.get("model", ""),
+            "os":            entry.get("os", ""),
+            "confidence":    entry.get("confidence"),
+            "open_ports":    entry.get("open_ports", []),
+            "banners":       entry.get("banners", {}),
+            "snmp":          entry.get("snmp", {}),
+            "smb":           entry.get("smb"),
+            "conflict":      False,
+            "status":        STATUS_OFFLINE,
+            "online":        False,
+            "passive_only":  False,
+            "last_seen":     entry.get("last_seen", ""),
+        })
+    offline_devices.sort(key=lambda d: _ipv6_sort_key(d["ip"]))
+
+    if offline_devices:
+        logger.info("Известных, но не отвечающих: %d", len(offline_devices))
+
+    snapshot = {
+        "timestamp":     timestamp,
+        "subnet":        str(network),
+        "ip_version":    6,
+        "devices":       online_devices + offline_devices,
+        "online_count":  len(online_devices),
+        "offline_count": len(offline_devices),
+        "passive_count": len(online_devices),
+        # IPv6: число адресов префикса не имеет смысла (/64 — 1.8·10^19);
+        # отчёты показывают «не оценивается».
+        "total_hosts":   None,
+    }
+    logger.info(
+        "phase=scan ipv6 online=%d offline=%d subnet=%s",
+        len(online_devices), len(offline_devices), network,
+    )
+    return snapshot, online_devices
+
+
 def build_snapshot(subnet, known_devices, enrich_mode=None,
                    passive_timeout=None, interface=None,
                    enable_ports=False, ports_range=None,
@@ -76,7 +244,17 @@ def build_snapshot(subnet, known_devices, enrich_mode=None,
         ports_range = settings.get("scan.ports")
     if nmap_args is None:
         nmap_args = settings.get("scan.nmap_args")
-    network = IPv4Network(subnet, strict=False)
+    try:
+        network = IPv4Network(subnet, strict=False)
+    except ValueError:
+        # IPv6-подсеть (этап 3.6): отдельная ветка без ARP и обогащения.
+        network = IPv6Network(subnet, strict=False)
+        return _build_snapshot_ipv6(
+            network, known_devices, timestamp=now_iso(),
+            passive_timeout=passive_timeout, interface=interface,
+            enable_ports=enable_ports, ports_range=ports_range,
+            nmap_args=nmap_args,
+        )
     timestamp = now_iso()
     scan_start = time.time()
 
@@ -336,6 +514,7 @@ def build_snapshot(subnet, known_devices, enrich_mode=None,
     snapshot = {
         "timestamp":     timestamp,
         "subnet":        str(network),
+        "ip_version":    4,
         "devices":       online_devices + offline_devices,
         "online_count":  len(online_devices),
         "offline_count": len(offline_devices),

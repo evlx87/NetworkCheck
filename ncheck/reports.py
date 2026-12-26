@@ -24,7 +24,7 @@ import json
 import math
 from collections import Counter
 from html import escape as html_escape
-from ipaddress import IPv4Network, IPv4Address
+from ipaddress import IPv4Network, IPv4Address, IPv6Address
 from pathlib import Path
 
 from ncheck import __version__
@@ -51,6 +51,22 @@ from ncheck.enrichment import (
 
 
 # ---------- Excel: утилиты ----------
+def _report_ip_sort_key(ip):
+    """Сортировка адресов: сначала IPv4 (численно), затем IPv6, затем текст.
+
+    Нужна для снимков смешанного семейства (этап 3.6): IPv4Address сам по
+    себе падает на IPv6-строках.
+    """
+    try:
+        return (0, IPv4Address(ip))
+    except (TypeError, ValueError):
+        pass
+    try:
+        return (1, IPv6Address(ip))
+    except (TypeError, ValueError):
+        return (2, str(ip))
+
+
 def autosize(ws, min_width=10, max_width=45):
     """Автоширина колонок по содержимому (с потолком max_width)."""
     for col_cells in ws.columns:
@@ -69,18 +85,21 @@ def write_summary_sheet(wb, snapshot, known_count):
     ws["A1"].font = Font(bold=True, size=14)
     online  = snapshot["online_count"]
     offline = snapshot["offline_count"]
-    total   = snapshot["total_hosts"]
-    free    = total - online - offline
+    total   = snapshot.get("total_hosts")
+    # IPv6 (этап 3.6): total_hosts = None — число адресов префикса
+    # не имеет смысла, «свободно» не вычисляется.
+    total_value = total if isinstance(total, int) else "не оценивается (IPv6)"
+    free_value = (total - online - offline) if isinstance(total, int) else "—"
     info = [
         ("Подсеть",                              snapshot["subnet"]),
         ("Дата и время",                         snapshot["timestamp"]),
-        ("Всего адресов",                        total),
+        ("Всего адресов",                        total_value),
         ("В сети сейчас (занято)",               online),
         ("Из них только в трафике (ARP молчит)", snapshot.get("passive_count", 0)),
         ("Из них конфликтов IP",                 sum(1 for d in snapshot["devices"]
                                                      if d.get("conflict"))),
         ("Не в сети (известны, но молчат)",      offline),
-        ("Свободно (никогда не видели)",         free),
+        ("Свободно (никогда не видели)",        free_value),
         ("Всего устройств в реестре",            known_count),
     ]
     for i, (k, v) in enumerate(info, start=3):
@@ -110,10 +129,18 @@ def write_current_sheet(wb, snapshot):
         cell.border = BORDER
 
     dev_map = {d["ip"]: d for d in snapshot["devices"]}
-    network = IPv4Network(snapshot["subnet"], strict=False)
+    try:
+        network = IPv4Network(snapshot["subnet"], strict=False)
+        ip_sequence = [str(ip) for ip in network.hosts()]
+    except ValueError:
+        # IPv6 (этап 3.6): перебор адресов префикса невыполним — строки
+        # только по обнаруженным/известным устройствам.
+        ip_sequence = sorted(
+            (d["ip"] for d in snapshot["devices"]),
+            key=_report_ip_sort_key,
+        )
     row = 2
-    for ip in network.hosts():
-        ip_str = str(ip)
+    for ip_str in ip_sequence:
         dev = dev_map.get(ip_str)
 
         if dev is None:
@@ -174,7 +201,7 @@ def compute_changes(prev, curr):
     prev_map = {d["ip"]: d for d in prev.get("devices", [])}
     curr_map = {d["ip"]: d for d in curr.get("devices", [])}
     changes = []
-    for ip in sorted(set(prev_map) | set(curr_map), key=IPv4Address):
+    for ip in sorted(set(prev_map) | set(curr_map), key=_report_ip_sort_key):
         p = prev_map.get(ip)
         c = curr_map.get(ip)
         if p is None:
@@ -352,17 +379,19 @@ def write_excel_report(snapshot, previous, filename, known_count):
 
 def write_json_report(snapshot, previous, filename, known_count):
     """Экспорт в JSON: summary + devices + changes."""
+    total = snapshot.get("total_hosts")
     data = {
         "timestamp": snapshot["timestamp"],
         "subnet": snapshot["subnet"],
+        "ip_version": snapshot.get("ip_version", 4),
         "summary": {
-            "total_hosts":      snapshot["total_hosts"],
+            "total_hosts":      total,
             "online":           snapshot["online_count"],
             "offline":          snapshot["offline_count"],
             "passive_only":     snapshot.get("passive_count", 0),
-            "free":             snapshot["total_hosts"]
-                                - snapshot["online_count"]
-                                - snapshot["offline_count"],
+            "free":             (total - snapshot["online_count"]
+                                 - snapshot["offline_count"])
+                                if isinstance(total, int) else None,
             "conflicts":        sum(1 for d in snapshot["devices"]
                                     if d.get("conflict")),
             "known_in_registry": known_count,
