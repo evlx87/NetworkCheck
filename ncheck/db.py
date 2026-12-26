@@ -696,6 +696,145 @@ def save_snapshot_to_db(snapshot, db_path=None, mode="scan"):
         conn.close()
 
 
+def _run_to_snapshot(conn, run_row):
+    """Собирает снимок из строки scan_runs и его scan_devices.raw_json."""
+    devices = []
+    for row in conn.execute(
+            "SELECT raw_json FROM scan_devices WHERE run_id = ? ORDER BY id",
+            (run_row["id"],)):
+        try:
+            devices.append(json.loads(row["raw_json"]))
+        except (TypeError, ValueError):
+            continue
+    return {
+        "timestamp": run_row["started_at"],
+        "subnet": run_row["subnet"],
+        "mode": run_row["mode"],
+        "total_hosts": run_row["total_hosts"],
+        "online_count": run_row["online_count"],
+        "offline_count": run_row["offline_count"],
+        "conflict_count": run_row["conflict_count"],
+        "duration_sec": run_row["duration_sec"],
+        "devices": devices,
+    }
+
+
+def load_previous_snapshot_from_db(db_path=None):
+    """Последний снимок из БД или None (нет файла БД / сканов не было).
+
+    Снимок восстанавливается из scan_runs + scan_devices.raw_json и имеет
+    тот же формат, что и снимки старого scan_history.json. Чтение не создаёт
+    файл базы.
+    """
+    path = get_db_path(db_path)
+    if not path.exists():
+        return None
+    conn = get_connection(db_path)
+    try:
+        row = conn.execute(
+            "SELECT * FROM scan_runs ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        if row is None:
+            return None
+        return _run_to_snapshot(conn, row)
+    except sqlite3.Error as e:
+        logger.warning("Не удалось прочитать последний снимок из БД: %s", e)
+        return None
+    finally:
+        conn.close()
+
+
+def load_history_from_db(db_path=None, limit=100):
+    """Последние `limit` снимков из БД в хронологическом порядке.
+
+    Аналог старого scan_history.json (снимок — dict с ключами timestamp,
+    subnet, devices, ...). Пустой список, если БД нет, сканов не было
+    или limit <= 0. Чтение не создаёт файл базы.
+    """
+    if limit <= 0:
+        return []
+    path = get_db_path(db_path)
+    if not path.exists():
+        return []
+    conn = get_connection(db_path)
+    try:
+        rows = conn.execute(
+            "SELECT * FROM scan_runs ORDER BY id DESC LIMIT ?", (limit,)
+        ).fetchall()
+        return [_run_to_snapshot(conn, row) for row in reversed(rows)]
+    except sqlite3.Error as e:
+        logger.warning("Не удалось прочитать историю из БД: %s", e)
+        return []
+    finally:
+        conn.close()
+
+
+def load_known_devices_from_db(db_path=None):
+    """Реестр известных устройств из SQLite — единый источник истины (R3).
+
+    Формат совпадает со старым known_devices.json: {ip: entry}, где entry —
+    dict с macs, hostname, friendly_name, manufacturer, device_type, model,
+    os, confidence, open_ports, banners, snmp, smb, first_seen, last_seen.
+
+    Источники: devices (identity-поля и current_ip), mac_addresses (MAC),
+    scan_devices.raw_json (последний профиль: open_ports/banners/snmp/smb).
+    Устройства с пустым current_ip пропускаются. Пустой dict — если БД нет
+    или в ней ещё нет таблиц. Чтение не создаёт файл базы.
+    """
+    path = get_db_path(db_path)
+    if not path.exists():
+        return {}
+    conn = get_connection(db_path)
+    try:
+        if not has_tables(conn):
+            return {}
+        profiles = {}
+        for row in conn.execute(
+                "SELECT sd.device_id, sd.raw_json FROM scan_devices sd"
+                " JOIN (SELECT device_id, MAX(id) AS max_id"
+                "       FROM scan_devices WHERE device_id IS NOT NULL"
+                "       GROUP BY device_id) latest ON sd.id = latest.max_id"):
+            try:
+                profiles[row["device_id"]] = json.loads(row["raw_json"])
+            except (TypeError, ValueError):
+                continue
+        macs_by_device = {}
+        for row in conn.execute(
+                "SELECT device_id, mac FROM mac_addresses ORDER BY id"):
+            macs_by_device.setdefault(row["device_id"], []).append(row["mac"])
+        known = {}
+        for row in conn.execute(
+                "SELECT id, current_ip, hostname, friendly_name, manufacturer,"
+                " device_type, model, os, confidence, first_seen, last_seen"
+                " FROM devices ORDER BY id"):
+            ip = row["current_ip"]
+            if not ip:
+                continue
+            profile = profiles.get(row["id"]) or {}
+            known[ip] = {
+                "macs":          macs_by_device.get(row["id"], []),
+                "hostname":      row["hostname"] or "",
+                "friendly_name": row["friendly_name"] or "",
+                "manufacturer":  row["manufacturer"] or "",
+                "device_type":   row["device_type"] or "",
+                "model":         row["model"] or "",
+                "os":            row["os"] or "",
+                "confidence":    row["confidence"],
+                "open_ports":    profile.get("open_ports", []),
+                "banners":       profile.get("banners", {}),
+                "snmp":          profile.get("snmp", {}),
+                "smb":           profile.get("smb"),
+                "first_seen":    row["first_seen"] or profile.get("first_seen"),
+                "last_seen":     row["last_seen"] or profile.get("last_seen", ""),
+            }
+        return known
+    except sqlite3.Error as e:
+        logger.warning("Не удалось прочитать реестр из БД: %s", e)
+        return {}
+    finally:
+        conn.close()
+
+
 def migrate_known_devices_to_db(known_devices, db_path=None):
     """Мигрирует known_devices.json в SQLite.
 

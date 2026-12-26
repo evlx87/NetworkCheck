@@ -406,9 +406,14 @@ class CliTests(unittest.TestCase):
                 self.assertTrue(Path(tmp, "report.xlsx").is_file())
                 self.assertTrue(Path(tmp, "dashboard.html").is_file())
                 self.assertTrue(Path(tmp, "report.json").is_file())
-                # SQLite — единый источник истины: JSON-история не пишется.
+                # SQLite — единый источник истины: JSON не пишется.
                 self.assertFalse(Path(tmp, "history.json").exists())
+                self.assertFalse(Path(tmp, "known.json").exists())
                 self.assertTrue(Path(tmp, "ncheck.db").is_file())
+                # Реестр после скана читается из БД.
+                known_from_db = db.load_known_devices_from_db(
+                    os.path.join(tmp, "ncheck.db"))
+                self.assertIn("192.168.0.10", known_from_db)
             finally:
                 os.chdir(cwd)
 
@@ -1316,6 +1321,111 @@ class SchemaMigrationTests(unittest.TestCase):
                         code = admin_cli.main(["db", command])
                     self.assertEqual(code, 1)
                     self.assertIn("новее программы", out.getvalue())
+
+
+class DbSourceTests(unittest.TestCase):
+    """Этап 1.3 (R3): реестр и история читаются из SQLite, а не из JSON."""
+
+    def test_missing_db_returns_empty_and_is_not_created(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "missing.db")
+            self.assertEqual(db.load_known_devices_from_db(path), {})
+            self.assertEqual(db.load_history_from_db(path), [])
+            self.assertIsNone(db.load_previous_snapshot_from_db(path))
+            self.assertFalse(os.path.exists(path))
+
+    def test_registry_roundtrip_from_snapshot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "test.db")
+            online = make_device(
+                "192.168.0.10",
+                macs=["AA:BB:CC:DD:EE:01"],
+                hostname="host-10",
+                open_ports=[{"port": 80, "service": "http"}],
+                banners={"http": {"80": {"server": "Test"}}},
+                snmp={"sysDescr": "Test"},
+                last_seen="2026-12-26T10:00:00",
+            )
+            offline = make_device(
+                "192.168.0.99",
+                macs=["AA:BB:CC:DD:EE:02"],
+                hostname="old-host",
+                status=STATUS_OFFLINE,
+                last_seen="2026-12-20T10:00:00",
+            )
+            snapshot = make_snapshot([online, offline],
+                                     timestamp="2026-12-26T10:00:00")
+            db.init_db(path)
+            db.save_snapshot_to_db(snapshot, db_path=path, mode="scan")
+
+            known = db.load_known_devices_from_db(path)
+            self.assertEqual(set(known), {"192.168.0.10", "192.168.0.99"})
+
+            entry = known["192.168.0.10"]
+            self.assertEqual(entry["hostname"], "host-10")
+            self.assertEqual(entry["macs"], ["AA:BB:CC:DD:EE:01"])
+            self.assertEqual(entry["last_seen"], "2026-12-26T10:00:00")
+            self.assertEqual(entry["open_ports"],
+                             [{"port": 80, "service": "http"}])
+            self.assertEqual(entry["banners"]["http"]["80"]["server"], "Test")
+            self.assertEqual(entry["snmp"], {"sysDescr": "Test"})
+            self.assertTrue(entry["first_seen"])
+
+            # Offline-устройство тоже входит в реестр (для следующей
+            # секции offline в снимке).
+            self.assertEqual(known["192.168.0.99"]["hostname"], "old-host")
+            self.assertEqual(known["192.168.0.99"]["last_seen"],
+                             "2026-12-20T10:00:00")
+
+    def test_registry_keeps_first_seen_across_scans(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "test.db")
+            db.init_db(path)
+            snap1 = make_snapshot(
+                [make_device("192.168.0.10",
+                             macs=["AA:BB:CC:DD:EE:01"],
+                             last_seen="2026-12-26T10:00:00")],
+                timestamp="2026-12-26T10:00:00")
+            snap2 = make_snapshot(
+                [make_device("192.168.0.10",
+                             macs=["AA:BB:CC:DD:EE:01"],
+                             last_seen="2026-12-26T11:00:00")],
+                timestamp="2026-12-26T11:00:00")
+            db.save_snapshot_to_db(snap1, db_path=path)
+            db.save_snapshot_to_db(snap2, db_path=path)
+
+            known = db.load_known_devices_from_db(path)
+            entry = known["192.168.0.10"]
+            self.assertEqual(entry["first_seen"], "2026-12-26T10:00:00")
+            self.assertEqual(entry["last_seen"], "2026-12-26T11:00:00")
+
+    def test_previous_and_history_from_db(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "test.db")
+            db.init_db(path)
+            snap1 = make_snapshot(
+                [make_device("192.168.0.10", macs=["AA:BB:CC:DD:EE:01"])],
+                timestamp="2026-12-26T10:00:00")
+            snap2 = make_snapshot(
+                [make_device("192.168.0.11", macs=["AA:BB:CC:DD:EE:02"])],
+                timestamp="2026-12-26T11:00:00")
+            db.save_snapshot_to_db(snap1, db_path=path)
+            db.save_snapshot_to_db(snap2, db_path=path)
+
+            prev = db.load_previous_snapshot_from_db(path)
+            self.assertEqual(prev["timestamp"], "2026-12-26T11:00:00")
+            self.assertEqual(prev["subnet"], "192.168.0.0/24")
+            self.assertEqual([d["ip"] for d in prev["devices"]],
+                             ["192.168.0.11"])
+
+            history = db.load_history_from_db(path)
+            self.assertEqual([s["timestamp"] for s in history],
+                             ["2026-12-26T10:00:00", "2026-12-26T11:00:00"])
+            self.assertEqual(
+                [s["timestamp"]
+                 for s in db.load_history_from_db(path, limit=1)],
+                ["2026-12-26T11:00:00"])
+            self.assertEqual(db.load_history_from_db(path, limit=0), [])
 
 
 class LoggingTests(unittest.TestCase):
