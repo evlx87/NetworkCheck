@@ -78,3 +78,9 @@ hostname_timeout = 1
 
 # Максимум потоков для NetBIOS-резолвинга
 netbios_max_workers = 20
+
+# Воркеры для параллельного ARP-сканирования по чанкам (1 — последовательно)
+arp_workers = 4
+
+# Максимум одновременных hostlens-запросов при батч-обогащении
+enrich_max_concurrent = 32

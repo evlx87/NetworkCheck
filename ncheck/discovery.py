@@ -42,8 +42,18 @@ logger = logging.getLogger(__name__)
 
 
 # ---------- ARP-скан ----------
-def arp_scan(subnet, chunk_size=None):
+def arp_scan(subnet, chunk_size=None, workers=None):
     """ARP-скан подсети. Отправляет запросы чанками по chunk_size адресов.
+
+    При ``workers`` > 1 чанки обрабатываются параллельно через
+    ``ThreadPoolExecutor``. Это безопасно: scapy-функция ``srp`` на каждый
+    вызов создаёт собственный L2-сокет (``iface.l2socket()``) и закрывает его
+    после, поэтому одновременные вызовы из разных потоков сокет не делят.
+    ``workers <= 1`` — последовательный скан (прежнее поведение).
+
+    Число воркеров по умолчанию берётся из ``limits.arp_workers``;
+    значение 1 отключает параллелизм. Сбой отдельного чанка не прерывает
+    скан — он логируется и пропускается.
 
     Возвращает dict {ip: [mac1, mac2, ...]} — отсортированные уникальные MAC.
     Несколько MAC на IP — признак конфликта.
@@ -51,21 +61,40 @@ def arp_scan(subnet, chunk_size=None):
     if chunk_size is None:
         chunk_size = settings.get("limits.chunk_size")
     chunk_timeout = settings.get("limits.chunk_timeout")
+    if workers is None:
+        workers = settings.get("limits.arp_workers", 1)
     network = IPv4Network(subnet, strict=False)
     hosts = [str(ip) for ip in network.hosts()]
     total = len(hosts)
+    chunks = [hosts[i:i + chunk_size] for i in range(0, total, chunk_size)]
     ip_to_macs = {}
+    done = 0
 
-    for i in range(0, total, chunk_size):
-        chunk = hosts[i:i + chunk_size]
+    def _scan_chunk(chunk):
         pkt = Ether(dst="ff:ff:ff:ff:ff:ff") / ARP(pdst=chunk)
-        answered, _ = srp(pkt, timeout=chunk_timeout, verbose=False)
+        try:
+            answered, _ = srp(pkt, timeout=chunk_timeout, verbose=False)
+        except Exception as e:
+            logger.warning("ARP-чанк %s… не удался: %s", chunk[0], e)
+            return []
+        return answered
+
+    def _consume(answered):
+        nonlocal done
         for _, received in answered:
             ip = received[ARP].psrc
             mac = received[ARP].hwsrc.upper()
             ip_to_macs.setdefault(ip, []).append(mac)
-        done = min(i + chunk_size, total)
+        done = min(done + chunk_size, total)
         logger.debug("ARP-скан: %s", _progress_bar(done, total))
+
+    if workers > 1 and len(chunks) > 1:
+        with ThreadPoolExecutor(max_workers=min(workers, len(chunks))) as ex:
+            for answered in ex.map(_scan_chunk, chunks):
+                _consume(answered)
+    else:
+        for chunk in chunks:
+            _consume(_scan_chunk(chunk))
 
     for ip in ip_to_macs:
         ip_to_macs[ip] = sorted(set(ip_to_macs[ip]))

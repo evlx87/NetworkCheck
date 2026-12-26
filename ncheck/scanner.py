@@ -38,7 +38,7 @@ from ncheck.discovery import (
 from ncheck.enrichment import (
     HAS_SNMPGET,
     HAS_IMPACKET,
-    enrich_device,
+    enrich_devices,
     gather_banners,
     snmp_probe,
     smb_probe,
@@ -48,6 +48,16 @@ from ncheck.enrichment import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _log_phase(phase, t0, **extra):
+    """Логирует длительность фазы в машиночитаемом виде для логов/мониторинга.
+
+    Формат: ``phase=<имя> duration=<сек> key=value ...`` (ровень DEBUG).
+    """
+    parts = " ".join(f"{k}={v}" for k, v in extra.items())
+    logger.debug("phase=%s duration=%.2f%s", phase, time.time() - t0,
+                 f" {parts}" if parts else "")
 
 
 def build_snapshot(subnet, known_devices, enrich_mode=None,
@@ -68,11 +78,13 @@ def build_snapshot(subnet, known_devices, enrich_mode=None,
         nmap_args = settings.get("scan.nmap_args")
     network = IPv4Network(subnet, strict=False)
     timestamp = now_iso()
+    scan_start = time.time()
 
     # ---------- Фаза 1: ARP ----------
     logger.info("Фаза 1/4: ARP-сканирование %s", network)
     t0 = time.time()
     ip_macs = arp_scan(subnet)
+    _log_phase("arp", t0, devices=len(ip_macs))
     logger.info("Отвечают на ARP: %d устройств (%.1f с)",
                 len(ip_macs), time.time() - t0)
 
@@ -104,10 +116,12 @@ def build_snapshot(subnet, known_devices, enrich_mode=None,
     logger.info("Фаза 2/4: Обогащение профилей (%d шт., режим: %s)",
                 total, enrich_mode)
     t0 = time.time()
+    profiles = enrich_devices(ips_sorted, macs_by_ip=ip_macs,
+                              mode=enrich_mode)
     online_devices = []
     for i, ip in enumerate(ips_sorted, 1):
         macs = ip_macs[ip]
-        info = enrich_device(ip, macs, mode=enrich_mode)
+        info = profiles[ip]
         is_conflict = len(macs) > 1
         passive_only = (not macs)
         online_devices.append({
@@ -143,6 +157,7 @@ def build_snapshot(subnet, known_devices, enrich_mode=None,
         tag = f"  [{' / '.join(tag_parts)}]" if tag_parts else ""
         logger.debug("  [%3d/%d] %-15s -> %s%s%s",
                      i, total, ip, name_display, extra_str, tag)
+    _log_phase("enrich", t0, devices=total)
     logger.info("Готово за %.1f с", time.time() - t0)
 
     # ---------- Фаза 2b: резолвинг имён (только в WSL) ----------
@@ -204,11 +219,15 @@ def build_snapshot(subnet, known_devices, enrich_mode=None,
             ports_str = format_ports(dev["open_ports"])
             tag = f"  [{dtype}]" if dtype else ""
             logger.debug("  [%3d/%d] %-15s -> %s%s", i, total, dev["ip"], ports_str, tag)
+        _log_phase("ports", t0, devices=len(online_devices))
         logger.info("Готово за %.1f с", time.time() - t0)
 
         # --- Фаза 3b: баннеры ---
         logger.info("Фаза 3b: Сбор баннеров, TLS, SSDP, TTL")
         t0 = time.time()
+        # Индекс ip -> устройство: фазы 3b/3c достают устройство за O(1)
+        # вместо линейного прохода по online_devices на каждый результат (R16).
+        by_ip = {d["ip"]: d for d in online_devices}
 
         def _gather(dev):
             return dev["ip"], gather_banners(
@@ -217,10 +236,7 @@ def build_snapshot(subnet, known_devices, enrich_mode=None,
 
         with ThreadPoolExecutor(max_workers=20) as ex:
             for ip, banners in ex.map(_gather, online_devices):
-                for dev in online_devices:
-                    if dev["ip"] == ip:
-                        dev["banners"] = banners
-                        break
+                by_ip[ip]["banners"] = banners
 
         n_http = sum(1 for d in online_devices
                      if d.get("banners", {}).get("http"))
@@ -230,6 +246,7 @@ def build_snapshot(subnet, known_devices, enrich_mode=None,
                      if d.get("banners", {}).get("ssdp"))
         n_ttl  = sum(1 for d in online_devices
                      if d.get("banners", {}).get("ttl"))
+        _log_phase("banners", t0, http=n_http, tls=n_tls, ssdp=n_ssdp, ttl=n_ttl)
         logger.info("HTTP: %d · TLS: %d · SSDP: %d · ICMP TTL: %d (%.1f с)",
                     n_http, n_tls, n_ssdp, n_ttl, time.time() - t0)
 
@@ -252,22 +269,20 @@ def build_snapshot(subnet, known_devices, enrich_mode=None,
 
         with ThreadPoolExecutor(max_workers=20) as ex:
             for ip, extra in ex.map(_snmp_smb_llmnr, online_devices):
-                for dev in online_devices:
-                    if dev["ip"] != ip:
-                        continue
-                    if extra["snmp"]:
-                        dev["snmp"] = extra["snmp"]
-                    if extra["smb"]:
-                        dev["smb"] = extra["smb"]
-                    if extra["llmnr"] and not dev.get("hostname"):
-                        dev["hostname"] = extra["llmnr"]
-                    if (extra["smb"] and extra["smb"].get("server_name")
-                            and not dev.get("hostname")):
-                        dev["hostname"] = extra["smb"]["server_name"]
-                    break
+                dev = by_ip[ip]
+                if extra["snmp"]:
+                    dev["snmp"] = extra["snmp"]
+                if extra["smb"]:
+                    dev["smb"] = extra["smb"]
+                if extra["llmnr"] and not dev.get("hostname"):
+                    dev["hostname"] = extra["llmnr"]
+                if (extra["smb"] and extra["smb"].get("server_name")
+                        and not dev.get("hostname")):
+                    dev["hostname"] = extra["smb"]["server_name"]
 
         n_snmp = sum(1 for d in online_devices if d.get("snmp"))
         n_smb  = sum(1 for d in online_devices if d.get("smb"))
+        _log_phase("snmp_smb", t0, snmp=n_snmp, smb=n_smb)
         logger.info("SNMP: %d · SMB: %d (%.1f с)", n_snmp, n_smb, time.time() - t0)
     elif enable_ports and not HAS_NMAP:
         logger.warning("python-nmap не установлен — сканирование портов пропущено.")
@@ -327,6 +342,9 @@ def build_snapshot(subnet, known_devices, enrich_mode=None,
         "passive_count": passive_count,
         "total_hosts":   len(list(network.hosts())),
     }
+    logger.info("phase=scan duration=%.2f online=%d offline=%d hosts=%d",
+                time.time() - scan_start, len(online_devices),
+                len(offline_devices), snapshot["total_hosts"])
     return snapshot, online_devices
 
 
