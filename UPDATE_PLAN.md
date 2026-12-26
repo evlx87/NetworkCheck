@@ -320,35 +320,40 @@ agent/client.run_agent():
 - **Оценка:** 2 дня.
 - **Реализовано:** единый контракт `{items,total,limit,offset}` — `store.query_devices/query_agents/query_scan_runs` + `clamp_page_limit` (default 100, max 1000), валидация в `app.py` (нечисловой limit/offset и неизвестное поле sort → 400); 14 pytest-тестов `tests/test_api.py`; дашборд читает `items` и показывает `total`. Серверные фильтры в UI и пагинация — этап 3.2.
 
-**3.2. Единый веб-UI**
+**3.2. Единый веб-UI** — ✅ выполнено
 - Выбрать один UI (живой `dashboard.html`), встроить его в `reports.py` (или наоборот — статический снимок как экспорт того же шаблона); добавить вкладки «Активы», «История сканов», «События/алерты», «Агенты».
 - **Файлы:** `ncheck/web/`, `ncheck/reports.py`, `ncheck/server/app.py`.
 - **Приёмка:** один набор компонентов/стилей; статический HTML генерируется из того же источника.
 - **Оценка:** 3–4 дня.
+- **Реализовано:** `dashboard.html` — единый источник живого UI и статического снимка: вкладки «Активы», «История сканов», «События/алерты», «Агенты»; серверные фильтры (q/status/sort у устройств, status у агентов и событий) и пагинация `{items,total,limit,offset}`; новый `/api/events` + `store.query_events` (LEFT JOIN с devices). `reports.write_html_dashboard` строит `build_dashboard_payload` и встраивает его в тот же шаблон (`window.NCHECK_EMBEDDED`, экранирование `<`, `>`, `&`, U+2028/2029). Тесты: `tests/test_web_ui.py` (9) + обновлены 2 регрессионных теста под новый снимок.
 
-**3.3. Уведомления**
+**3.3. Уведомления** — ✅ выполнено
 - Читать таблицу `events` (`IP_CONFLICT`, новые устройства, уход в offline); правила и каналы: webhook, e-mail (SMTP), Telegram; настройки в `config.toml`; дедупликация.
 - **Файлы:** новый `ncheck/server/notifications.py`, `ncheck/db.py`, `ncheck/server/scheduler.py`, `ncheck/settings.py`.
 - **Приёмка:** событие из скана доставляется в тестовый webhook; повторно не дублируется; конфиг валидируется.
 - **Оценка:** 2.5 дня.
+- **Реализовано:** новый `ncheck/server/notifications.py` (webhook POST JSON, SMTP, Telegram Bot API; `validate_config`, `build_message`, `notify_pending_events`); миграция схемы v2 — `notification_log` (UNIQUE(event_id, channel)); `db.record_event` с окном дедупликации (`notifications.dedup_window_hours`, по умолчанию 24 ч) и события жизненного цикла DEVICE_NEW/DEVICE_OFFLINE/DEVICE_ONLINE в `save_snapshot_to_db`; рассылка после скана в `scan_service.run_network_scan` (планировщик вызывает его же — `scheduler.py` не менялся); секция `[notifications]` в конфиге и переменные `NCHECK_NOTIFY_*`; `ncheck-server notify-test` и валидация конфига при `serve`. Тесты: `tests/test_notifications.py` (13, включая доставку в локальный webhook-сервер и повторную недоставку).
 
-**3.4. Экспорт из API**
+**3.4. Экспорт из API** — ✅ выполнено
 - CSV/JSON/XLSX для устройств/активов/событий с учётом фильтров.
 - **Файлы:** `ncheck/server/app.py`, `ncheck/reports.py`.
 - **Приёмка:** выгрузка совпадает с фильтром; тесты на content-type/имя файла.
 - **Оценка:** 1 день.
+- **Реализовано:** `/api/export/devices` (фильтры status/q/sort как у `/api/devices`, активы в тех же строках) и `/api/export/events` (фильтр event_type); форматы csv (UTF-8 BOM для Excel), json, xlsx (шапка, закреплённая строка, автоширина); `Content-Disposition: attachment; filename="<kind>-<UTC-штамп>.<ext>"`. Сериализаторы — `reports.rows_to_csv/json/xlsx_bytes`; пагинация отключена через `query_devices/query_events(limit=None)`. Ошибочный format/неизвестное поле sort → 400. Тесты: `tests/test_export.py` (10).
 
-**3.5. Мультиподсети**
+**3.5. Мультиподсети** — ✅ выполнено
 - Список сетей в конфиге, независимые/объединённые снимки, идентификация устройств по MAC/IP с учётом пересечений, отчёты по каждой и сводно.
 - **Файлы:** `ncheck/settings.py`, `ncheck/scanner.py`, `ncheck/db.py`, `ncheck/server/scan_service.py`, `ncheck/reports.py`.
 - **Приёмка:** скан двух подсетей из одного конфига; данные не смешиваются; тесты на моках.
 - **Оценка:** 3 дня.
+- **Реализовано:** `scan.subnets` (список CIDR) + `NCHECK_SUBNETS`; `settings.get_scan_subnets()` (валидация через ipaddress, нормализация, дедупликация); `scan_service.run_network_scans()` — последовательный скан всех подсетей, каждая со своим `scan_runs`/`scan_devices` (данные не смешиваются), таблица `devices` общая: идентификация по MAC важнее IP (пересекающиеся подсети не плодят дубли); `report_path_for_subnet()` — отчёт на подсеть (`report_10-0-0-0_24.xlsx`) + сводная строка по каждой в `scan-once`; планировщик сервера сканирует все подсети за цикл. Снимки по-прежнему независимые (объединение — на уровне БД/API). Тесты: `tests/test_multi_subnet.py` (10, моки build_snapshot).
 
-**3.6. IPv6**
+**3.6. IPv6** — ✅ выполнено
 - Обнаружение через NDP/пассивный трафик, идентификация по link-local/глобальным адресам, отображение в отчётах; аккуратно с областями видимости.
 - **Файлы:** `ncheck/discovery.py`, `ncheck/scanner.py`, `ncheck/db.py`, `ncheck/classifier.py`.
 - **Приёмка:** IPv6-хосты обнаруживаются в тестовой среде (или задокументировано ограничение); существующий IPv4-функционал не регрессирует.
 - **Оценка:** 4–5 дней (исследование + реализация).
+- **Реализовано:** `discovery.ndp_passive_discovery(prefix)` — пассивное обнаружение по NDP (NS/NA/RS/RA/Redirect) и mDNS (UDP 5353), возвращает {адрес: MAC}; разбор пакетов вынесен в `_ndp_packet_source` (тестируется созданными scapy-пакетами). `scanner.build_snapshot` определяет семейство адресов: IPv6-ветка `_build_snapshot_ipv6` — без ARP и обогащения, `total_hosts=None` (число адресов /64 не имеет смысла), порты nmap с `-6` при `--enable-ports`, passive_timeout=0 заменяется окном 15 с. Отчёты: `_report_ip_sort_key` (IPv4+IPv6 в `compute_changes`), лист «Все IP» и сводка — без перебора адресов префикса; CLI-сводка и JSON — «не оценивается». `db.py`/`classifier.py` не потребовались (IP — TEXT, классификация по портам). Ограничение задокументировано: обнаружение только пассивное (активный NDP-перебор /64 невыполним). Тесты: `tests/test_ipv6.py` (10); IPv4-набор не тронут (129 тестов зелёные).
 
 **Итог этапа 3:** ~12–14 дней.
 

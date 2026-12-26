@@ -13,16 +13,21 @@ NetworkCheck — формирование отчётов.
   • write_excel_report       — главный сборщик Excel-файла
   • write_json_report        — экспорт в JSON
   • _svg_pie_chart           — SVG круговая диаграмма
-  • write_html_dashboard     — автономный HTML-дашборд
+  • write_html_dashboard     — статический HTML из живого шаблона (3.2)
+  • rows_to_csv/json/xlsx_bytes — выгрузка из API с фильтрами (3.4)
   • write_inspect_sheet      — лист «Инспекция IP» (для режима --ip)
 """
 
+import csv
+import io
 import json
 import math
 from collections import Counter
 from html import escape as html_escape
-from ipaddress import IPv4Network, IPv4Address
-from string import Template
+from ipaddress import IPv4Network, IPv4Address, IPv6Address
+from pathlib import Path
+
+from ncheck import __version__
 
 from openpyxl import Workbook
 from openpyxl.styles import Font
@@ -46,6 +51,22 @@ from ncheck.enrichment import (
 
 
 # ---------- Excel: утилиты ----------
+def _report_ip_sort_key(ip):
+    """Сортировка адресов: сначала IPv4 (численно), затем IPv6, затем текст.
+
+    Нужна для снимков смешанного семейства (этап 3.6): IPv4Address сам по
+    себе падает на IPv6-строках.
+    """
+    try:
+        return (0, IPv4Address(ip))
+    except (TypeError, ValueError):
+        pass
+    try:
+        return (1, IPv6Address(ip))
+    except (TypeError, ValueError):
+        return (2, str(ip))
+
+
 def autosize(ws, min_width=10, max_width=45):
     """Автоширина колонок по содержимому (с потолком max_width)."""
     for col_cells in ws.columns:
@@ -64,18 +85,21 @@ def write_summary_sheet(wb, snapshot, known_count):
     ws["A1"].font = Font(bold=True, size=14)
     online  = snapshot["online_count"]
     offline = snapshot["offline_count"]
-    total   = snapshot["total_hosts"]
-    free    = total - online - offline
+    total   = snapshot.get("total_hosts")
+    # IPv6 (этап 3.6): total_hosts = None — число адресов префикса
+    # не имеет смысла, «свободно» не вычисляется.
+    total_value = total if isinstance(total, int) else "не оценивается (IPv6)"
+    free_value = (total - online - offline) if isinstance(total, int) else "—"
     info = [
         ("Подсеть",                              snapshot["subnet"]),
         ("Дата и время",                         snapshot["timestamp"]),
-        ("Всего адресов",                        total),
+        ("Всего адресов",                        total_value),
         ("В сети сейчас (занято)",               online),
         ("Из них только в трафике (ARP молчит)", snapshot.get("passive_count", 0)),
         ("Из них конфликтов IP",                 sum(1 for d in snapshot["devices"]
                                                      if d.get("conflict"))),
         ("Не в сети (известны, но молчат)",      offline),
-        ("Свободно (никогда не видели)",         free),
+        ("Свободно (никогда не видели)",        free_value),
         ("Всего устройств в реестре",            known_count),
     ]
     for i, (k, v) in enumerate(info, start=3):
@@ -105,10 +129,18 @@ def write_current_sheet(wb, snapshot):
         cell.border = BORDER
 
     dev_map = {d["ip"]: d for d in snapshot["devices"]}
-    network = IPv4Network(snapshot["subnet"], strict=False)
+    try:
+        network = IPv4Network(snapshot["subnet"], strict=False)
+        ip_sequence = [str(ip) for ip in network.hosts()]
+    except ValueError:
+        # IPv6 (этап 3.6): перебор адресов префикса невыполним — строки
+        # только по обнаруженным/известным устройствам.
+        ip_sequence = sorted(
+            (d["ip"] for d in snapshot["devices"]),
+            key=_report_ip_sort_key,
+        )
     row = 2
-    for ip in network.hosts():
-        ip_str = str(ip)
+    for ip_str in ip_sequence:
         dev = dev_map.get(ip_str)
 
         if dev is None:
@@ -169,7 +201,7 @@ def compute_changes(prev, curr):
     prev_map = {d["ip"]: d for d in prev.get("devices", [])}
     curr_map = {d["ip"]: d for d in curr.get("devices", [])}
     changes = []
-    for ip in sorted(set(prev_map) | set(curr_map), key=IPv4Address):
+    for ip in sorted(set(prev_map) | set(curr_map), key=_report_ip_sort_key):
         p = prev_map.get(ip)
         c = curr_map.get(ip)
         if p is None:
@@ -347,17 +379,19 @@ def write_excel_report(snapshot, previous, filename, known_count):
 
 def write_json_report(snapshot, previous, filename, known_count):
     """Экспорт в JSON: summary + devices + changes."""
+    total = snapshot.get("total_hosts")
     data = {
         "timestamp": snapshot["timestamp"],
         "subnet": snapshot["subnet"],
+        "ip_version": snapshot.get("ip_version", 4),
         "summary": {
-            "total_hosts":      snapshot["total_hosts"],
+            "total_hosts":      total,
             "online":           snapshot["online_count"],
             "offline":          snapshot["offline_count"],
             "passive_only":     snapshot.get("passive_count", 0),
-            "free":             snapshot["total_hosts"]
-                                - snapshot["online_count"]
-                                - snapshot["offline_count"],
+            "free":             (total - snapshot["online_count"]
+                                 - snapshot["offline_count"])
+                                if isinstance(total, int) else None,
             "conflicts":        sum(1 for d in snapshot["devices"]
                                     if d.get("conflict")),
             "known_in_registry": known_count,
@@ -448,334 +482,258 @@ def _svg_pie_chart(counts, size=220, max_items=12):
     )
 
 
-def write_html_dashboard(snapshot, history, filename, known_count=0):
-    """Автономный HTML-дашборд: KPI-карточки, 3 диаграммы, таблица с фильтрами."""
-    devices = snapshot["devices"]
-    online  = [d for d in devices
-               if d["status"] in (STATUS_OCCUPIED, STATUS_CONFLICT)]
-    offline = [d for d in devices if d["status"] == STATUS_OFFLINE]
-    conflicts = [d for d in devices if d.get("conflict")]
-    total_hosts = snapshot["total_hosts"]
-    free_count = total_hosts - len(online) - len(offline)
+# ---------- Статический HTML-дашборд (этап 3.2: единый источник с живым UI) ----------
+_DASHBOARD_TEMPLATE_PATH = (
+    Path(__file__).resolve().parent / "web" / "dashboard.html"
+)
 
-    type_counts = Counter(d.get("device_type") or "(не определён)" for d in online)
-    mfr_counts  = Counter(d.get("manufacturer") or "(не определён)" for d in online)
+# Маркер в шаблоне, куда подставляется payload. Живой сервер отдаёт файл
+# как есть (маркер остаётся, NCHECK_EMBEDDED = null — данные из API), а
+# write_html_dashboard заменяет маркер встроенными данными.
+_EMBEDDED_MARKER = "/*__EMBEDDED_DATA__*/ null"
 
-    port_counts = Counter()
-    for d in online:
-        for p in d.get("open_ports", []):
-            if isinstance(p, dict) and "port" in p:
-                svc = p.get("service") or ""
-                label = f"{p['port']}" + (f" ({svc})" if svc else "")
-                port_counts[label] += 1
-    top_ports = dict(port_counts.most_common(15))
-
-    type_pie = _svg_pie_chart(type_counts, max_items=10)
-    mfr_pie  = _svg_pie_chart(mfr_counts,  max_items=12)
-    port_pie = _svg_pie_chart(top_ports,   max_items=15)
-
-    js_devices = []
-    for d in devices:
-        js_devices.append({
-            "ip":            d.get("ip", ""),
-            "status":        d.get("status", ""),
-            "macs":          d.get("macs", []),
-            "manufacturer":  d.get("manufacturer", ""),
-            "device_type":   d.get("device_type", ""),
-            "hostname":      d.get("hostname", ""),
-            "friendly_name": d.get("friendly_name", ""),
-            "os":            d.get("os", ""),
-            "open_ports":    [
-                {"port": p["port"], "service": p.get("service", "")}
-                for p in d.get("open_ports", []) if isinstance(p, dict)
-            ],
-            "last_seen":     d.get("last_seen", ""),
-            "conflict":      bool(d.get("conflict")),
-        })
-    # JSON вставляется внутрь <script>: '<' и '&' экранируем, иначе
-    # подставленное из сети имя хоста может закрыть тег script (XSS).
-    data_json = (json.dumps(js_devices, ensure_ascii=False)
-                 .replace("&", "\\u0026")
-                 .replace("<", "\\u003c")
-                 .replace(">", "\\u003e")
-                 .replace("\u2028", "\\u2028")
-                 .replace("\u2029", "\\u2029"))
-
-    timeline_html = ""
-    timeline_history = list(history or [])
-    if not timeline_history or timeline_history[-1] != snapshot:
-        timeline_history.append(snapshot)
-    if len(timeline_history) > 1:
-        rows = []
-        # Последние 10 переходов, включая переход к текущему снимку.
-        for i in range(max(0, len(timeline_history) - 11),
-                       len(timeline_history) - 1):
-            try:
-                ch = compute_changes(timeline_history[i],
-                                     timeline_history[i + 1])
-                ts = html_escape(
-                    str(timeline_history[i + 1].get("timestamp", ""))
-                )
-                if ch:
-                    rows.append(
-                        f"<tr><td>{ts}</td><td>{len(ch)}</td>"
-                        f"<td>{html_escape(str(ch[0][1]))}</td></tr>"
-                    )
-            except Exception:
-                continue
-        if rows:
-            timeline_html = (
-                '<details><summary>Последние изменения</summary>'
-                '<table style="margin-top:8px">'
-                '<thead><tr><th>Время</th><th>Изменений</th>'
-                '<th>Первое</th></tr></thead>'
-                f'<tbody>{"".join(rows)}</tbody></table></details>'
-            )
-
-    html_template = Template(r"""<!DOCTYPE html>
-<html lang="ru">
-<head>
-<meta charset="UTF-8">
-<title>Network Dashboard — $subnet</title>
-<style>
-  :root { --bg:#f5f7fa; --card:#fff; --border:#e1e4e8; --text:#24292e; --muted:#6a737d; }
-  * { box-sizing: border-box; }
-  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-         background: var(--bg); color: var(--text); margin: 0; padding: 20px; }
-  h1 { margin: 0; font-size: 24px; }
-  .subtitle { color: var(--muted); margin-top: 4px; font-size: 14px; }
-  .kpi-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-             gap: 12px; margin: 20px 0; }
-  .kpi { background: var(--card); border-radius: 8px; padding: 16px;
-         border: 1px solid var(--border); }
-  .kpi-label { color: var(--muted); font-size: 11px; text-transform: uppercase;
-               letter-spacing: 0.5px; }
-  .kpi-value { font-size: 30px; font-weight: 700; margin-top: 4px; }
-  .kpi.ok    { border-left: 4px solid #28a745; }
-  .kpi.warn  { border-left: 4px solid #ffc107; }
-  .kpi.danger { border-left: 4px solid #dc3545; }
-  .charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
-            gap: 20px; margin: 20px 0; }
-  .chart-card { background: var(--card); border-radius: 8px; padding: 16px;
-                border: 1px solid var(--border); }
-  .chart-title { font-weight: 700; margin-bottom: 12px; font-size: 14px;
-                 text-transform: uppercase; color: var(--muted); }
-  .pie-wrapper { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
-  .legend { font-size: 13px; flex: 1; min-width: 180px; }
-  .legend-item { display: flex; align-items: center; gap: 6px; margin: 3px 0; }
-  .legend-color { width: 12px; height: 12px; border-radius: 3px; display: inline-block; }
-  .filters { background: var(--card); padding: 12px; border-radius: 8px;
-             margin: 20px 0; border: 1px solid var(--border);
-             display: flex; gap: 12px; flex-wrap: wrap; }
-  .filters input, .filters select {
-    padding: 6px 10px; border: 1px solid var(--border); border-radius: 4px;
-    font-size: 14px; font-family: inherit;
-  }
-  .filters input { flex: 1; min-width: 200px; }
-  .counter { align-self: center; color: var(--muted); font-size: 13px; }
-  table { width: 100%; border-collapse: collapse; background: var(--card);
-          border-radius: 8px; overflow: hidden; }
-  th { background: var(--bg); text-align: left; padding: 10px 12px; font-size: 11px;
-       text-transform: uppercase; color: var(--muted); border-bottom: 1px solid var(--border);
-       letter-spacing: 0.5px; position: sticky; top: 0; }
-  td { padding: 8px 12px; border-bottom: 1px solid var(--border); font-size: 13px;
-       vertical-align: top; }
-  tr.occupied { background: #fff; }
-  tr.conflict { background: #fff5f5; }
-  tr.offline  { background: #fffbea; }
-  tr.free     { background: #f0fff4; color: var(--muted); }
-  .badge { display: inline-block; padding: 2px 8px; border-radius: 4px;
-           font-size: 11px; font-weight: 700; white-space: nowrap; }
-  .badge-occupied { background: #e1e4e8; }
-  .badge-conflict { background: #dc3545; color: white; }
-  .badge-offline  { background: #ffc107; }
-  .badge-free     { background: #d4edda; color: #155724; }
-  .no-data { color: var(--muted); font-style: italic; }
-  details { margin-top: 20px; background: var(--card); padding: 12px;
-            border-radius: 8px; border: 1px solid var(--border); }
-  summary { cursor: pointer; font-weight: 700; }
-  .footnote { color: var(--muted); font-size: 12px; margin-top: 20px;
-              text-align: center; }
-</style>
-</head>
-<body>
-  <header>
-    <h1>Сеть $subnet</h1>
-    <div class="subtitle">Скан от $timestamp · $total_hosts адресов ·
-     реестр: $known_count устройств</div>
-  </header>
-
-  <div class="kpi-row">
-    <div class="kpi ok">
-      <div class="kpi-label">В сети</div>
-      <div class="kpi-value">$online_count</div>
-    </div>
-    <div class="kpi warn">
-      <div class="kpi-label">Не в сети</div>
-      <div class="kpi-value">$offline_count</div>
-    </div>
-    <div class="kpi">
-      <div class="kpi-label">Свободно</div>
-      <div class="kpi-value">$free_count</div>
-    </div>
-    <div class="kpi danger">
-      <div class="kpi-label">Конфликты</div>
-      <div class="kpi-value">$conflict_count</div>
-    </div>
-  </div>
-
-  <div class="charts">
-    <div class="chart-card">
-      <div class="chart-title">Типы устройств</div>
-      $type_pie
-    </div>
-    <div class="chart-card">
-      <div class="chart-title">Производители</div>
-      $mfr_pie
-    </div>
-    <div class="chart-card">
-      <div class="chart-title">Топ-15 открытых портов</div>
-      $port_pie
-    </div>
-  </div>
-
-  <div class="filters">
-    <input id="search" placeholder="Поиск: IP, MAC, имя, производитель, ОС...">
-    <select id="status">
-      <option value="">Все статусы</option>
-      <option value="occupied">Занят</option>
-      <option value="conflict">Конфликт</option>
-      <option value="offline">Не в сети</option>
-      <option value="free">Свободен</option>
-    </select>
-    <select id="dtype"><option value="">Все типы</option></select>
-    <select id="vendor"><option value="">Все производители</option></select>
-    <span class="counter" id="counter"></span>
-  </div>
-
-  <table id="devices-table">
-    <thead>
-      <tr>
-        <th>IP</th>
-        <th>Статус</th>
-        <th>MAC</th>
-        <th>Производитель</th>
-        <th>Тип</th>
-        <th>Имя</th>
-        <th>Порты</th>
-        <th>Последний раз</th>
-      </tr>
-    </thead>
-    <tbody></tbody>
-  </table>
-
-  $timeline_html
-
-  <div class="footnote">
-    Сгенерировано NetworkCheck · $timestamp
-  </div>
-
-<script>
-const DEVICES = $data_json;
-
-const types   = [...new Set(DEVICES.map(d => d.device_type || '(не определён)'))].sort();
-const vendors = [...new Set(DEVICES.map(d => d.manufacturer || '(не определён)'))].sort();
-
-const dtypeSel  = document.getElementById('dtype');
-const vendorSel = document.getElementById('vendor');
-types.forEach(t => { const o = document.createElement('option');
-                     o.value = t; o.textContent = t; dtypeSel.appendChild(o); });
-vendors.forEach(v => { const o = document.createElement('option');
-                       o.value = v; o.textContent = v; vendorSel.appendChild(o); });
-
-function statusClass(status) {
-  if (status === 'occupied')     return 'occupied';
-  if (status === 'conflict')     return 'conflict';
-  if (status === 'offline')      return 'offline';
-  return 'free';
-}
-function statusBadge(status) {
-  return '<span class="badge badge-' + statusClass(status) + '">' + esc(status) + '</span>';
-}
-function esc(s) {
-  return String(s == null ? '' : s)
-    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+# Типы изменений compute_changes -> типы событий (вкладка «События/алерты»,
+# уведомления, этап 3.3).
+CHANGE_EVENT_TYPES = {
+    "Новое устройство": "DEVICE_NEW",
+    "Появилось в реестре": "DEVICE_NEW",
+    "Ушло из сети": "DEVICE_OFFLINE",
+    "Вернулось в сеть": "DEVICE_ONLINE",
+    "Появился конфликт": "IP_CONFLICT",
 }
 
-function render() {
-  const q       = document.getElementById('search').value.toLowerCase().trim();
-  const stF     = document.getElementById('status').value;
-  const typeF   = document.getElementById('dtype').value;
-  const vendorF = document.getElementById('vendor').value;
 
-  const tbody = document.querySelector('#devices-table tbody');
-  tbody.innerHTML = '';
-  let shown = 0;
+def _script_safe_json(payload):
+    """JSON для вставки внутрь <script>: экранируем <, >, &, U+2028/2029.
 
-  DEVICES.forEach(d => {
-    if (stF && d.status !== stF) return;
-    if (typeF && (d.device_type || '(не определён)') !== typeF) return;
-    if (vendorF && (d.manufacturer || '(не определён)') !== vendorF) return;
+    Иначе подставленное из сети имя хоста может закрыть тег script (XSS).
+    """
+    return (json.dumps(payload, ensure_ascii=False)
+            .replace("&", "\\u0026")
+            .replace("<", "\\u003c")
+            .replace(">", "\\u003e")
+            .replace("\u2028", "\\u2028")
+            .replace("\u2029", "\\u2029"))
 
-    if (q) {
-      const hay = [
-        d.ip, (d.macs || []).join(' '), d.hostname, d.friendly_name,
-        d.manufacturer, d.device_type, d.os
-      ].filter(Boolean).join(' ').toLowerCase();
-      if (!hay.includes(q)) return;
+
+def _device_to_dashboard_row(dev, row_id):
+    """Устройство из снимка -> строка в формате items /api/devices."""
+    return {
+        "id": row_id,
+        "ip": dev.get("ip", ""),
+        "mac": ", ".join(dev.get("macs") or []),
+        "hostname": dev.get("hostname", ""),
+        "friendly_name": dev.get("friendly_name", ""),
+        "manufacturer": dev.get("manufacturer", ""),
+        "device_type": dev.get("device_type", ""),
+        "model": dev.get("model", ""),
+        "os": dev.get("os", ""),
+        "confidence": dev.get("confidence"),
+        "status": dev.get("status", ""),
+        "first_seen": dev.get("first_seen", ""),
+        "last_seen": dev.get("last_seen", ""),
+        "inventory_number": None,
+        "location": None,
+        "responsible_person": None,
     }
 
-    shown++;
-    const tr = document.createElement('tr');
-    tr.className = statusClass(d.status);
 
-    const macs = (d.macs || []).map(m => esc(m)).join('<br>') || '—';
-    const ports = (d.open_ports || [])
-      .map(p => p.service ? (p.port + '(' + p.service + ')') : p.port)
-      .join(', ') || '—';
-    const name = d.friendly_name || d.hostname || '—';
+def build_dashboard_payload(snapshot, history=None, known_count=0):
+    """Payload дашборда (все 4 вкладки) из снимка сканирования.
 
-    tr.innerHTML =
-      '<td><strong>' + esc(d.ip) + '</strong></td>' +
-      '<td>' + statusBadge(d.status) + '</td>' +
-      '<td>' + macs + '</td>' +
-      '<td>' + esc(d.manufacturer || '—') + '</td>' +
-      '<td>' + esc(d.device_type || '—') + '</td>' +
-      '<td>' + esc(name) + '</td>' +
-      '<td>' + esc(ports) + '</td>' +
-      '<td>' + esc(d.last_seen || '—') + '</td>';
-    tbody.appendChild(tr);
-  });
+    Формат совпадает с ответами живого API: overview + devices/agents/
+    scans/events вида {items, total}. Используется статическим снимком
+    (write_html_dashboard) и тестами. Аргумент history не изменяется.
+    """
+    history = list(history or [])
+    timestamp = snapshot.get("timestamp", "")
 
-  document.getElementById('counter').textContent = shown + ' из ' + DEVICES.length;
-}
+    devices = [
+        _device_to_dashboard_row(dev, row_id)
+        for row_id, dev in enumerate(snapshot.get("devices", []), 1)
+    ]
 
-['search', 'status', 'dtype', 'vendor'].forEach(id => {
-  document.getElementById(id).addEventListener('input', render);
-});
-render();
-</script>
-</body>
-</html>""")
+    # История сканов: снимки + текущий, если его ещё нет в истории.
+    timeline = list(history)
+    if not timeline or timeline[-1] != snapshot:
+        timeline.append(snapshot)
+    scans = []
+    for scan_id, snap in enumerate(timeline, 1):
+        scans.append({
+            "id": scan_id,
+            "started_at": snap.get("timestamp", ""),
+            "finished_at": snap.get("timestamp", ""),
+            "subnet": snap.get("subnet", ""),
+            "mode": snap.get("mode", "scan"),
+            "total_hosts": snap.get("total_hosts", 0),
+            "online_count": snap.get("online_count", 0),
+            "offline_count": snap.get("offline_count", 0),
+            "conflict_count": sum(
+                1 for d in snap.get("devices", []) if d.get("conflict")
+            ),
+            "duration_sec": snap.get("duration_sec"),
+        })
 
-    html = html_template.substitute(
-        subnet=html_escape(str(snapshot["subnet"])),
-        timestamp=html_escape(str(snapshot["timestamp"])),
-        total_hosts=total_hosts,
-        known_count=known_count,
-        online_count=len(online),
-        offline_count=len(offline),
-        free_count=free_count,
-        conflict_count=len(conflicts),
-        type_pie=type_pie,
-        mfr_pie=mfr_pie,
-        port_pie=port_pie,
-        data_json=data_json,
-        timeline_html=timeline_html,
+    # События: изменения между предыдущим снимком истории и текущим.
+    events = []
+    if len(timeline) > 1:
+        try:
+            changes = compute_changes(timeline[-2], timeline[-1])
+        except Exception:
+            changes = []
+        for event_id, (ip, typ, old, new) in enumerate(changes, 1):
+            events.append({
+                "id": event_id,
+                "created_at": timestamp,
+                "event_type": CHANGE_EVENT_TYPES.get(typ, "CHANGE"),
+                "device_id": None,
+                "ip": ip,
+                "details": f"{typ}: {old} → {new}",
+                "hostname": "",
+                "friendly_name": "",
+            })
+
+    devices_online = sum(
+        1 for dev in snapshot.get("devices", [])
+        if dev.get("status") in (STATUS_OCCUPIED, STATUS_CONFLICT)
+    )
+    devices_offline = sum(
+        1 for dev in snapshot.get("devices", [])
+        if dev.get("status") == STATUS_OFFLINE
+    )
+    conflicts = sum(
+        1 for dev in snapshot.get("devices", []) if dev.get("conflict")
+    )
+
+    overview = {
+        "time": timestamp,
+        "version": __version__,
+        "devices": {
+            "total": len(snapshot.get("devices", [])),
+            "online": devices_online,
+            "offline": devices_offline,
+            "conflict": conflicts,
+            "known_in_registry": known_count,
+        },
+        "agents": {"total": 0, "online": 0, "offline": 0, "pending": 0},
+        "scans": {
+            "total": len(scans),
+            "last": scans[-1] if scans else None,
+        },
+    }
+    return {
+        "time": timestamp,
+        "version": __version__,
+        "overview": overview,
+        "devices": {"items": devices, "total": len(devices)},
+        "agents": {"items": [], "total": 0},
+        "scans": {"items": scans, "total": len(scans)},
+        "events": {"items": events, "total": len(events)},
+    }
+
+
+def write_html_dashboard(snapshot, history, filename, known_count=0):
+    """Статический HTML-дашборд из живого шаблона ncheck/web/dashboard.html.
+
+    Единый набор компонентов/стилей (этап 3.2): снимок — тот же файл,
+    что и живой дашборд, с встроенным payload build_dashboard_payload.
+    JS шаблона видит window.NCHECK_EMBEDDED и рендерит без обращения
+    к API (фильтры в статическом режиме выполняются на клиенте).
+    """
+    template_text = _DASHBOARD_TEMPLATE_PATH.read_text(encoding="utf-8")
+    if _EMBEDDED_MARKER not in template_text:
+        raise RuntimeError(
+            f"В шаблоне дашборда {_DASHBOARD_TEMPLATE_PATH} нет маркера "
+            f"{_EMBEDDED_MARKER!r}"
+        )
+    payload = build_dashboard_payload(snapshot, history, known_count)
+    html = template_text.replace(
+        _EMBEDDED_MARKER, _script_safe_json(payload), 1
     )
     with open(filename, "w", encoding="utf-8") as f:
         f.write(html)
+
+# ---------- Экспорт из API (этап 3.4) ----------
+# Колонки выгрузки: (ключ строки, заголовок). Устройства несут в себе и
+# активы (inventory_number/location/responsible_person — из JOIN с assets).
+EXPORT_DEVICE_COLUMNS = (
+    ("id", "ID"),
+    ("ip", "IP-адрес"),
+    ("mac", "MAC-адрес"),
+    ("hostname", "Имя хоста"),
+    ("friendly_name", "Понятное имя"),
+    ("manufacturer", "Производитель"),
+    ("device_type", "Тип устройства"),
+    ("model", "Модель"),
+    ("os", "ОС"),
+    ("status", "Статус"),
+    ("confidence", "Уверенность"),
+    ("first_seen", "Первый раз"),
+    ("last_seen", "Последний раз"),
+    ("inventory_number", "Инвентарный номер"),
+    ("location", "Расположение"),
+    ("responsible_person", "Ответственный"),
+)
+
+EXPORT_EVENT_COLUMNS = (
+    ("id", "ID"),
+    ("created_at", "Время"),
+    ("event_type", "Тип"),
+    ("ip", "IP"),
+    ("device_id", "ID устройства"),
+    ("hostname", "Имя хоста"),
+    ("friendly_name", "Понятное имя"),
+    ("details", "Детали"),
+)
+
+
+def _export_rows(rows, columns):
+    return [[row.get(key) for key, _ in columns] for row in rows]
+
+
+def rows_to_csv_bytes(rows, columns):
+    """CSV в UTF-8 с BOM: Excel корректно открывает кириллицу."""
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+    writer.writerow([title for _, title in columns])
+    writer.writerows(_export_rows(rows, columns))
+    return buffer.getvalue().encode("utf-8-sig")
+
+
+def rows_to_json_bytes(rows, columns):
+    """JSON-выгрузка: заголовки колонок + items (ключи — заголовки)."""
+    payload = {
+        "columns": [title for _, title in columns],
+        "total": len(rows),
+        "items": [
+            {title: row.get(key) for key, title in columns}
+            for row in rows
+        ],
+    }
+    return json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
+
+
+def rows_to_xlsx_bytes(rows, columns, sheet_name="Экспорт"):
+    """XLSX-выгрузка: шапка с оформлением, закреплённая строка, автоширина."""
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = sheet_name
+    for col, (_, title) in enumerate(columns, 1):
+        cell = sheet.cell(row=1, column=col, value=title)
+        cell.font = Font(bold=True)
+        cell.fill = FILL_HEADER
+        cell.alignment = CENTER
+        cell.border = BORDER
+    row_index = 2
+    for values in _export_rows(rows, columns):
+        for col, value in enumerate(values, 1):
+            sheet.cell(row=row_index, column=col, value=value)
+        row_index += 1
+    sheet.freeze_panes = "A2"
+    autosize(sheet, max_width=45)
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+    return buffer.getvalue()
 
 
 # ---------- Excel: лист инспекции IP ----------
@@ -927,8 +885,11 @@ if __name__ == "__main__":
             html_text = f.read()
         assert "192.168.12.1" in html_text
         assert "Zyxel" in html_text
-        assert "Сеть 192.168.12.0/24" in html_text
-        print(f"[✓] HTML: {os.path.getsize(html)} байт, содержит IP и производителя")
+        assert "192.168.12.0/24" in html_text
+        # Статический снимок — тот же шаблон, что и живой дашборд (3.2).
+        assert "NCHECK_EMBEDDED = {" in html_text
+        assert "/*__EMBEDDED_DATA__*/ null" not in html_text
+        print(f"[✓] HTML: {os.path.getsize(html)} байт, payload встроен в шаблон")
 
         # Сравнение двух снимков
         changes = compute_changes(fake_snapshot, fake_snapshot)

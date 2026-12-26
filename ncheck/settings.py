@@ -32,6 +32,9 @@ except ModuleNotFoundError:
 DEFAULT_CONFIG = {
     "scan": {
         "subnet": "172.30.96.0/20",
+        # Список подсетей для скана (этап 3.5). Пустой список — сканируется
+        # scan.subnet. Значения проверяются как CIDR, дубликаты отсеиваются.
+        "subnets": [],
         "passive_timeout": 0,
         "ports": "1-1000",
         "nmap_args": "-T4 -sS",
@@ -57,6 +60,30 @@ DEFAULT_CONFIG = {
     },
     "retention": {
         "known_retention_days": 90,
+    },
+    "notifications": {
+        # Доставка уведомлений о сетевых событиях (этап 3.3, R24).
+        "enabled": True,
+        # Типы событий для уведомления (таблица events).
+        "events": ["IP_CONFLICT", "DEVICE_NEW", "DEVICE_OFFLINE"],
+        # Окно дедупликации событий, часы: повторное то же состояние
+        # не создаёт новое событие чаще, чем раз в окно.
+        "dedup_window_hours": 24,
+        # Webhook: POST JSON на URL.
+        "webhook_url": "",
+        "webhook_timeout_seconds": 10,
+        # E-mail через SMTP.
+        "smtp_host": "",
+        "smtp_port": 587,
+        "smtp_user": "",
+        "smtp_password": "",
+        "smtp_from": "",
+        "smtp_to": "",
+        "smtp_starttls": True,
+        "smtp_ssl": False,
+        # Telegram Bot API.
+        "telegram_bot_token": "",
+        "telegram_chat_id": "",
     },
     "limits": {
         "chunk_size": 64,
@@ -115,10 +142,16 @@ def _to_bool(value):
     }
 
 
+def _split_list(value):
+    """Строка через запятую -> список строк (NCHECK_SUBNETS и аналоги)."""
+    return [part.strip() for part in str(value).split(",") if part.strip()]
+
+
 def _apply_env(cfg):
     """Применяет переменные окружения к конфигурации."""
     mapping = {
         "NCHECK_SUBNET": (("scan", "subnet"), str),
+        "NCHECK_SUBNETS": (("scan", "subnets"), _split_list),
         "NCHECK_PASSIVE_TIMEOUT": (("scan", "passive_timeout"), int),
         "NCHECK_PORTS": (("scan", "ports"), str),
         "NCHECK_NMAP_ARGS": (("scan", "nmap_args"), str),
@@ -146,6 +179,22 @@ def _apply_env(cfg):
         ),
 
         "NCHECK_RETENTION_DAYS": (("retention", "known_retention_days"), int),
+
+        "NCHECK_NOTIFY_ENABLED": (("notifications", "enabled"), _to_bool),
+        "NCHECK_NOTIFY_WEBHOOK_URL": (("notifications", "webhook_url"), str),
+        "NCHECK_NOTIFY_DEDUP_HOURS": (
+            ("notifications", "dedup_window_hours"), float
+        ),
+        "NCHECK_NOTIFY_SMTP_HOST": (("notifications", "smtp_host"), str),
+        "NCHECK_NOTIFY_SMTP_PORT": (("notifications", "smtp_port"), int),
+        "NCHECK_NOTIFY_SMTP_FROM": (("notifications", "smtp_from"), str),
+        "NCHECK_NOTIFY_SMTP_TO": (("notifications", "smtp_to"), str),
+        "NCHECK_NOTIFY_TELEGRAM_TOKEN": (
+            ("notifications", "telegram_bot_token"), str
+        ),
+        "NCHECK_NOTIFY_TELEGRAM_CHAT": (
+            ("notifications", "telegram_chat_id"), str
+        ),
 
         "NCHECK_CHUNK_SIZE": (("limits", "chunk_size"), int),
         "NCHECK_CHUNK_TIMEOUT": (("limits", "chunk_timeout"), float),
@@ -315,6 +364,50 @@ def get(dotted, default=None):
         node = node[part]
 
     return node
+
+
+def get_scan_subnets():
+    """Список подсетей для сканирования (этап 3.5, мультиподсети).
+
+    Приоритет: ``scan.subnets`` (список CIDR); если список пуст —
+    ``scan.subnet``. Значения нормализуются через ``ipaddress``
+    (строгое совпадение не требуется), дубликаты отсеиваются, порядок
+    сохраняется. Некорректный CIDR вызывает ``ValueError`` с именем
+    проблемы. Переменная окружения ``NCHECK_SUBNETS`` — список через
+    запятую.
+    """
+    import ipaddress
+
+    subnets = get("scan.subnets") or []
+    if isinstance(subnets, str):
+        subnets = _split_list(subnets)
+    if not subnets:
+        subnets = [get("scan.subnet")]
+
+    result = []
+    seen = set()
+    for raw in subnets:
+        subnet = str(raw).strip()
+        if not subnet:
+            continue
+        try:
+            network = ipaddress.ip_network(subnet, strict=False)
+        except ValueError as exc:
+            raise ValueError(
+                f"Некорректная подсеть {subnet!r}: {exc}"
+            ) from exc
+        canonical = str(network)
+        if canonical in seen:
+            continue
+        seen.add(canonical)
+        result.append(canonical)
+
+    if not result:
+        raise ValueError(
+            "Не задана ни одна подсеть: заполните scan.subnet или "
+            "scan.subnets (или NCHECK_SUBNETS)"
+        )
+    return result
 
 
 def as_dict():

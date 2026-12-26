@@ -3,11 +3,12 @@
 """Flask-приложение: API агентов, чтение базы и веб-дашборд."""
 
 import logging
+from datetime import datetime, timezone
 from pathlib import Path
 
 from flask import Flask, Response, jsonify, request
 
-from ncheck import __version__
+from ncheck import __version__, reports
 from ncheck.agent_schema import ReportValidationError
 from ncheck import settings
 from ncheck.server import store
@@ -166,6 +167,98 @@ def create_app(db_path=None, stale_after_seconds=None,
             )
             return jsonify({"items": items, "total": total,
                             "limit": limit, "offset": offset})
+        finally:
+            conn.close()
+
+    @app.get("/api/events")
+    def events():
+        """События (IP_CONFLICT, DEVICE_NEW, DEVICE_OFFLINE, ...) с
+        пагинацией и фильтром по типу — источник вкладки «События/алерты»
+        и уведомлений (этап 3.2/3.3)."""
+        conn = connect()
+        try:
+            try:
+                limit, offset = store.clamp_page_limit(
+                    request.args.get("limit") or store.DEFAULT_PAGE_LIMIT,
+                    request.args.get("offset") or 0,
+                )
+            except ValueError as exc:
+                return _error(str(exc), 400)
+            items, total = store.query_events(
+                conn,
+                event_type=request.args.get("event_type") or None,
+                limit=limit,
+                offset=offset,
+            )
+            return jsonify({"items": items, "total": total,
+                            "limit": limit, "offset": offset})
+        finally:
+            conn.close()
+
+    def _export_response(items, columns, base_name):
+        """Общий ответ выгрузки: format=csv|json|xlsx + имя файла (3.4)."""
+        fmt = (request.args.get("format") or "csv").strip().lower()
+        if fmt not in ("csv", "json", "xlsx"):
+            return _error("format должен быть csv, json или xlsx", 400)
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+        filename = f"{base_name}-{stamp}.{fmt}"
+        if fmt == "csv":
+            body = reports.rows_to_csv_bytes(items, columns)
+            mimetype = "text/csv; charset=utf-8"
+        elif fmt == "json":
+            body = reports.rows_to_json_bytes(items, columns)
+            mimetype = "application/json; charset=utf-8"
+        else:
+            body = reports.rows_to_xlsx_bytes(items, columns)
+            mimetype = (
+                "application/vnd.openxmlformats-officedocument."
+                "spreadsheetml.sheet"
+            )
+        response = Response(body, mimetype=mimetype)
+        response.headers["Content-Disposition"] = (
+            f'attachment; filename="{filename}"'
+        )
+        return response
+
+    @app.get("/api/export/devices")
+    def export_devices():
+        """Устройства и активы с фильтрами /api/devices: CSV/JSON/XLSX.
+
+        Фильтры status/q/sort — те же, что у /api/devices; неизвестное
+        поле sort даёт 400. Выгрузка без пагинации (limit=None).
+        """
+        conn = connect()
+        try:
+            query = (request.args.get("q") or "")[:200]
+            try:
+                items, _total = store.query_devices(
+                    conn,
+                    status=request.args.get("status") or None,
+                    q=query or None,
+                    sort=request.args.get("sort") or None,
+                    limit=None,
+                )
+            except ValueError as exc:
+                return _error(str(exc), 400)
+            return _export_response(
+                items, reports.EXPORT_DEVICE_COLUMNS, "devices"
+            )
+        finally:
+            conn.close()
+
+    @app.get("/api/export/events")
+    def export_events():
+        """События с фильтром event_type: CSV/JSON/XLSX (этап 3.4)."""
+        conn = connect()
+        try:
+            items, _total = store.query_events(
+                conn,
+                event_type=request.args.get("event_type") or None,
+                limit=None,
+            )
+            return _export_response(
+                items, reports.EXPORT_EVENT_COLUMNS, "events"
+            )
         finally:
             conn.close()
 

@@ -155,6 +155,34 @@ ncheck-agent enroll --server-url http://<IP-сервера>:8080 --token <ТОК
 ncheck-agent run --interval 300
 ```
 
+### Уведомления о событиях сети
+
+Сетевые события (конфликты IP, новые устройства, уход в offline) пишутся
+в таблицу `events` и показываются на вкладке «События / алерты» дашборда.
+По ним сервер рассылает уведомления через настроенные каналы — webhook,
+e-mail (SMTP) или Telegram. Секция конфигурации:
+
+```toml
+[notifications]
+enabled = true
+events = ["IP_CONFLICT", "DEVICE_NEW", "DEVICE_OFFLINE"]
+dedup_window_hours = 24          # окно дедупликации событий
+webhook_url = "https://example.com/hook"   # POST JSON
+webhook_timeout_seconds = 10
+# smtp_host/smtp_from/smtp_to — канал e-mail; smtp_* — SMTP-настройки
+# telegram_bot_token + telegram_chat_id — канал Telegram
+```
+
+Дедупликация двухуровневая: одно и то же состояние не создаёт дубль
+события в окне `dedup_window_hours`, а событие не доставляется в один
+канал дважды (таблица `notification_log`). Ошибки доставки не роняют скан.
+
+Проверить каналы и конфигурацию можно командой:
+
+```bash
+ncheck-server notify-test
+```
+
 ## Быстрый старт
 
 1. Проверьте окружение. Диагностика делает пробный ARP-запрос к первому хосту подсети:
@@ -329,6 +357,11 @@ sudo .venv/bin/ncheck --check
 ```toml
 [scan]
 subnet = "172.30.96.0/20"
+# Список подсетей (этап 3.5): если заполнен — сканируются все по очереди,
+# данные не смешиваются; иначе используется subnet.
+subnets = []
+# IPv6-подсети допустимы (этап 3.6): обнаружение пассивное — по
+# NDP/mDNS-трафику за passive_timeout секунд (при 0 используется 15).
 passive_timeout = 0
 ports = "1-1000"
 nmap_args = "-T4 -sS"
@@ -347,6 +380,17 @@ default_excel = "network_report.xlsx"
 [retention]
 known_retention_days = 90
 
+[notifications]
+enabled = true
+events = ["IP_CONFLICT", "DEVICE_NEW", "DEVICE_OFFLINE"]
+dedup_window_hours = 24
+webhook_url = ""
+smtp_host = ""
+smtp_from = ""
+smtp_to = ""
+telegram_bot_token = ""
+telegram_chat_id = ""
+
 [limits]
 chunk_size = 64
 chunk_timeout = 1.0
@@ -362,6 +406,7 @@ enrich_max_concurrent = 32
 |---|---|
 | `NCHECK_CONFIG` | Путь к файлу конфигурации |
 | `NCHECK_SUBNET` | `scan.subnet` |
+| `NCHECK_SUBNETS` | `scan.subnets` (список через запятую) |
 | `NCHECK_PASSIVE_TIMEOUT` | `scan.passive_timeout` |
 | `NCHECK_PORTS` | `scan.ports` |
 | `NCHECK_NMAP_ARGS` | `scan.nmap_args` |
@@ -373,6 +418,15 @@ enrich_max_concurrent = 32
 | `NCHECK_DB` | `storage.database` |
 | `NCHECK_DEFAULT_REPORT` | `reports.default_excel` |
 | `NCHECK_RETENTION_DAYS` | `retention.known_retention_days` |
+| `NCHECK_NOTIFY_ENABLED` | `notifications.enabled` |
+| `NCHECK_NOTIFY_WEBHOOK_URL` | `notifications.webhook_url` |
+| `NCHECK_NOTIFY_DEDUP_HOURS` | `notifications.dedup_window_hours` |
+| `NCHECK_NOTIFY_SMTP_HOST` | `notifications.smtp_host` |
+| `NCHECK_NOTIFY_SMTP_PORT` | `notifications.smtp_port` |
+| `NCHECK_NOTIFY_SMTP_FROM` | `notifications.smtp_from` |
+| `NCHECK_NOTIFY_SMTP_TO` | `notifications.smtp_to` |
+| `NCHECK_NOTIFY_TELEGRAM_TOKEN` | `notifications.telegram_bot_token` |
+| `NCHECK_NOTIFY_TELEGRAM_CHAT` | `notifications.telegram_chat_id` |
 | `NCHECK_CHUNK_SIZE` | `limits.chunk_size` |
 | `NCHECK_CHUNK_TIMEOUT` | `limits.chunk_timeout` |
 | `NCHECK_HOSTNAME_TIMEOUT` | `limits.hostname_timeout` |

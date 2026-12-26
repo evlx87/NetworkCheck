@@ -9,6 +9,7 @@ NetworkCheck — обнаружение хостов и сервисов.
   • quick_arp_test      — быстрый ARP-тест (используется в diagnose)
   • passive_discovery   — пассивное обнаружение (mDNS/SSDP/NetBIOS/LLMNR)
   • passive_watch_ip    — пассивное прослушивание одного IP
+  • ndp_passive_discovery — пассивное обнаружение IPv6 по NDP/mDNS (3.6)
   • scan_ports          — скан портов одного IP (nmap)
   • scan_ports_batch    — параллельный скан портов нескольких IP
   • format_ports        — компактная строка «80(http), 443(https)»
@@ -19,9 +20,15 @@ NetworkCheck — обнаружение хостов и сервисов.
 
 import logging
 from concurrent.futures import ThreadPoolExecutor
-from ipaddress import IPv4Network, IPv4Address
+from ipaddress import (
+    IPv4Network, IPv4Address, IPv6Network, IPv6Address,
+)
 
-from scapy.all import ARP, Ether, srp, sniff, IP, UDP
+from scapy.all import (
+    ARP, Ether, ICMPv6ND_INDAdv, ICMPv6ND_INDSol, ICMPv6ND_NA,
+    ICMPv6ND_NS, ICMPv6ND_RA, ICMPv6ND_RS, ICMPv6ND_Redirect,
+    IPv6, srp, sniff, IP, UDP,
+)
 
 try:
     from scapy.layers.netbios import NBNSQueryRequest, NBNSQueryResponse
@@ -193,6 +200,90 @@ def passive_watch_ip(ip, interface=None, timeout=5):
     except Exception as e:
         logger.warning("Пассивное прослушивание: %s", e)
     return seen["hit"]
+
+
+# ---------- Пассивное обнаружение IPv6 (этап 3.6) ----------
+# Классы ICMPv6 Neighbor Discovery (типы 133–137: RS/RA/NS/NA/Redirect +
+# IND-сообщения). MLD и Echo не входят: они не являются признаком
+# соседства хоста. В scapy 2.8 нет общего базового класса ICMPv6,
+# поэтому проверка — по наличию конкретного ND-класса.
+NDP_CLASSES = (
+    ICMPv6ND_NA, ICMPv6ND_NS, ICMPv6ND_RS, ICMPv6ND_RA,
+    ICMPv6ND_Redirect, ICMPv6ND_INDAdv, ICMPv6ND_INDSol,
+)
+
+# mDNS поверх IPv6: UDP 5353 (ff02::fb).
+MDNS_PORT = 5353
+
+
+def _ndp_packet_source(pkt):
+    """Из IPv6-пакета NDP/mDNS достаёт (ip, mac); иначе None.
+
+    MAC берётся из слоя Ether (присутствует при прослушивании реального
+    интерфейса) и может отсутствовать (туннели). Функция работает с любым
+    «пакетом» с интерфейсом scapy (haslayer/getitem) — это позволяет
+    тестировать разбор без живой сети.
+    """
+    try:
+        if not pkt.haslayer(IPv6):
+            return None
+        src = str(pkt[IPv6].src)
+        mac = None
+        if pkt.haslayer(Ether):
+            hwsrc = getattr(pkt[Ether], "src", None)
+            if hwsrc:
+                mac = str(hwsrc).upper()
+
+        is_ndp = any(pkt.haslayer(cls) for cls in NDP_CLASSES)
+        if not is_ndp and pkt.haslayer(UDP):
+            dport = getattr(pkt[UDP], "dport", None)
+            sport = getattr(pkt[UDP], "sport", None)
+            if MDNS_PORT in (dport, sport):
+                is_ndp = True
+        if not is_ndp:
+            return None
+        return src, mac
+    except Exception:
+        return None
+
+
+def ndp_passive_discovery(prefix, interface=None, timeout=15):
+    """Пассивно обнаруживает IPv6-хосты по NDP/mDNS-трафику (этап 3.6).
+
+    Слушает ICMPv6 Neighbor Discovery (NS/NA/RS/RA/Redirect) и mDNS
+    (UDP 5353), собирает исходные адреса, принадлежащие ``prefix``.
+    Возвращает {адрес: MAC} (MAC может быть None — например, туннельный
+    адрес).
+
+    Ограничения (для приёмки плана 3.6):
+    • метод только пассивный: активный NDP-перебор /64 (1.8·10^19 адресов)
+    практически невыполним, в отличие от ARP в IPv4;
+    • хосты, молчавшие всё окно прослушивания, не обнаруживаются;
+    • link-local (fe80::/10) не уникальны между каналами — для сквозной
+    идентификации устройств предпочитать глобальные адреса.
+    """
+    if timeout <= 0:
+        return {}
+    network = IPv6Network(prefix, strict=False)
+    found = {}
+
+    def handler(pkt):
+        result = _ndp_packet_source(pkt)
+        if result is None:
+            return
+        src, mac = result
+        try:
+            address = IPv6Address(src)
+        except (TypeError, ValueError):
+            return
+        if address in network and src not in found:
+            found[src] = mac
+
+    try:
+        sniff(iface=interface, prn=handler, timeout=timeout, store=False)
+    except Exception as e:
+        logger.warning("IPv6-пассивное обнаружение не удалось: %s", e)
+    return found
 
 
 # ---------- Сканирование портов (nmap) ----------
