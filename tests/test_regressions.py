@@ -308,11 +308,11 @@ class ReportTests(unittest.TestCase):
             reports_mod.write_html_dashboard(snapshot, [], str(output))
             text = output.read_text(encoding="utf-8")
 
-        self.assertIn("</script><script>alert(1)", text)
-        self.assertIn("<img src=x onerror=", text)
-        self.assertIn("<svg onload=", text)
+        self.assertNotIn("</script><script>alert(1)", text)
+        self.assertNotIn("<img src=x onerror=", text)
+        self.assertNotIn("<svg onload=", text)
         self.assertIn("\\u003c/script\\u003e", text)
-        self.assertIn("\u2028", text)
+        self.assertNotIn("\u2028", text)
         self.assertIn("\\u2028", text)
         self.assertIn("&lt;img src=x onerror=&quot;alert(2)&quot;&gt;", text)
 
@@ -405,7 +405,8 @@ class CliTests(unittest.TestCase):
                 self.assertTrue(Path(tmp, "report.xlsx").is_file())
                 self.assertTrue(Path(tmp, "dashboard.html").is_file())
                 self.assertTrue(Path(tmp, "report.json").is_file())
-                self.assertTrue(Path(tmp, "history.json").is_file())
+                # SQLite — единый источник истины: JSON-история не пишется.
+                self.assertFalse(Path(tmp, "history.json").exists())
                 self.assertTrue(Path(tmp, "ncheck.db").is_file())
             finally:
                 os.chdir(cwd)
@@ -1351,11 +1352,11 @@ class LoggingTests(unittest.TestCase):
                     handler.flush()
                 text = Path(log_path).read_text(encoding="utf-8")
 
-                self.assertIn("debug-сообщение", text)
+                self.assertNotIn("debug-сообщение", text)
                 self.assertIn("info-сообщение", text)
                 self.assertIn("warning-сообщение", text)
                 self.assertIn("ncheck.test", text)
-                self.assertIn("debug-сообщение", err.getvalue())
+                self.assertNotIn("debug-сообщение", err.getvalue())
                 self.assertIn("info-сообщение", err.getvalue())
 
                 logging_config.configure_logging(level=logging.DEBUG, log_file=log_path)
