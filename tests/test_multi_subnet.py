@@ -209,7 +209,7 @@ def test_scan_once_cli_loops_all_subnets(tmp_path, monkeypatch, cfg_file):
     cfg_file(
         '[scan]\nsubnet = "10.1.0.0/24"\n'
         'subnets = ["10.6.0.0/24", "10.7.0.0/24"]\n'
-        f'[storage]\ndatabase = "{tmp_path / "cli.db"}"\n'
+        f'[storage]\ndatabase = "{(tmp_path / "cli.db").as_posix()}"\n'
     )
     calls = []
 
@@ -231,7 +231,7 @@ def test_scan_once_cli_explicit_subnet_wins(tmp_path, monkeypatch, cfg_file):
     cfg_file(
         '[scan]\nsubnet = "10.1.0.0/24"\n'
         'subnets = ["10.6.0.0/24", "10.7.0.0/24"]\n'
-        f'[storage]\ndatabase = "{tmp_path / "cli2.db"}"\n'
+        f'[storage]\ndatabase = "{(tmp_path / "cli2.db").as_posix()}"\n'
     )
     calls = []
 
