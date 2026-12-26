@@ -352,6 +352,8 @@ chunk_size = 64
 chunk_timeout = 1.0
 hostname_timeout = 1
 netbios_max_workers = 20
+arp_workers = 4
+enrich_max_concurrent = 32
 ```
 
 Переменные окружения:
@@ -375,6 +377,8 @@ netbios_max_workers = 20
 | `NCHECK_CHUNK_TIMEOUT` | `limits.chunk_timeout` |
 | `NCHECK_HOSTNAME_TIMEOUT` | `limits.hostname_timeout` |
 | `NCHECK_NETBIOS_MAX_WORKERS` | `limits.netbios_max_workers` |
+| `NCHECK_ARP_WORKERS` | `limits.arp_workers` |
+| `NCHECK_ENRICH_MAX_CONCURRENT` | `limits.enrich_max_concurrent` |
 
 ## Файлы и данные
 
