@@ -3,6 +3,7 @@
 """Flask-приложение: API агентов, чтение базы и веб-дашборд."""
 
 import logging
+import secrets
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -126,11 +127,18 @@ def create_app(db_path=None, stale_after_seconds=None,
             response.headers.setdefault("Cache-Control", "no-store")
         else:
             response.headers.setdefault("Cache-Control", "no-cache")
-        response.headers.setdefault(
-            "Content-Security-Policy",
-            "default-src 'self'; style-src 'self' 'unsafe-inline'; "
-            "script-src 'self' 'unsafe-inline'; connect-src 'self'; "
-            "img-src 'self' data:; frame-ancestors 'none'",
+        # Этап 4.3: строгий CSP без 'unsafe-inline'. Инлайн <style>/<script>
+        # дашборда разрешены одноразовым nonce (g.csp_nonce); у API-ответов
+        # nonce нет — только 'self'.
+        nonce = getattr(g, "csp_nonce", "")
+        nonce_part = f" 'nonce-{nonce}'" if nonce else ""
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; "
+            f"style-src 'self'{nonce_part}; "
+            f"script-src 'self'{nonce_part}; "
+            "connect-src 'self'; "
+            "img-src 'self' data:; "
+            "frame-ancestors 'none'"
         )
         return response
 
@@ -210,6 +218,12 @@ def create_app(db_path=None, stale_after_seconds=None,
                 "Файл веб-дашборда не найден", status=500,
                 mimetype="text/plain",
             )
+        # Этап 4.3: одноразовый nonce для инлайн-<style>/<script> — CSP
+        # без 'unsafe-inline'. Placeholder в шаблоне безвреден при прямом
+        # открытии файла и в статических снимках (там CSP нет).
+        nonce = secrets.token_urlsafe(16)
+        html = html.replace("__CSP_NONCE__", nonce)
+        g.csp_nonce = nonce
         return Response(html, mimetype="text/html")
 
     @app.get("/favicon.ico")
