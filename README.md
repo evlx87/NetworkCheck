@@ -67,6 +67,14 @@ pip install -e .
 
 Команда `pip install -e .` устанавливает зависимости из `requirements.txt` в редакторском режиме и создаёт консольные команды `ncheck`, `ncheck-server` и `ncheck-agent`. Для разработки и линтера: `pip install -e ".[dev]"`.
 
+Для продакшена (WSGI-сервер) — установите серверный набор:
+
+```bash
+pip install -e ".[server]"
+```
+
+Серверный набор добавляет `waitress` (production WSGI-сервер); фоновый скан остаётся в `ncheck-server` или через планировщик сервера. Обычный `pip install -e .` не тянет `waitress` — это осознанно: серверные зависимости не нужны на клиенте-сканере.
+
 Проверка установки:
 
 ```bash
@@ -84,20 +92,20 @@ ncheck-agent --version
 1. Проверьте окружение. Диагностика делает пробный ARP-запрос к первому хосту подсети:
 
 ```bash
-sudo .venv/bin/python run.py --check
+sudo .venv/bin/ncheck --check
 ```
 
 2. Посмотрите итоговую конфигурацию:
 
 ```bash
-.venv/bin/python run.py --show-config
+.venv/bin/ncheck --show-config
 ```
 
 3. Запустите полный скан с портами, пассивным наблюдением и отчётами:
 
 ```bash
 mkdir -p reports
-sudo .venv/bin/python run.py \
+sudo .venv/bin/ncheck \
   --subnet 172.30.96.0/20 \
   --passive-timeout 15 \
   --enable-ports \
@@ -148,7 +156,7 @@ wsl --shutdown
 После запуска WSL снова проверьте окружение:
 
 ```bash
-sudo .venv/bin/python run.py --check
+sudo .venv/bin/ncheck --check
 ```
 
 Особенности WSL:
@@ -159,13 +167,13 @@ sudo .venv/bin/python run.py --check
 
 ## Команды CLI
 
-Точки входа эквивалентны: `ncheck`, `.venv/bin/ncheck`, `.venv/bin/python -m ncheck`, `.venv/bin/python run.py`.
+Точки входа эквивалентны: `ncheck`, `.venv/bin/ncheck`, `.venv/bin/python -m ncheck`.
 
 ### Полный скан подсети
 
 ```bash
-sudo .venv/bin/python run.py --subnet 192.168.1.0/24
-sudo .venv/bin/python run.py -s 192.168.1.0/24 --enable-ports --passive-timeout 10
+sudo .venv/bin/ncheck --subnet 192.168.1.0/24
+sudo .venv/bin/ncheck -s 192.168.1.0/24 --enable-ports --passive-timeout 10
 ```
 
 Основные параметры:
@@ -207,8 +215,8 @@ sudo .venv/bin/python run.py -s 192.168.1.0/24 --enable-ports --passive-timeout 
 ### Инспекция IP
 
 ```bash
-sudo .venv/bin/python run.py --ip 192.168.1.10
-sudo .venv/bin/python run.py 192.168.1.10,192.168.1.20 \
+sudo .venv/bin/ncheck --ip 192.168.1.10
+sudo .venv/bin/ncheck 192.168.1.10,192.168.1.20 \
   --output reports/inspect.xlsx \
   --json reports/inspect.json
 ```
@@ -230,9 +238,9 @@ sudo .venv/bin/python run.py 192.168.1.10,192.168.1.20 \
 ### Служебные команды
 
 ```bash
-.venv/bin/python run.py --help
-.venv/bin/python run.py --show-config
-sudo .venv/bin/python run.py --check
+.venv/bin/ncheck --help
+.venv/bin/ncheck --show-config
+sudo .venv/bin/ncheck --check
 ```
 
 `--check` возвращает код 0, если пробный ARP-запрос получил ответ, и 1 иначе.
@@ -414,8 +422,7 @@ Excel — основной отчёт, создаётся всегда при о
 
 ```text
 NetworkCheck/
-├── run.py                       # тонкая точка входа
-├── pyproject.toml               # метаданные пакета и entrypoint ncheck
+├── pyproject.toml               # метаданные пакета, extras и entrypoint-ы
 ├── requirements.txt             # зафиксированные зависимости
 ├── config.toml.example          # пример конфигурации
 ├── ncheck/
@@ -437,7 +444,9 @@ NetworkCheck/
 │   ├── db.py                    # SQLite-схема, upsert, миграция, сохранение снимка, fix-time
 │   ├── assets.py                # поиск устройств и CRUD активов
 │   ├── admin_cli.py             # команды db (init/status/migrate/fix-time)/assets
-│   └── cli.py                   # argparse, main(), маршрутизация команд
+│   ├── cli.py                   # argparse, main(), маршрутизация команд
+│   ├── server/                  # центральный сервер: API, дашборд, планировщик
+│   └── agent/                   # агент сбора инвентаря и отчётов на сервер
 ├── tests/
 │   └── test_regressions.py      # регрессионные тесты без реального сетевого скана
 ├── reports/                     # создаваемые отчёты
