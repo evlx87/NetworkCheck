@@ -116,6 +116,28 @@ def test_dashboard_file_has_tabs_and_embed_marker():
     assert "/*__EMBEDDED_DATA__*/ null" in text
 
 
+def test_dashboard_csp_nonce_without_unsafe_inline(api_client):
+    """Этап 4.3: живой дашборд отдаёт CSP с nonce, без 'unsafe-inline'."""
+    response = api_client.get("/")
+    assert response.status_code == 200
+    csp = response.headers["Content-Security-Policy"]
+    assert "unsafe-inline" not in csp
+    assert "script-src 'self' 'nonce-" in csp
+    assert "style-src 'self' 'nonce-" in csp
+    html = response.get_data(as_text=True)
+    # placeholder заменён; nonce в <style> и двух <script>
+    assert "__CSP_NONCE__" not in html
+    assert html.count('nonce="') == 3
+
+
+def test_api_csp_has_no_nonce(anon_client):
+    """Этап 4.3: у API-ответов CSP без nonce и без 'unsafe-inline'."""
+    response = anon_client.get("/api/health")
+    csp = response.headers["Content-Security-Policy"]
+    assert "nonce-" not in csp
+    assert "unsafe-inline" not in csp
+
+
 def test_live_server_serves_unified_dashboard(api_client):
     resp = api_client.get("/")
     assert resp.status_code == 200

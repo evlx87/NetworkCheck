@@ -21,6 +21,14 @@ class AgentClientError(RuntimeError):
     """Ошибка регистрации, отправки или локального состояния агента."""
 
 
+class AgentTokenRejected(AgentClientError):
+    """Сервер отклонил токен агента: отозван или истёк (этап 4.2).
+
+    Повторять отправку с тем же токеном бессмысленно — нужна повторная
+    регистрация; цикл агента останавливается и печатает инструкцию.
+    """
+
+
 def normalize_server_url(url):
     value = str(url or "").strip().rstrip("/")
     parsed = urlsplit(value)
@@ -108,6 +116,11 @@ def enroll(server_url, enrollment_token, state_file, name=None,
         )
     except requests.RequestException as exc:
         raise AgentClientError(f"Не удалось подключиться к серверу: {exc}") from exc
+    if response.status_code == 429:
+        raise AgentClientError(
+            "Сервер ограничивает частоту регистрации (HTTP 429): "
+            "повторите попытку позже"
+        )
     if response.status_code != 201:
         raise AgentClientError(
             f"Сервер отклонил регистрацию (HTTP {response.status_code}): "
@@ -152,6 +165,12 @@ def send_inventory_once(state, report=None, timeout=15, post=None,
         )
     except requests.RequestException as exc:
         raise AgentClientError(f"Не удалось отправить отчёт: {exc}") from exc
+    if response.status_code == 401:
+        # Токен отозван/истёк (этап 4.2): повторять бессмысленно.
+        raise AgentTokenRejected(
+            f"Сервер отклонил отчёт (HTTP 401): "
+            f"{_response_error(response)}"
+        )
     if response.status_code != 200:
         raise AgentClientError(
             f"Сервер отклонил отчёт (HTTP {response.status_code}): "
@@ -180,6 +199,19 @@ def run_agent(state_file, interval=300, once=False, timeout=15, post=None,
             now = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S")
             print(f"[{now}] [+] Отчёт отправлен: agent_id={state['agent_id']}, "
                   f"device_id={result.get('device_id')}", file=out, flush=True)
+        except AgentTokenRejected as exc:
+            ok = False
+            now = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S")
+            print(f"[{now}] [!] {exc}", file=sys.stderr, flush=True)
+            print(
+                "[!] Токен агента больше не действует. Повторная "
+                "регистрация: выпустите новый токен регистрации "
+                "(ncheck-server token create) и выполните "
+                f"ncheck-agent enroll --server-url {state['server_url']} "
+                f"--token <токен> --force --state-file {state_file}",
+                file=sys.stderr, flush=True,
+            )
+            return False
         except Exception as exc:
             ok = False
             now = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S")
