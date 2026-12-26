@@ -38,8 +38,20 @@ jobs:
       - name: Byte-compile
         run: python -m compileall -q ncheck tests
 
-      - name: Regression tests
-        run: python -m unittest discover -s tests -v
+      - name: Tests (pytest + coverage)
+        run: >-
+          python -m pytest
+          --cov=ncheck
+          --cov-report=term-missing
+          --cov-report=xml
+          -v
+
+      - name: Upload coverage report
+        if: matrix.python-version == '3.12'
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-xml
+          path: coverage.xml
 
       - name: Lint
         run: ruff check ncheck tests
@@ -73,8 +85,8 @@ jobs:
       - name: Byte-compile
         run: python -m compileall -q ncheck tests
 
-      - name: Regression tests
-        run: python -m unittest discover -s tests -v
+      - name: Tests (pytest + coverage)
+        run: python -m pytest --cov=ncheck --cov-report=term-missing -v
 
       - name: Lint
         run: ruff check ncheck tests

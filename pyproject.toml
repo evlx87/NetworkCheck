@@ -24,6 +24,8 @@ agent = [
 # --- dev ---
 dev = [
     "ruff==0.17.8",
+    "pytest==9.2.0",
+    "pytest-cov==7.1.0",
 ]
 
 [project.scripts]
@@ -49,3 +51,24 @@ line-length = 100
 # Полный набор правил PEP8 (pycodestyle E/W) + pyflakes F.
 # Длина строки — 100 символов (проектный стандарт); E501 контролируется.
 select = ["E", "W", "F"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+markers = [
+    "benchmark: бенчмарки производительности (не блокируют PR)",
+    "slow: медленные тесты (запускаются опционально)",
+]
+
+[tool.coverage.run]
+source = ["ncheck"]
+
+[tool.coverage.report]
+precision = 1
+show_missing = true
+exclude_lines = [
+    "pragma: no cover",
+    "if __name__ == .__main__.:",
+    "if TYPE_CHECKING:",
+    "raise NotImplementedError",
+]

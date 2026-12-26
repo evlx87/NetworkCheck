@@ -8,6 +8,12 @@ dist/
 .ruff_cache/
 .pytest_cache/
 
+# Coverage (pytest-cov)
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+
 # Виртуальные окружения
 .venv/
 venv/
