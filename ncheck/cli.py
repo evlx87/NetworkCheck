@@ -228,7 +228,7 @@ def main(argv=None):
         if is_wsl():
             logger.warning("Похоже, WSL2 работает в режиме NAT — ARP-скан "
                            "реального LAN не сработает. Запустите: "
-                           "python run.py --check — там подробная инструкция.")
+                           "ncheck --check — там подробная инструкция.")
         logger.info("Скан продолжится, но результаты могут быть пустыми.")
 
     # ---------- Реестр известных устройств ----------
@@ -385,4 +385,4 @@ if __name__ == "__main__":
     print(f"HAS_SNMPGET   = {HAS_SNMPGET}")
     print(f"HAS_IMPACKET  = {HAS_IMPACKET}")
     print(f"HAS_NMAP      = {HAS_NMAP}")
-    print("\nCLI готов к запуску. Используйте `run.py` или `python -m ncheck`.")
+    print("\nCLI готов к запуску. Используйте `ncheck` или `python -m ncheck`.")

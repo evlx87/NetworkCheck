@@ -80,7 +80,7 @@ def build_snapshot(subnet, known_devices, enrich_mode=None,
         logger.warning(
             "ARP-скан вернул 0 устройств. Возможные причины: "
             "не та подсеть (проверьте --subnet); WSL2 в режиме NAT "
-            "(запустите: run.py --check); нет прав root; "
+            "(запустите: ncheck --check); нет прав root; "
             "в сети действительно тишина."
         )
 

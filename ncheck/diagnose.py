@@ -151,4 +151,4 @@ if __name__ == "__main__":
     print(f"PowerShell    = {_find_powershell() or 'НЕ НАЙДЕН'}")
     print(f"is_wsl()      = {is_wsl()}")
     print("\nДля полной диагностики (с ARP-тестом) запустите:")
-    print("  sudo .venv/bin/python run.py --check")
+    print("  sudo .venv/bin/ncheck --check")
