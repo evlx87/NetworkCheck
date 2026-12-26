@@ -14,9 +14,12 @@ NetworkCheck — формирование отчётов.
   • write_json_report        — экспорт в JSON
   • _svg_pie_chart           — SVG круговая диаграмма
   • write_html_dashboard     — статический HTML из живого шаблона (3.2)
+  • rows_to_csv/json/xlsx_bytes — выгрузка из API с фильтрами (3.4)
   • write_inspect_sheet      — лист «Инспекция IP» (для режима --ip)
 """
 
+import csv
+import io
 import json
 import math
 from collections import Counter
@@ -620,6 +623,89 @@ def write_html_dashboard(snapshot, history, filename, known_count=0):
     )
     with open(filename, "w", encoding="utf-8") as f:
         f.write(html)
+
+# ---------- Экспорт из API (этап 3.4) ----------
+# Колонки выгрузки: (ключ строки, заголовок). Устройства несут в себе и
+# активы (inventory_number/location/responsible_person — из JOIN с assets).
+EXPORT_DEVICE_COLUMNS = (
+    ("id", "ID"),
+    ("ip", "IP-адрес"),
+    ("mac", "MAC-адрес"),
+    ("hostname", "Имя хоста"),
+    ("friendly_name", "Понятное имя"),
+    ("manufacturer", "Производитель"),
+    ("device_type", "Тип устройства"),
+    ("model", "Модель"),
+    ("os", "ОС"),
+    ("status", "Статус"),
+    ("confidence", "Уверенность"),
+    ("first_seen", "Первый раз"),
+    ("last_seen", "Последний раз"),
+    ("inventory_number", "Инвентарный номер"),
+    ("location", "Расположение"),
+    ("responsible_person", "Ответственный"),
+)
+
+EXPORT_EVENT_COLUMNS = (
+    ("id", "ID"),
+    ("created_at", "Время"),
+    ("event_type", "Тип"),
+    ("ip", "IP"),
+    ("device_id", "ID устройства"),
+    ("hostname", "Имя хоста"),
+    ("friendly_name", "Понятное имя"),
+    ("details", "Детали"),
+)
+
+
+def _export_rows(rows, columns):
+    return [[row.get(key) for key, _ in columns] for row in rows]
+
+
+def rows_to_csv_bytes(rows, columns):
+    """CSV в UTF-8 с BOM: Excel корректно открывает кириллицу."""
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+    writer.writerow([title for _, title in columns])
+    writer.writerows(_export_rows(rows, columns))
+    return buffer.getvalue().encode("utf-8-sig")
+
+
+def rows_to_json_bytes(rows, columns):
+    """JSON-выгрузка: заголовки колонок + items (ключи — заголовки)."""
+    payload = {
+        "columns": [title for _, title in columns],
+        "total": len(rows),
+        "items": [
+            {title: row.get(key) for key, title in columns}
+            for row in rows
+        ],
+    }
+    return json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
+
+
+def rows_to_xlsx_bytes(rows, columns, sheet_name="Экспорт"):
+    """XLSX-выгрузка: шапка с оформлением, закреплённая строка, автоширина."""
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = sheet_name
+    for col, (_, title) in enumerate(columns, 1):
+        cell = sheet.cell(row=1, column=col, value=title)
+        cell.font = Font(bold=True)
+        cell.fill = FILL_HEADER
+        cell.alignment = CENTER
+        cell.border = BORDER
+    row_index = 2
+    for values in _export_rows(rows, columns):
+        for col, value in enumerate(values, 1):
+            sheet.cell(row=row_index, column=col, value=value)
+        row_index += 1
+    sheet.freeze_panes = "A2"
+    autosize(sheet, max_width=45)
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+    return buffer.getvalue()
+
 
 # ---------- Excel: лист инспекции IP ----------
 def write_inspect_sheet(wb, results):

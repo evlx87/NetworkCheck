@@ -642,8 +642,10 @@ def query_devices(conn, status=None, q=None, sort=None,
 
     Возвращает (items, total): items — запрошенная страница, total — полное
     число устройств, попавших под фильтр (независимо от limit/offset).
+    ``limit=None`` — выгрузка всех строк без пагинации (экспорт, этап 3.4).
     """
-    limit, offset = clamp_page_limit(limit, offset)
+    if limit is not None:
+        limit, offset = clamp_page_limit(limit, offset)
     order_sql = _device_order_by(sort)  # валидация сортировки до запросов
     conditions = []
     params = []
@@ -662,11 +664,15 @@ def query_devices(conn, status=None, q=None, sort=None,
     total = conn.execute(
         f"SELECT COUNT(*) AS n {_DEVICE_FROM}{where_sql}", params
     ).fetchone()["n"]
-    rows = conn.execute(
+    select_sql = (
         f"SELECT {_DEVICE_COLUMNS} {_DEVICE_FROM}{where_sql} {order_sql}"
-        " LIMIT ? OFFSET ?",
-        params + [limit, offset],
-    ).fetchall()
+    )
+    if limit is None:
+        rows = conn.execute(select_sql, params).fetchall()
+    else:
+        rows = conn.execute(
+            select_sql + " LIMIT ? OFFSET ?", params + [limit, offset]
+        ).fetchall()
     return [dict(row) for row in rows], int(total)
 
 
@@ -712,8 +718,10 @@ def query_events(conn, event_type=None, limit=DEFAULT_PAGE_LIMIT, offset=0):
     Возвращает (items, total). К событиям присоединяются hostname и
     friendly_name устройства (events.device_id -> devices), чтобы UI
     показывал, к чему относится событие. Фильтр event_type точный.
+    ``limit=None`` — выгрузка всех строк без пагинации (экспорт, 3.4).
     """
-    limit, offset = clamp_page_limit(limit, offset)
+    if limit is not None:
+        limit, offset = clamp_page_limit(limit, offset)
     conditions = []
     params = []
     if event_type:
@@ -724,18 +732,20 @@ def query_events(conn, event_type=None, limit=DEFAULT_PAGE_LIMIT, offset=0):
     total = conn.execute(
         f"SELECT COUNT(*) AS n FROM events e{where_sql}", params
     ).fetchone()["n"]
-    rows = conn.execute(
-        f"""
+    select_sql = f"""
         SELECT e.id, e.created_at, e.event_type, e.device_id, e.ip,
                e.details, d.hostname, d.friendly_name
         FROM events e
         LEFT JOIN devices d ON d.id = e.device_id
         {where_sql}
         ORDER BY e.id DESC
-        LIMIT ? OFFSET ?
-        """,
-        params + [limit, offset],
-    ).fetchall()
+    """
+    if limit is None:
+        rows = conn.execute(select_sql, params).fetchall()
+    else:
+        rows = conn.execute(
+            select_sql + " LIMIT ? OFFSET ?", params + [limit, offset]
+        ).fetchall()
     items = []
     for row in rows:
         item = dict(row)

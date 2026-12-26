@@ -334,11 +334,12 @@ agent/client.run_agent():
 - **Оценка:** 2.5 дня.
 - **Реализовано:** новый `ncheck/server/notifications.py` (webhook POST JSON, SMTP, Telegram Bot API; `validate_config`, `build_message`, `notify_pending_events`); миграция схемы v2 — `notification_log` (UNIQUE(event_id, channel)); `db.record_event` с окном дедупликации (`notifications.dedup_window_hours`, по умолчанию 24 ч) и события жизненного цикла DEVICE_NEW/DEVICE_OFFLINE/DEVICE_ONLINE в `save_snapshot_to_db`; рассылка после скана в `scan_service.run_network_scan` (планировщик вызывает его же — `scheduler.py` не менялся); секция `[notifications]` в конфиге и переменные `NCHECK_NOTIFY_*`; `ncheck-server notify-test` и валидация конфига при `serve`. Тесты: `tests/test_notifications.py` (13, включая доставку в локальный webhook-сервер и повторную недоставку).
 
-**3.4. Экспорт из API**
+**3.4. Экспорт из API** — ✅ выполнено
 - CSV/JSON/XLSX для устройств/активов/событий с учётом фильтров.
 - **Файлы:** `ncheck/server/app.py`, `ncheck/reports.py`.
 - **Приёмка:** выгрузка совпадает с фильтром; тесты на content-type/имя файла.
 - **Оценка:** 1 день.
+- **Реализовано:** `/api/export/devices` (фильтры status/q/sort как у `/api/devices`, активы в тех же строках) и `/api/export/events` (фильтр event_type); форматы csv (UTF-8 BOM для Excel), json, xlsx (шапка, закреплённая строка, автоширина); `Content-Disposition: attachment; filename="<kind>-<UTC-штамп>.<ext>"`. Сериализаторы — `reports.rows_to_csv/json/xlsx_bytes`; пагинация отключена через `query_devices/query_events(limit=None)`. Ошибочный format/неизвестное поле sort → 400. Тесты: `tests/test_export.py` (10).
 
 **3.5. Мультиподсети**
 - Список сетей в конфиге, независимые/объединённые снимки, идентификация устройств по MAC/IP с учётом пересечений, отчёты по каждой и сводно.
