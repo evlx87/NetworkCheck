@@ -601,7 +601,8 @@ def write_html_dashboard(snapshot, history, filename, known_count=0):
 <body>
   <header>
     <h1>Сеть $subnet</h1>
-    <div class="subtitle">Скан от $timestamp · $total_hosts адресов · реестр: $known_count устройств</div>
+    <div class="subtitle">Скан от $timestamp · $total_hosts адресов ·
+     реестр: $known_count устройств</div>
   </header>
 
   <div class="kpi-row">

@@ -344,7 +344,8 @@ class CliTests(unittest.TestCase):
         from ncheck import __version__
 
         parser = cli._build_parser()
-        # Имя программы фиксировано, чтобы `python -m ncheck --version` печатал `ncheck 2.1.0.dev1`, а не `__main__.py ...`.
+        # Имя программы фиксировано, чтобы `python -m ncheck --version`
+        # печатал `ncheck 2.1.0.dev1`, а не `__main__.py ...`.
         self.assertEqual(parser.prog, "ncheck")
         with redirect_stdout(io.StringIO()) as out:
             with self.assertRaises(SystemExit) as raised:
@@ -647,9 +648,11 @@ class TimeTests(unittest.TestCase):
                 )
                 ids = {row["uid"]: row["id"] for row in conn.execute("SELECT id, uid FROM devices")}
                 conn.executemany(
-                    "INSERT INTO mac_addresses (device_id, mac, first_seen, last_seen) VALUES (?, ?, ?, ?)",
+                    "INSERT INTO mac_addresses (device_id, mac, first_seen, last_seen) "
+                    "VALUES (?, ?, ?, ?)",
                     [
-                        (ids["mac:AA"], "AA:BB:CC:DD:EE:01", naive_local, "2026-12-20T10:00:00+00:00"),
+                        (ids["mac:AA"], "AA:BB:CC:DD:EE:01", naive_local,
+                         "2026-12-20T10:00:00+00:00"),
                         (ids["mac:BB"], "AA:BB:CC:DD:EE:02", None, "garbage"),
                     ],
                 )
@@ -658,14 +661,16 @@ class TimeTests(unittest.TestCase):
                     [(ids["mac:AA"], naive_local), (ids["mac:BB"], None)],
                 )
                 conn.executemany(
-                    "INSERT INTO scan_runs (started_at, finished_at, subnet, mode) VALUES (?, ?, ?, ?)",
+                    "INSERT INTO scan_runs (started_at, finished_at, subnet, mode) "
+                    "VALUES (?, ?, ?, ?)",
                     [
                         (naive_local, "2026-12-20T10:00:00Z", "192.168.0.0/24", "scan"),
                         (None, "", "192.168.0.0/24", "scan"),
                     ],
                 )
                 conn.executemany(
-                    "INSERT INTO events (created_at, event_type, device_id, ip, details) VALUES (?, ?, ?, ?, ?)",
+                    "INSERT INTO events (created_at, event_type, device_id, ip, details) "
+                    "VALUES (?, ?, ?, ?, ?)",
                     [
                         ("2026-12-20 10:00:00", "LEGACY", None, None, None),
                         ("2026-12-20T10:00:00+00:00", "UTC", None, None, None),
@@ -933,7 +938,9 @@ class SchemaMigrationTests(unittest.TestCase):
                     conn.execute("SELECT hostname FROM devices WHERE id = 7").fetchone()[0],
                     "old-host",
                 )
-                self.assertEqual(conn.execute("SELECT COUNT(*) FROM mac_addresses").fetchone()[0], 1)
+                self.assertEqual(
+                    conn.execute("SELECT COUNT(*) FROM mac_addresses").fetchone()[0], 1
+                )
             finally:
                 conn.close()
 
@@ -948,7 +955,9 @@ class SchemaMigrationTests(unittest.TestCase):
                     "AA:BB:CC:DD:EE:01",
                 )
                 self.assertEqual(
-                    conn.execute("SELECT inventory_number FROM assets WHERE device_id = 7").fetchone()[0],
+                    conn.execute(
+                        "SELECT inventory_number FROM assets WHERE device_id = 7"
+                    ).fetchone()[0],
                     "INV-1",
                 )
             finally:
@@ -982,7 +991,9 @@ class SchemaMigrationTests(unittest.TestCase):
             try:
                 self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 1)
                 self.assertIn("model", self._columns(conn, "devices"))
-                self.assertEqual(conn.execute("SELECT hostname FROM devices").fetchone()[0], "host-10")
+                self.assertEqual(
+                    conn.execute("SELECT hostname FROM devices").fetchone()[0], "host-10"
+                )
             finally:
                 conn.close()
 
@@ -991,7 +1002,9 @@ class SchemaMigrationTests(unittest.TestCase):
                 self.assertEqual(db.current_schema_version(conn), 2)
                 self.assertIn("model", self._columns(conn, "devices"))
                 self.assertIn("device_notes", self._tables(conn))
-                self.assertEqual(conn.execute("SELECT hostname FROM devices").fetchone()[0], "host-10")
+                self.assertEqual(
+                    conn.execute("SELECT hostname FROM devices").fetchone()[0], "host-10"
+                )
             finally:
                 conn.close()
 
@@ -1026,7 +1039,9 @@ class SchemaMigrationTests(unittest.TestCase):
             try:
                 self.assertEqual(db.current_schema_version(conn), 1)
                 self.assertIn("notes", self._columns(conn, "devices"))
-                self.assertEqual(conn.execute("SELECT hostname FROM devices").fetchone()[0], "host-10")
+                self.assertEqual(
+                    conn.execute("SELECT hostname FROM devices").fetchone()[0], "host-10"
+                )
             finally:
                 conn.close()
 
@@ -1061,7 +1076,9 @@ class SchemaMigrationTests(unittest.TestCase):
             conn = db.get_connection(path)
             try:
                 self.assertEqual(db.current_schema_version(conn), 99)
-                self.assertEqual(conn.execute("SELECT hostname FROM devices").fetchone()[0], "host-10")
+                self.assertEqual(
+                    conn.execute("SELECT hostname FROM devices").fetchone()[0], "host-10"
+                )
             finally:
                 conn.close()
 
@@ -1166,8 +1183,12 @@ class SchemaMigrationTests(unittest.TestCase):
             finally:
                 conn.close()
 
-            with mock.patch.object(store, "SERVER_MIGRATIONS", store.SERVER_MIGRATIONS + ((2, broken_sql),)), \
-                    mock.patch.object(store, "SERVER_SCHEMA_VERSION", 2):
+            with (
+                mock.patch.object(
+                    store, "SERVER_MIGRATIONS", store.SERVER_MIGRATIONS + ((2, broken_sql),)
+                ),
+                mock.patch.object(store, "SERVER_SCHEMA_VERSION", 2)
+            ):
                 with self.assertRaises(sqlite3.OperationalError):
                     store.init_server_db(path)
             conn = db.get_connection(path)
@@ -1175,12 +1196,18 @@ class SchemaMigrationTests(unittest.TestCase):
                 self.assertEqual(store.server_schema_version(conn), 1)
                 self.assertEqual(db.current_schema_version(conn), db.SCHEMA_VERSION)
                 self.assertIn("hostname", self._columns(conn, "agents"))
-                self.assertEqual(conn.execute("SELECT hostname FROM agents").fetchone()[0], "agent-host")
+                self.assertEqual(
+                    conn.execute("SELECT hostname FROM agents").fetchone()[0], "agent-host"
+                )
             finally:
                 conn.close()
 
-            with mock.patch.object(store, "SERVER_MIGRATIONS", store.SERVER_MIGRATIONS + ((2, v2_sql),)), \
-                    mock.patch.object(store, "SERVER_SCHEMA_VERSION", 2):
+            with (
+                mock.patch.object(
+                    store, "SERVER_MIGRATIONS", store.SERVER_MIGRATIONS + ((2, v2_sql),)
+                ),
+                mock.patch.object(store, "SERVER_SCHEMA_VERSION", 2)
+            ):
                 self.assertEqual(
                     store.init_server_db(path),
                     {"client": [], "server": [2]},
@@ -1196,7 +1223,9 @@ class SchemaMigrationTests(unittest.TestCase):
                 self.assertEqual(store.server_schema_version(conn), 2)
                 self.assertEqual(db.current_schema_version(conn), db.SCHEMA_VERSION)
                 self.assertIn("hostname", self._columns(conn, "agents"))
-                self.assertEqual(conn.execute("SELECT hostname FROM agents").fetchone()[0], "agent-host")
+                self.assertEqual(
+                    conn.execute("SELECT hostname FROM agents").fetchone()[0], "agent-host"
+                )
             finally:
                 conn.close()
 

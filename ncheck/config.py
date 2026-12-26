@@ -19,7 +19,7 @@ STATUS_RU = {
     STATUS_CONFLICT: "конфликт",
     STATUS_OFFLINE:  "не в сети",
     STATUS_FREE:     "свободен",
-} 
+}
 
 # --- Имя константы -> путь в конфигурации ---
 _SETTING_PATHS = {

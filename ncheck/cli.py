@@ -349,7 +349,7 @@ def main(argv=None):
         print("[i] --no-save: реестр и история не обновляются")
     else:
         # Единый источник истины — только SQLite. JSON-реестр/история не пишем.
-        print(f"[+] База данных обновлена: {settings.get("storage.database")}")
+        print(f"[+] База данных обновлена: {settings.get('storage.database')}")
         print(f"[+] Реестр обновлён: {args.known_file}  "
               f"(устройств: {len(known)})")
         print(f"[+] История обновлена: {args.history_file}")
