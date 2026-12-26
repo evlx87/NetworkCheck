@@ -274,7 +274,8 @@
 
 <script>
 'use strict';
-const state = { agents: [], devices: [], scans: [], busy: false };
+const state = { agents: [], devices: [], scans: [],
+  agentsTotal: 0, devicesTotal: 0, scansTotal: 0, busy: false };
 const $ = (id) => document.getElementById(id);
 
 function el(tag, className, text) {
@@ -371,7 +372,7 @@ function renderAgents() {
   const query = $('agent-search').value.trim().toLowerCase();
   const body = $('agents-body');
   clear(body);
-  $('agents-count').textContent = String(state.agents.length);
+  $('agents-count').textContent = String(state.agentsTotal);
   const rows = state.agents.filter((agent) => {
     const inv = agent.inventory || {};
     const hay = [agent.hostname, agent.agent_id, agent.last_ip, inv.hostname, inv.fqdn, inv.domain, inv.os_name, inv.os_version, inv.manufacturer, inv.model, inv.cpu_model, inv.primary_ip, (inv.macs || []).join(' ')].filter(Boolean).join(' ').toLowerCase();
@@ -415,7 +416,7 @@ function renderDevices() {
   const query = $('device-search').value.trim().toLowerCase();
   const body = $('devices-body');
   clear(body);
-  $('devices-count').textContent = String(state.devices.length);
+  $('devices-count').textContent = String(state.devicesTotal);
   const rows = state.devices.filter((device) => {
     const hay = [device.ip, device.mac, device.hostname, device.friendly_name, device.device_type, device.manufacturer, device.model, device.os, device.inventory_number, device.location, device.responsible_person].filter(Boolean).join(' ').toLowerCase();
     return !query || hay.includes(query);
@@ -443,7 +444,7 @@ function renderDevices() {
 function renderScans() {
   const body = $('scans-body');
   clear(body);
-  $('scans-count').textContent = String(state.scans.length);
+  $('scans-count').textContent = String(state.scansTotal);
   if (!state.scans.length) {
     const tr = el('tr'); const cell = td('Сетевые сканирования ещё не выполнялись.', 'empty'); cell.colSpan = 8; tr.appendChild(cell); body.appendChild(tr); return;
   }
@@ -537,11 +538,14 @@ async function loadAll(silent) {
   if (!silent) $('updated-at').textContent = 'Обновление…';
   try {
     const [overview, agentsData, devicesData, scansData, health] = await Promise.all([
-      getJSON('/api/overview'), getJSON('/api/agents'), getJSON('/api/devices'), getJSON('/api/scans?limit=20'), getJSON('/api/health')
+      getJSON('/api/overview'), getJSON('/api/agents?limit=1000'), getJSON('/api/devices?limit=1000'), getJSON('/api/scans?limit=20'), getJSON('/api/health')
     ]);
-    state.agents = agentsData.agents || [];
-    state.devices = devicesData.devices || [];
-    state.scans = scansData.scans || [];
+    state.agents = agentsData.items || [];
+    state.devices = devicesData.items || [];
+    state.scans = scansData.items || [];
+    state.agentsTotal = agentsData.total || 0;
+    state.devicesTotal = devicesData.total || 0;
+    state.scansTotal = scansData.total || 0;
     renderOverview(overview);
     renderAgents();
     renderDevices();

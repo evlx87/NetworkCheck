@@ -548,6 +548,162 @@ def list_scan_runs(conn, limit=20):
     return [dict(row) for row in rows]
 
 
+# --- Пагинация/фильтры/сортировка API (этап 3.1, риск R14) ---
+
+DEFAULT_PAGE_LIMIT = 100
+MAX_PAGE_LIMIT = 1000
+
+# Разрешённые поля сортировки устройств: имя в API -> колонка SQL.
+# Белый список исключает SQL-инъекции через параметр sort.
+DEVICE_SORT_FIELDS = {
+    "ip": "d.current_ip",
+    "mac": "d.primary_mac",
+    "hostname": "d.hostname",
+    "friendly_name": "d.friendly_name",
+    "manufacturer": "d.manufacturer",
+    "device_type": "d.device_type",
+    "model": "d.model",
+    "os": "d.os",
+    "status": "d.status",
+    "confidence": "d.confidence",
+    "first_seen": "d.first_seen",
+    "last_seen": "d.last_seen",
+}
+
+_DEVICE_COLUMNS = (
+    "d.id, d.current_ip AS ip, d.primary_mac AS mac, d.hostname,"
+    " d.friendly_name, d.manufacturer, d.device_type, d.model, d.os,"
+    " d.confidence, d.status, d.first_seen, d.last_seen,"
+    " a.inventory_number, a.location, a.responsible_person"
+)
+
+_DEVICE_FROM = "FROM devices d LEFT JOIN assets a ON a.device_id = d.id"
+
+# Колонки текстового поиска q. SQLite LOWER/LIKE регистронезависимы для ASCII;
+# для не-ASCII регистра точное совпадение подстрок всё равно работает.
+_DEVICE_Q_COLUMNS = (
+    "d.current_ip", "d.primary_mac", "d.hostname", "d.friendly_name",
+    "d.manufacturer", "d.device_type", "d.model", "d.os",
+    "a.inventory_number", "a.location", "a.responsible_person",
+)
+
+
+def clamp_page_limit(limit, offset=0):
+    """Приводит limit/offset к допустимым целым числам.
+
+    Бросает ValueError при нечисловом значении, limit < 1 или offset < 0.
+    limit ограничен сверху MAX_PAGE_LIMIT. Возвращает (limit, offset).
+    """
+    try:
+        limit = int(limit)
+        offset = int(offset)
+    except (TypeError, ValueError):
+        raise ValueError("limit и offset должны быть целыми числами")
+    if limit < 1:
+        raise ValueError("limit должен быть не меньше 1")
+    if offset < 0:
+        raise ValueError("offset не может быть отрицательным")
+    return min(limit, MAX_PAGE_LIMIT), offset
+
+
+def _device_order_by(sort):
+    """Строит ORDER BY из параметра sort; '-поле' — сортировка по убыванию.
+
+    Пустой sort — прежний порядок дашборда (занятые/конфликт вначале, затем
+    по last_seen). Неизвестное поле — ValueError (защита от инъекций).
+    """
+    if not sort:
+        return (
+            "ORDER BY CASE WHEN d.status IN ('occupied', 'conflict')"
+            " THEN 0 ELSE 1 END,"
+            " CASE WHEN d.current_ip IS NULL OR d.current_ip = ''"
+            " THEN 1 ELSE 0 END, d.last_seen DESC, d.id"
+        )
+    parts = []
+    for token in str(sort).split(","):
+        token = token.strip()
+        if not token:
+            continue
+        descending = token.startswith("-")
+        field = token[1:].strip() if descending else token
+        column = DEVICE_SORT_FIELDS.get(field)
+        if column is None:
+            raise ValueError(f"Недопустимое поле сортировки: {field!r}")
+        parts.append(f"{column} DESC" if descending else f"{column} ASC")
+    if not parts:
+        raise ValueError("Не указано поле сортировки")
+    # d.id в конце — детерминированный тай-брейк для стабильной пагинации.
+    return "ORDER BY " + ", ".join(parts) + ", d.id"
+
+
+def query_devices(conn, status=None, q=None, sort=None,
+                  limit=DEFAULT_PAGE_LIMIT, offset=0):
+    """Устройства с фильтрами, сортировкой и пагинацией.
+
+    Возвращает (items, total): items — запрошенная страница, total — полное
+    число устройств, попавших под фильтр (независимо от limit/offset).
+    """
+    limit, offset = clamp_page_limit(limit, offset)
+    order_sql = _device_order_by(sort)  # валидация сортировки до запросов
+    conditions = []
+    params = []
+    if status:
+        conditions.append("d.status = ?")
+        params.append(str(status))
+    if q:
+        needle = f"%{str(q).strip().lower()}%"
+        like_parts = " OR ".join(
+            f"LOWER({column}) LIKE ?" for column in _DEVICE_Q_COLUMNS
+        )
+        conditions.append(f"({like_parts})")
+        params.extend([needle] * len(_DEVICE_Q_COLUMNS))
+    where_sql = " WHERE " + " AND ".join(conditions) if conditions else ""
+
+    total = conn.execute(
+        f"SELECT COUNT(*) AS n {_DEVICE_FROM}{where_sql}", params
+    ).fetchone()["n"]
+    rows = conn.execute(
+        f"SELECT {_DEVICE_COLUMNS} {_DEVICE_FROM}{where_sql} {order_sql}"
+        " LIMIT ? OFFSET ?",
+        params + [limit, offset],
+    ).fetchall()
+    return [dict(row) for row in rows], int(total)
+
+
+def query_agents(conn, status=None, limit=DEFAULT_PAGE_LIMIT, offset=0,
+                 stale_after_seconds=900, now=None):
+    """Агенты с фильтром по статусу и пагинацией.
+
+    Статус агента вычисляется (online/offline/pending), поэтому фильтрация
+    и пагинация выполняются в Python после расчёта статусов: число агентов
+    обычно невелико. Возвращает (items, total).
+    """
+    limit, offset = clamp_page_limit(limit, offset)
+    agents = list_agents(conn, stale_after_seconds=stale_after_seconds, now=now)
+    if status:
+        wanted = str(status).strip().lower()
+        agents = [agent for agent in agents if agent["status"] == wanted]
+    total = len(agents)
+    return agents[offset:offset + limit], total
+
+
+def query_scan_runs(conn, limit=20, offset=0):
+    """История сканирований с пагинацией. Возвращает (items, total)."""
+    limit, offset = clamp_page_limit(limit, offset)
+    total = conn.execute("SELECT COUNT(*) AS n FROM scan_runs").fetchone()["n"]
+    rows = conn.execute(
+        """
+        SELECT id, started_at, finished_at, subnet, mode, total_hosts,
+               online_count, offline_count, conflict_count, duration_sec
+        FROM scan_runs
+        ORDER BY id DESC
+        LIMIT ? OFFSET ?
+        """,
+        (limit, offset),
+    ).fetchall()
+    return [dict(row) for row in rows], int(total)
+
+
 def build_overview(conn, stale_after_seconds=900, now=None):
     """Сводка для KPI-карточек дашборда."""
     now_dt = parse_time(now) if now is not None else utc_now()
