@@ -341,11 +341,12 @@ agent/client.run_agent():
 - **Оценка:** 1 день.
 - **Реализовано:** `/api/export/devices` (фильтры status/q/sort как у `/api/devices`, активы в тех же строках) и `/api/export/events` (фильтр event_type); форматы csv (UTF-8 BOM для Excel), json, xlsx (шапка, закреплённая строка, автоширина); `Content-Disposition: attachment; filename="<kind>-<UTC-штамп>.<ext>"`. Сериализаторы — `reports.rows_to_csv/json/xlsx_bytes`; пагинация отключена через `query_devices/query_events(limit=None)`. Ошибочный format/неизвестное поле sort → 400. Тесты: `tests/test_export.py` (10).
 
-**3.5. Мультиподсети**
+**3.5. Мультиподсети** — ✅ выполнено
 - Список сетей в конфиге, независимые/объединённые снимки, идентификация устройств по MAC/IP с учётом пересечений, отчёты по каждой и сводно.
 - **Файлы:** `ncheck/settings.py`, `ncheck/scanner.py`, `ncheck/db.py`, `ncheck/server/scan_service.py`, `ncheck/reports.py`.
 - **Приёмка:** скан двух подсетей из одного конфига; данные не смешиваются; тесты на моках.
 - **Оценка:** 3 дня.
+- **Реализовано:** `scan.subnets` (список CIDR) + `NCHECK_SUBNETS`; `settings.get_scan_subnets()` (валидация через ipaddress, нормализация, дедупликация); `scan_service.run_network_scans()` — последовательный скан всех подсетей, каждая со своим `scan_runs`/`scan_devices` (данные не смешиваются), таблица `devices` общая: идентификация по MAC важнее IP (пересекающиеся подсети не плодят дубли); `report_path_for_subnet()` — отчёт на подсеть (`report_10-0-0-0_24.xlsx`) + сводная строка по каждой в `scan-once`; планировщик сервера сканирует все подсети за цикл. Снимки по-прежнему независимые (объединение — на уровне БД/API). Тесты: `tests/test_multi_subnet.py` (10, моки build_snapshot).
 
 **3.6. IPv6**
 - Обнаружение через NDP/пассивный трафик, идентификация по link-local/глобальным адресам, отображение в отчётах; аккуратно с областями видимости.

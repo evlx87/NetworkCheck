@@ -3,6 +3,7 @@
 """Фоновый сетевой скан, сохраняющий результат в общую базу и историю."""
 
 import logging
+from pathlib import Path
 
 from ncheck import settings
 from ncheck.db import (
@@ -90,3 +91,44 @@ def run_network_scan(
         write_excel_report(snapshot, previous, report_path, len(known))
 
     return snapshot
+
+
+def report_path_for_subnet(report_path, subnet):
+    """Имя отчёта для одной подсети при мультиподсетевом скане (этап 3.5).
+
+    ``report.xlsx`` + подсеть ``10.0.0.0/24`` -> ``report_10-0-0-0_24.xlsx``.
+    Пустой ``report_path`` -> None.
+    """
+    if not report_path:
+        return None
+    path = Path(report_path)
+    slug = (
+        str(subnet)
+        .replace("/", "_")
+        .replace(":", "_")
+        .replace(".", "-")
+    )
+    return str(path.with_name(f"{path.stem}_{slug}{path.suffix}"))
+
+
+def run_network_scans(subnets=None, db_path=None, **kwargs):
+    """Последовательный скан всех подсетей (этап 3.5, мультиподсети).
+
+    По умолчанию список берётся из ``settings.get_scan_subnets()``
+    (``scan.subnets``, иначе ``scan.subnet``). Каждая подсеть — отдельный
+    запуск ``run_network_scan``: собственный ``scan_runs``/``scan_devices``
+    с колонкой ``subnet``, поэтому данные разных подсетей не смешиваются.
+    Таблица ``devices`` общая: идентификация сначала по MAC, затем по IP —
+    пересекающиеся подсети не создают дублей устройств.
+
+    Возвращает список снимков (по одному на подсеть).
+    """
+    if subnets is None:
+        subnets = settings.get_scan_subnets()
+    snapshots = []
+    for subnet in subnets:
+        logger.info("Скан подсети %s", subnet)
+        snapshots.append(
+            run_network_scan(subnet=subnet, db_path=db_path, **kwargs)
+        )
+    return snapshots

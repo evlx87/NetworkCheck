@@ -357,6 +357,9 @@ sudo .venv/bin/ncheck --check
 ```toml
 [scan]
 subnet = "172.30.96.0/20"
+# Список подсетей (этап 3.5): если заполнен — сканируются все по очереди,
+# данные не смешиваются; иначе используется subnet.
+subnets = []
 passive_timeout = 0
 ports = "1-1000"
 nmap_args = "-T4 -sS"
@@ -401,6 +404,7 @@ enrich_max_concurrent = 32
 |---|---|
 | `NCHECK_CONFIG` | Путь к файлу конфигурации |
 | `NCHECK_SUBNET` | `scan.subnet` |
+| `NCHECK_SUBNETS` | `scan.subnets` (список через запятую) |
 | `NCHECK_PASSIVE_TIMEOUT` | `scan.passive_timeout` |
 | `NCHECK_PORTS` | `scan.ports` |
 | `NCHECK_NMAP_ARGS` | `scan.nmap_args` |
