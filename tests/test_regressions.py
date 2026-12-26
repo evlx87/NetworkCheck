@@ -1638,5 +1638,32 @@ class ScannerPhaseResultTests(unittest.TestCase):
                          "llmnr-192.168.0.20")
 
 
+class ScannerObservabilityTests(unittest.TestCase):
+    """Подэтап 2.4: тайминги фаз и итоговая сводка (приёмка 2.4)."""
+
+    def test_phase_timing_logged_and_stdout_clean(self):
+        arp = {"192.168.0.10": ["AA:BB:CC:DD:EE:0A"]}
+
+        def fake_enrich(ips, **kwargs):
+            return {ip: dict(EMPTY_PROFILE) for ip in ips}
+
+        with mock.patch.object(scanner, "arp_scan", return_value=arp), \
+                mock.patch.object(scanner, "enrich_devices",
+                                  side_effect=fake_enrich), \
+                mock.patch.object(scanner, "is_wsl", return_value=False):
+            with self.assertLogs("ncheck.scanner", level="DEBUG") as captured, \
+                    redirect_stdout(io.StringIO()) as out:
+                scanner.build_snapshot("192.168.0.0/24", {}, enable_ports=False)
+
+        joined = "\n".join(captured.output)
+        # Машиночитаемые тайминги фаз (DEBUG) и итоговая сводка (INFO).
+        self.assertIn("phase=arp duration=", joined)
+        self.assertIn("phase=enrich duration=", joined)
+        self.assertIn("phase=scan duration=", joined)
+        self.assertIn("online=1", joined)
+        # Библиотека не пишет в stdout: перенаправление не ломается.
+        self.assertEqual(out.getvalue(), "")
+
+
 if __name__ == "__main__":
     unittest.main()
