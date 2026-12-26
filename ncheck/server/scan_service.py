@@ -3,13 +3,15 @@
 """Фоновый сетевой скан, сохраняющий результат в общую базу и историю."""
 
 from ncheck import settings
-from ncheck.db import save_snapshot_to_db
+from ncheck.db import (
+    load_known_devices_from_db,
+    load_previous_snapshot_from_db,
+    save_snapshot_to_db,
+)
 from ncheck.reports import write_excel_report
 from ncheck.scanner import build_snapshot
 from ncheck.state import (
     cleanup_known_devices,
-    load_known_devices,
-    load_previous_snapshot,
     update_known_devices,
 )
 
@@ -27,17 +29,15 @@ def run_network_scan(
     nmap_args=None,
     report_path=None,
 ):
-    """Выполняет полный скан и атомарно закрепляет его результаты в состоянии.
+    """Выполняет полный скан и закрепляет его результаты в SQLite.
 
-    Возвращает snapshot. Исключения сканирования/записи пробрасываются
-    вызывающему коду — планировщик сам регистрирует их в логе.
+    Реестр известных устройств и предыдущий снимок читаются из базы (R3:
+    единый источник истины); параметры known_file/history_file устарели
+    и не используются. Возвращает snapshot. Исключения сканирования/записи
+    пробрасываются вызывающему коду — планировщик сам регистрирует их в логе.
     """
     if subnet is None:
         subnet = settings.get("scan.subnet")
-    if known_file is None:
-        known_file = settings.get("storage.known_devices_file")
-    if history_file is None:
-        history_file = settings.get("storage.history_file")
     if enrich_mode is None:
         enrich_mode = settings.get("scan.enrich_mode")
     if passive_timeout is None:
@@ -47,9 +47,9 @@ def run_network_scan(
     if nmap_args is None:
         nmap_args = settings.get("scan.nmap_args")
 
-    known = load_known_devices(known_file)
+    known = load_known_devices_from_db(db_path)
     known = cleanup_known_devices(known)
-    previous = load_previous_snapshot(history_file)
+    previous = load_previous_snapshot_from_db(db_path)
 
     snapshot, online_devices = build_snapshot(
         subnet,

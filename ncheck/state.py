@@ -3,9 +3,11 @@
 """
 NetworkCheck — управление состоянием.
 
-Файлы:
-  • known_devices.json — реестр всех устройств, когда-либо замеченных в сети
-  • scan_history.json  — история сканирований (последние 100 снимков)
+Файлы (legacy): единый источник истины — SQLite (ncheck/db.py).
+  • known_devices.json — реестр устройств; читается только миграцией
+    db.migrate_data_to_db и утилитами; скан-путь его не пишет и не читает
+  • scan_history.json  — история сканирований; не пишется с этапа 1.6,
+    история сканов хранится в таблицах scan_runs/scan_devices
 
 Содержит:
   • load_known_devices / save_known_devices
@@ -31,7 +33,10 @@ logger = logging.getLogger(__name__)
 
 # ---------- Реестр известных устройств ----------
 def load_known_devices(path=None):
-    """Загружает реестр известных устройств из JSON.
+    """Загружает реестр известных устройств из JSON (legacy).
+
+    Используется миграцией db.migrate_data_to_db и утилитами; скан-путь
+    читает реестр из SQLite (db.load_known_devices_from_db).
     Возвращает dict {ip: entry}. Пустой dict — если файла нет или ошибка.
     """
     if path is None:
@@ -51,7 +56,11 @@ def load_known_devices(path=None):
 
 
 def save_known_devices(known, path=None):
-    """Сохраняет реестр известных устройств в JSON (indent=2, utf-8)."""
+    """Сохраняет реестр известных устройств в JSON (indent=2, utf-8).
+
+    Устаревшая: скан-путь пишет только в SQLite. Оставлено для миграции
+    и обратной совместимости.
+    """
     if path is None:
         path = settings.get("storage.known_devices_file")
     with open(path, "w", encoding="utf-8") as f:
@@ -123,7 +132,9 @@ def update_known_devices(known, online_devices, timestamp):
 
 # ---------- История сканирований ----------
 def load_previous_snapshot(history_file=None):
-    """Загружает последний снимок из истории.
+    """Загружает последний снимок из JSON-истории (legacy).
+
+    Скан-путь берёт снимок из SQLite (db.load_previous_snapshot_from_db).
     Возвращает dict или None, если истории нет / файл битый.
     """
     if history_file is None:
@@ -144,8 +155,11 @@ def load_previous_snapshot(history_file=None):
 
 
 def load_full_history(history_file=None):
-    """Загружает всю историю сканирований (список снимков).
-    Возвращает [] при отсутствии файла / ошибке.
+    """Загружает всю JSON-историю сканирований (список снимков, legacy).
+
+    Используется миграцией db.migrate_data_to_db; скан-путь читает историю
+    из SQLite (db.load_history_from_db). Возвращает [] при отсутствии
+    файла / ошибке.
     """
     if history_file is None:
         history_file = settings.get("storage.history_file")
@@ -160,7 +174,10 @@ def load_full_history(history_file=None):
 
 
 def save_snapshot(snapshot, history_file=None, max_entries=100):
-    """Добавляет снимок в историю (список) и сохраняет.
+    """Добавляет снимок в JSON-историю (список) и сохраняет.
+
+    Устаревшая: история сканов хранится в SQLite (scan_runs/scan_devices);
+    скан-путь не пишет scan_history.json. Оставлено для совместимости.
     Ограничивает историю последними max_entries записями.
     """
     if max_entries < 0:

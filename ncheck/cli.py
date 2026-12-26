@@ -27,11 +27,14 @@ from ncheck.utils import (
     check_subnet_matches,
 )
 from ncheck.state import (
-    load_known_devices,
     cleanup_known_devices,
     update_known_devices,
-    load_previous_snapshot,
-    load_full_history,
+)
+from ncheck.db import (
+    load_history_from_db,
+    load_known_devices_from_db,
+    load_previous_snapshot_from_db,
+    save_snapshot_to_db,
 )
 from ncheck.reports import (
     write_excel_report,
@@ -65,9 +68,13 @@ def _build_parser():
                         help="IP для инспекции (эквивалент --ip)")
     parser.add_argument("-s", "--subnet",       default=settings.get("scan.subnet"))
     parser.add_argument("-f", "--history-file",
-                        default=settings.get("storage.history_file"))
+                        default=settings.get("storage.history_file"),
+                        help="Устаревший путь к JSON-истории: история сканов "
+                             "хранится в SQLite (storage.database)")
     parser.add_argument("-k", "--known-file",
-                        default=settings.get("storage.known_devices_file"))
+                        default=settings.get("storage.known_devices_file"),
+                        help="Устаревший путь к JSON-реестру: реестр устройств "
+                             "хранится в SQLite (storage.database)")
     parser.add_argument("-o", "--output",
                         default=settings.get("reports.default_excel"))
 
@@ -232,7 +239,7 @@ def main(argv=None):
         logger.info("Скан продолжится, но результаты могут быть пустыми.")
 
     # ---------- Реестр известных устройств ----------
-    known = load_known_devices(args.known_file)
+    known = load_known_devices_from_db()
 
     # ================================================================
     # РЕЖИМ ИНСПЕКЦИИ ОДНОГО/НЕСКОЛЬКИХ IP
@@ -250,7 +257,7 @@ def main(argv=None):
             logger.info("В режиме инспекции используется deep-обогащение.")
             args.enrich_mode = "deep"
 
-        history = load_full_history(args.history_file)
+        history = load_history_from_db()
         run_inspect_mode(ips, args, known, history)
         return
 
@@ -283,14 +290,12 @@ def main(argv=None):
         logger.error("Ошибка сканирования: %s", e)
         sys.exit(1)
 
-    previous = load_previous_snapshot(args.history_file)
+    previous = load_previous_snapshot_from_db()
     if not args.no_save:
         known = update_known_devices(known, online_devices,
                                      current["timestamp"])
         # ---------- Сохранение в SQLite (единый источник истины) ----------
         try:
-            from ncheck.db import save_snapshot_to_db
-
             save_snapshot_to_db(current, mode="scan")
             logger.info("База данных обновлена: %s",
                         settings.get("storage.database"))
@@ -315,7 +320,7 @@ def main(argv=None):
 
     if args.html:
         try:
-            history_for_timeline = load_full_history(args.history_file)
+            history_for_timeline = load_history_from_db()
             write_html_dashboard(current, history_for_timeline,
                                  args.html, len(known))
             logger.info("HTML-дашборд сохранён: %s", args.html)
@@ -350,9 +355,8 @@ def main(argv=None):
     else:
         # Единый источник истины — только SQLite. JSON-реестр/история не пишем.
         print(f"[+] База данных обновлена: {settings.get('storage.database')}")
-        print(f"[+] Реестр обновлён: {args.known_file}  "
-              f"(устройств: {len(known)})")
-        print(f"[+] История обновлена: {args.history_file}")
+        print(f"[+] Реестр устройств и история сканов — в SQLite "
+              f"(записей в реестре: {len(known)})")
 
 
 # ---------- Быстрая самопроверка ----------
