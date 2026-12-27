@@ -139,6 +139,8 @@
   .select:focus { border-color: var(--accent-2); }
   .pager { display: flex; gap: 8px; align-items: center; margin-left: auto; color: var(--muted); font-size: 12.5px; flex-wrap: wrap; }
   .pager .btn { padding: 6px 11px; font-size: 12.5px; }
+  .export-group { display: inline-flex; gap: 6px; }
+  .btn-export { padding: 6px 11px; font-size: 12.5px; }
   .table-wrap { overflow-x: auto; }
   table { border-collapse: collapse; width: 100%; font-size: 13px; }
   th {
@@ -251,6 +253,7 @@
     <button class="tab-btn" type="button" data-tab="events">События / алерты<span class="count" id="tab-count-events"></span></button>
     <button class="tab-btn" type="button" data-tab="agents">Агенты<span class="count" id="tab-count-agents"></span></button>
     <button class="tab-btn" type="button" data-tab="stats">Аналитика</button>
+    <button class="tab-btn" type="button" data-tab="audit">Аудит</button>
   </nav>
 
   <section class="panel" id="tab-devices">
@@ -283,6 +286,11 @@
         <option value="manufacturer">По производителю</option>
         <option value="os">По ОС</option>
       </select>
+      <span class="export-group" role="group" aria-label="Экспорт активов">
+        <button class="btn btn-export" type="button" data-export="devices" data-format="csv" title="Выгрузить активы с текущими фильтрами (CSV)">CSV</button>
+        <button class="btn btn-export" type="button" data-export="devices" data-format="xlsx" title="Выгрузить активы с текущими фильтрами (XLSX)">XLSX</button>
+        <button class="btn btn-export" type="button" data-export="devices" data-format="json" title="Выгрузить активы с текущими фильтрами (JSON)">JSON</button>
+      </span>
       <div class="pager" id="devices-pager"></div>
     </div>
     <div class="table-wrap">
@@ -337,6 +345,11 @@
         <option value="ack">Принятые</option>
         <option value="resolved">Восстановленные</option>
       </select>
+      <span class="export-group" role="group" aria-label="Экспорт событий">
+        <button class="btn btn-export" type="button" data-export="events" data-format="csv" title="Выгрузить события с текущим фильтром (CSV)">CSV</button>
+        <button class="btn btn-export" type="button" data-export="events" data-format="xlsx" title="Выгрузить события с текущим фильтром (XLSX)">XLSX</button>
+        <button class="btn btn-export" type="button" data-export="events" data-format="json" title="Выгрузить события с текущим фильтром (JSON)">JSON</button>
+      </span>
       <div class="pager" id="events-pager"></div>
     </div>
     <div class="table-wrap">
@@ -420,6 +433,26 @@
     </div>
   </section>
 
+  <section class="panel hidden" id="tab-audit">
+    <div class="panel-head">
+      <div>
+        <h2>Журнал аудита</h2>
+        <p>Действия с API: выгрузки, смена состояний событий, отказы доступа. Требует API-ключ с ролью admin.</p>
+      </div>
+    </div>
+    <div class="toolbar">
+      <div class="pager" id="audit-pager"></div>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr>
+          <th>Время</th><th>Актор</th><th>Действие</th><th>Детали</th><th>IP</th>
+        </tr></thead>
+        <tbody id="audit-body"><tr><td class="empty" colspan="5">Загрузка…</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
   <footer>
     <span>NetworkCheck <span id="app-version"></span> · локальный центр мониторинга</span>
     <span id="footer-mode">Автообновление каждые 30 секунд</span>
@@ -480,6 +513,7 @@ const state = {
   events: { items: [], total: 0, limit: 50, offset: 0, type: '', state: '' },
   agents: { items: [], total: 0, limit: 100, offset: 0, status: '' },
   stats: null,
+  audit: { items: [], total: 0, limit: 50, offset: 0, error: '' },
 };
 
 const $ = (id) => document.getElementById(id);
@@ -738,6 +772,29 @@ async function loadTab(tabKey) {
       state.agents.total = data.total || 0;
     }
     renderAgents();
+    return;
+  }
+  if (tabKey === 'audit') {
+    if (STATIC_MODE) {
+      state.audit.items = [];
+      state.audit.total = 0;
+      state.audit.error = '';
+    } else {
+      const params = new URLSearchParams();
+      params.set('limit', String(state.audit.limit));
+      params.set('offset', String(state.audit.offset));
+      try {
+        const data = await getJSON('/api/audit?' + params.toString());
+        state.audit.items = data.items || [];
+        state.audit.total = data.total || 0;
+        state.audit.error = '';
+      } catch (error) {
+        state.audit.items = [];
+        state.audit.total = 0;
+        state.audit.error = error.message || String(error);
+      }
+    }
+    renderAudit();
   }
 }
 
@@ -959,6 +1016,81 @@ function detail(label, value, mono) {
   wrapper.appendChild(el('div', 'detail-value' + (mono ? ' mono' : ''), value || '—'));
   return wrapper;
 }
+
+// --- Журнал аудита (роль admin) ----------------------------------------------
+function renderAudit() {
+  const body = $('audit-body');
+  clear(body);
+  renderPager('audit-pager', 'audit');
+  if (state.audit.error) {
+    const denied = state.audit.error.includes('403') || state.audit.error.includes('Недостаточно прав');
+    const message = denied
+      ? 'Журнал аудита доступен API-ключу с ролью admin.'
+      : 'Не удалось загрузить журнал аудита: ' + state.audit.error;
+    const tr = el('tr');
+    const cell = td(message, 'empty');
+    cell.colSpan = 5;
+    tr.appendChild(cell);
+    body.appendChild(tr);
+    return;
+  }
+  if (!state.audit.items.length) {
+    const tr = el('tr');
+    const cell = td('Журнал аудита пуст.', 'empty');
+    cell.colSpan = 5;
+    tr.appendChild(cell);
+    body.appendChild(tr);
+    return;
+  }
+  state.audit.items.forEach((entry) => {
+    const tr = el('tr');
+    tr.appendChild(td(el('div', '', formatTime(entry.created_at))));
+    tr.appendChild(td(el('div', '', entry.actor || '—')));
+    tr.appendChild(td(el('div', 'mono', entry.action || '—')));
+    tr.appendChild(td(el('div', 'small', entry.details || '—')));
+    tr.appendChild(td(el('div', 'mono', entry.ip || '—')));
+    body.appendChild(tr);
+  });
+}
+
+// --- Экспорт CSV/JSON/XLSX (этап 3.4: /api/export/*, роль operator) ----------
+async function exportData(kind, format) {
+  const params = new URLSearchParams();
+  params.set('format', format);
+  if (kind === 'devices') {
+    if (state.devices.q) params.set('q', state.devices.q);
+    if (state.devices.status) params.set('status', state.devices.status);
+    if (state.devices.sort) params.set('sort', state.devices.sort);
+  } else if (kind === 'events') {
+    if (state.events.type) params.set('event_type', state.events.type);
+  }
+  const headers = { 'Accept': '*/*' };
+  const apiKey = getApiKey();
+  if (apiKey) headers['Authorization'] = 'Bearer ' + apiKey;
+  try {
+    const response = await fetch('/api/export/' + kind + '?' + params.toString(), { cache: 'no-store', headers });
+    if (!response.ok) {
+      let detail = 'HTTP ' + response.status;
+      try { const data = await response.json(); detail = data.error || detail; } catch (_) {}
+      throw new Error(detail);
+    }
+    const blob = await response.blob();
+    const disposition = response.headers.get('Content-Disposition') || '';
+    const match = disposition.match(/filename="?([^";]+)"?/);
+    const filename = match ? match[1] : kind + '.' + format;
+    const url = URL.createObjectURL(blob);
+    const anchor = el('a');
+    anchor.href = url;
+    anchor.download = filename;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  } catch (error) {
+    showError('Экспорт: ' + (error.message || String(error)));
+  }
+}
+
 function listRow(label, value, mono) {
   const row = el('div', 'dialog-row');
   row.appendChild(el('span', '', label));
@@ -1284,7 +1416,7 @@ function switchTab(tabKey) {
   document.querySelectorAll('.tab-btn').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.tab === tabKey);
   });
-  ['devices', 'scans', 'events', 'agents', 'stats'].forEach((key) => {
+  ['devices', 'scans', 'events', 'agents', 'stats', 'audit'].forEach((key) => {
     $('tab-' + key).classList.toggle('hidden', key !== tabKey);
   });
 }
@@ -1344,6 +1476,9 @@ function bindControls() {
     state.devices.group = $('device-group').value;
     loadTab('devices');
   });
+  document.querySelectorAll('[data-export]').forEach((button) => {
+    button.addEventListener('click', () => exportData(button.dataset.export, button.dataset.format));
+  });
   $('device-dialog-close').addEventListener('click', () => $('device-dialog').close());
   $('device-dialog').addEventListener('click', (event) => { if (event.target === $('device-dialog')) $('device-dialog').close(); });
   $('agent-status').addEventListener('change', () => {
@@ -1359,6 +1494,9 @@ function bindControls() {
 function initStaticMode() {
   const keyInput = $('api-key-input');
   if (keyInput) keyInput.classList.add('hidden');
+  const auditTab = document.querySelector('[data-tab="audit"]');
+  if (auditTab) auditTab.classList.add('hidden');
+  document.querySelectorAll('.export-group').forEach((node) => node.classList.add('hidden'));
   const note = $('static-note');
   note.textContent = 'Статический снимок дашборда: сформирован из того же шаблона, что и живой интерфейс. Данные встроены в файл, API не опрашивается.';
   note.classList.remove('hidden');

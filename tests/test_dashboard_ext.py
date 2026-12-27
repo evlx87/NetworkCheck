@@ -6,8 +6,15 @@
 рабочая ``ncheck.db`` не затрагивается.
 """
 
+from pathlib import Path
+
 from ncheck import db, reports
 from ncheck.server import store
+
+TEMPLATE_PATH = (
+    Path(__file__).resolve().parent.parent
+    / "ncheck" / "web" / "dashboard.html"
+)
 
 
 def _snapshot(ts, devices):
@@ -241,3 +248,20 @@ def test_dashboard_payload_stats_shape():
     assert len(stats["timeline"]) == 1
     assert stats["devices"]["by_status"]
     assert stats["agents"]["by_os"] == []
+
+
+def test_dashboard_audit_tab_and_export_controls():
+    """Вкладка «Аудит» и кнопки экспорта — часть живого шаблона дашборда.
+
+    Экспорт и аудит уже есть в API (этапы 3.4 и 4.1); тест фиксирует,
+    что UI их использует: кнопка вкладки audit, секция tab-audit и
+    кнопки выгрузки CSV/XLSX/JSON для активов и событий.
+    """
+    text = TEMPLATE_PATH.read_text(encoding="utf-8")
+    assert 'data-tab="audit"' in text
+    assert 'id="tab-audit"' in text
+    assert 'id="audit-body"' in text
+    assert text.count('data-export="devices"') == 3
+    assert text.count('data-export="events"') == 3
+    assert "'/api/audit?'" in text
+    assert "'/api/export/'" in text
