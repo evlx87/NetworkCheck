@@ -9,6 +9,9 @@
 """
 
 import logging
+import pathlib
+import sys
+import types
 
 import pytest
 
@@ -444,3 +447,32 @@ def test_format_ports_contract():
         {"port": 80, "service": "http"},
         {"port": 443, "service": "https"},
     ]) == "80(http), 443(https)"
+
+
+# ================= РАУНД 4: ХВОСТЫ ПОКРЫТИЯ =================
+# ===== ROUND-4 COV-TAILS =====
+# Ветки except на уровне модуля (строки 35–36, 41–43): если слой
+# scapy.layers.netbios или пакет nmap недоступны, импорт должен
+# деградировать без падения. Проверяем повторным исполнением
+# исходного текста модуля с «сломанными» записями в sys.modules.
+
+
+def test_module_import_degrades_without_netbios_and_nmap(monkeypatch):
+    """NBNS-классы и nmap становятся None при неудачном импорте."""
+    source_path = pathlib.Path(discovery.__file__)
+    code = compile(source_path.read_text(encoding="utf-8"),
+                   str(source_path), "exec")
+    module = types.ModuleType("ncheck._discovery_rerun")
+    module.__file__ = str(source_path)
+
+    # None в sys.modules имитирует отсутствие модуля: импорт падает
+    # с ImportError, и срабатывает ветка except.
+    monkeypatch.setitem(sys.modules, "scapy.layers.netbios", None)
+    monkeypatch.setitem(sys.modules, "nmap", None)
+
+    exec(code, module.__dict__)
+
+    assert module.NBNSQueryRequest is None
+    assert module.NBNSQueryResponse is None
+    assert module.nmap is None
+    assert module.HAS_NMAP is False

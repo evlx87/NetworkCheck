@@ -414,3 +414,90 @@ def test_serve_warns_about_notification_problems(monkeypatch, tmp_path,
     err = capsys.readouterr().err
     assert "Конфигурация уведомлений" in err
     assert "webhook_url не задан при enabled=true" in err
+
+
+# ================= РАУНД 4: ХВОСТЫ ПОКРЫТИЯ =================
+# ===== ROUND-4 COV-TAILS =====
+# 1) _use_waitress (строки 132–136): обе ветки импорта waitress.
+# 2) key create с AuthError (строки 232–233): parser.error -> выход 2.
+# 3) serve через waitress с Ctrl+C (строки 409–410).
+# 4) запасная ветка main() (строки 422–423).
+
+
+def test_use_waitress_true_when_available(monkeypatch):
+    """waitress доступен — сервер выберет его вместо app.run."""
+    monkeypatch.setitem(sys.modules, "waitress",
+                        types.ModuleType("waitress"))
+
+    assert cli._use_waitress() is True
+
+
+def test_use_waitress_false_when_missing(monkeypatch):
+    """None в sys.modules имитирует отсутствие пакета (ImportError)."""
+    monkeypatch.setitem(sys.modules, "waitress", None)
+
+    assert cli._use_waitress() is False
+
+
+def test_key_create_bad_ttl_reaches_parser_error(monkeypatch, tmp_path,
+                                                 capsys):
+    """AuthError от create_api_key обрабатывается parser.error (код 2)."""
+    _patch_settings(monkeypatch, tmp_path)
+
+    with pytest.raises(SystemExit) as excinfo:
+        cli.main(["key", "create", "--expires-days", "0"])
+
+    assert excinfo.value.code == 2
+    assert "ttl_days должен быть больше нуля" in capsys.readouterr().err
+
+
+def test_serve_waitress_keyboard_interrupt_is_clean(monkeypatch, tmp_path,
+                                                    capsys):
+    """Ctrl+C внутри waitress-сервера не ломает завершение (код 0)."""
+    _patch_settings(monkeypatch, tmp_path)
+    app = _FakeApp(interrupt=False)      # app.run не должен вызываться
+    monkeypatch.setattr(cli, "create_app", lambda **kwargs: app)
+    monkeypatch.setattr(cli, "NetworkScanScheduler",
+                        lambda **kwargs: pytest.fail(
+                            "планировщик не должен создаваться"))
+    monkeypatch.setattr(cli, "_use_waitress", lambda: True)
+
+    served = []
+
+    def interrupting_serve(application, host=None, port=None):
+        served.append((application, host, port))
+        raise KeyboardInterrupt()
+
+    waitress_mod = types.ModuleType("waitress")
+    waitress_mod.serve = interrupting_serve
+    monkeypatch.setitem(sys.modules, "waitress", waitress_mod)
+
+    assert cli.main(["serve", "--host", "127.0.0.1", "--port", "9003",
+                     "--no-scheduler"]) == 0
+
+    out = capsys.readouterr().out
+    assert "http://127.0.0.1:9003/" in out
+    assert served == [(app, "127.0.0.1", 9003)]
+
+
+class _StubParser:
+    """Заглушка парсера: argparse не допускает неизвестные команды."""
+
+    def __init__(self, command):
+        self._command = command
+        self.help_printed = False
+
+    def parse_args(self, argv=None):
+        return types.SimpleNamespace(command=self._command)
+
+    def print_help(self):
+        self.help_printed = True
+
+
+def test_main_unknown_command_prints_help_and_returns_one(monkeypatch):
+    """Команда вне известного списка — справка и код возврата 1."""
+    stub = _StubParser("нет-такой")
+    monkeypatch.setattr(cli, "build_parser", lambda: stub)
+
+    assert cli.main(["что-то"]) == 1
+    assert stub.help_printed

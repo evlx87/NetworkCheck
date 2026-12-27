@@ -8,8 +8,8 @@
 
 ### Changed
 
-- **Рост покрытия (цель ≥70% достигнута и перевыполнена):** 176 → 681
-  тестов, coverage `ncheck/` 58.1% → 95.6%. Раунд 1 (PR #20): наборы с
+- **Рост покрытия (цель ≥70% достигнута и перевыполнена):** 176 → 804
+  тестов, coverage `ncheck/` 58.1% → 99.1%. Раунд 1 (PR #20): наборы с
   моками OS-вызовов и сети (`agent/collector` 99.1%, `diagnose` 100%,
   `utils` 74.5%, `assets` 96.9%, `classifier` 100%, `server/scheduler`
   100%, `agent/cli` 97.4%) + фикс бага `_linux_cpu_model`. Раунд 2 закрыл
@@ -17,7 +17,12 @@
   `inspect.py` 99.4%, `server/cli.py` 91.1%, `admin_cli.py` 97.9%,
   `discovery.py` 83.3%. Раунд 3 закрыл остаточные пробелы клиентского
   кода: `scanner.py`, `reports.py`, `state.py`, `utils.py`, `cli.py`,
-  `agent_schema.py` и `db.py` — каждый до 100%.
+  `agent_schema.py` и `db.py` — каждый до 100%. Раунд 4 закрыл серверный
+  слой: `server/notifications.py`, `server/store.py`, `server/app.py`,
+  `server/auth.py`, `server/ratelimit.py`, `server/scan_service.py`,
+  `config.py`, `logging_config.py` и хвостовые строки шести модулей
+  (`admin_cli`, `assets`, `agent/cli`, `agent/collector`, `discovery`,
+  `server/cli`) — каждый до 100%.
 
 ### Fixed
 
