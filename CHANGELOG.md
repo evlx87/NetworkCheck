@@ -8,14 +8,16 @@
 
 ### Changed
 
-- **Рост покрытия (цель ≥70% достигнута и перевыполнена):** 176 → 547
-  тестов, coverage `ncheck/` 58.1% → 87.9%. Раунд 1 (PR #20): наборы с
+- **Рост покрытия (цель ≥70% достигнута и перевыполнена):** 176 → 681
+  тестов, coverage `ncheck/` 58.1% → 95.6%. Раунд 1 (PR #20): наборы с
   моками OS-вызовов и сети (`agent/collector` 99.1%, `diagnose` 100%,
   `utils` 74.5%, `assets` 96.9%, `classifier` 100%, `server/scheduler`
   100%, `agent/cli` 97.4%) + фикс бага `_linux_cpu_model`. Раунд 2 закрыл
   оставшиеся пробелы: `enrichment.py` 92.8%, `agent/client.py` 99.2%,
   `inspect.py` 99.4%, `server/cli.py` 91.1%, `admin_cli.py` 97.9%,
-  `discovery.py` 83.3%.
+  `discovery.py` 83.3%. Раунд 3 закрыл остаточные пробелы клиентского
+  кода: `scanner.py`, `reports.py`, `state.py`, `utils.py`, `cli.py`,
+  `agent_schema.py` и `db.py` — каждый до 100%.
 
 ### Fixed
 
@@ -23,6 +25,13 @@
   `processor : 0` вместо модели CPU — однопроходный поиск по
   `/proc/cpuinfo` попадал на строку «processor» первой. Теперь приоритет
   у `model name`/`hardware`, `processor` — крайний резерв.
+- **Миграция данных JSON→SQLite (`db.py`):** два бага, найденные
+  тестами раунда 3: (1) бесконечная рекурсия `migrate_data_to_db →
+  migrate_known_devices_to_db → init_db → migrate_data_to_db` —
+  добавлен щит повторного входа; (2) `INSERT ... ON CONFLICT(subnet,
+  started_at)` на таблице `scan_runs` без UNIQUE-констрейнта —
+  миграция `scan_history.json` всегда падала; заменена на явную
+  проверку дубликатов.
 
 ### Changed (R10)
 
