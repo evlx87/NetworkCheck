@@ -8,6 +8,9 @@
 
 scapy==2.8.0
 openpyxl==3.1.5
+# PDF-отчёты (reports.build_pdf_report_bytes, /api/reports/download?format=pdf);
+# кириллицу обеспечивает встроенный DejaVu Sans (ncheck/fonts/).
+fpdf2==2.8.3
 cryptography==51.0.1
 hostlens==0.2.0
 impacket==0.13.1

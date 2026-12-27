@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Покрытие ``/api/reports/download`` — отчёты по скану (html/xlsx/json).
+"""Покрытие ``/api/reports/download`` — отчёты по скану (html/xlsx/json/pdf).
 
 Снимки сохраняются через ``db.save_snapshot_to_db`` во временную БД
 (фикстура conftest ``tmp_db_path``); bytes-строители ``reports``
@@ -112,6 +112,18 @@ class TestReportsDownloadApi:
         # Сравнение с предыдущим сканом: переименование и новое устройство.
         assert data["changes"]
 
+    def test_pdf_report_is_pdf(self, api_client, two_scans):
+        _run_a, run_b = two_scans
+        response = api_client.get(
+            f"/api/reports/download?scan_id={run_b}&format=pdf"
+        )
+        assert response.status_code == 200
+        assert response.mimetype == "application/pdf"
+        assert response.data[:5] == b"%PDF-"
+        disposition = response.headers.get("Content-Disposition", "")
+        assert f"report-scan-{run_b}-" in disposition
+        assert ".pdf" in disposition
+
     def test_first_scan_without_previous(self, api_client, two_scans):
         run_a, _run_b = two_scans
         data = json.loads(api_client.get(
@@ -128,7 +140,7 @@ class TestReportsDownloadApi:
     def test_bad_params_400(self, api_client, two_scans):
         run_a, _run_b = two_scans
         assert api_client.get(
-            f"/api/reports/download?scan_id={run_a}&format=pdf"
+            f"/api/reports/download?scan_id={run_a}&format=docx"
         ).status_code == 400
         assert api_client.get(
             f"/api/reports/download?scan_id={run_a}"
@@ -189,3 +201,16 @@ class TestReportBytesBuilders:
         text = reports.build_html_report_bytes(snapshot).decode("utf-8")
         assert "NCHECK_EMBEDDED = {" in text
         assert "/*__EMBEDDED_DATA__*/ null" not in text
+
+    def test_pdf_builder_bytes(self):
+        snapshot = _snapshot("2026-12-20T09:00:00+00:00", [
+            _device("192.168.0.10", mac="AA:BB:CC:00:00:01",
+                    hostname="pc-01"),
+        ])
+        body = reports.build_pdf_report_bytes(snapshot, known_count=1)
+        assert body[:5] == b"%PDF-"
+        assert len(body) > 2000
+        # Сравнение с предыдущим сканом также даёт валидный PDF.
+        prev = _snapshot("2026-12-19T09:00:00+00:00", [])
+        body2 = reports.build_pdf_report_bytes(snapshot, previous=prev)
+        assert body2[:5] == b"%PDF-"

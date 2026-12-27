@@ -44,7 +44,7 @@ dependencies = { file = ["requirements.txt"] }
 include = ["ncheck*"]
 
 [tool.setuptools.package-data]
-ncheck = ["web/*.html"]
+ncheck = ["web/*.html", "fonts/*.ttf", "fonts/*.txt"]
 
 [tool.ruff]
 target-version = "py311"

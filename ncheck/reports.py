@@ -12,6 +12,7 @@ NetworkCheck — формирование отчётов.
   • write_stats_sheet        — лист «Статистика»
   • write_excel_report       — главный сборщик Excel-файла
   • write_json_report        — экспорт в JSON
+  • build_pdf_report_bytes   — PDF-отчёт (fpdf2 + DejaVu)
   • _svg_pie_chart           — SVG круговая диаграмма
   • write_html_dashboard     — статический HTML из живого шаблона (3.2)
   • rows_to_csv/json/xlsx_bytes — выгрузка из API с фильтрами (3.4)
@@ -33,6 +34,10 @@ from ncheck import __version__
 from openpyxl import Workbook
 from openpyxl.styles import Font
 from openpyxl.utils import get_column_letter
+
+from fpdf import FPDF
+from fpdf.enums import XPos, YPos
+from fpdf.fonts import FontFace
 
 from ncheck.config import (
     STATUS_CONFLICT, STATUS_FREE, STATUS_OCCUPIED, STATUS_OFFLINE,
@@ -443,6 +448,200 @@ def write_json_report(snapshot, previous, filename, known_count):
         logger.exception("Не удалось сохранить JSON-отчёт: %s", filename)
         raise
     logger.info("JSON-отчёт сохранён: %s (%d байт)", filename, len(body))
+
+
+# ---------- PDF-отчёт (fpdf2) ----------
+_PDF_FONTS_DIR = Path(__file__).resolve().parent / "fonts"
+_PDF_FONT_FAMILY = "DejaVu"
+_PDF_STATUS_COLORS = {
+    STATUS_OCCUPIED: (4, 120, 87),
+    STATUS_CONFLICT: (190, 18, 60),
+    STATUS_OFFLINE: (100, 116, 139),
+}
+
+
+class _ScanReportPDF(FPDF):
+    """A4 с колонтитулом «NetworkCheck · стр. N/M» на каждой странице."""
+
+    def footer(self):
+        self.set_y(-14)
+        self.set_font(_PDF_FONT_FAMILY, "", 8)
+        self.set_text_color(125, 135, 155)
+        self.cell(0, 8, f"NetworkCheck v{__version__} · отчёт по скану · "
+                        f"стр. {self.page_no()}/{{nb}}", align="C")
+
+
+def _pdf_trunc(text, limit=64):
+    """Обрезка длинных значений для компактных таблиц PDF."""
+    text = str(text or "").strip()
+    return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
+def build_pdf_report_bytes(snapshot, previous=None, known_count=0):
+    """PDF-отчёт как bytes: сводка, [сравнение], таблица устройств.
+
+    Кириллица — встроенным DejaVu Sans (ncheck/fonts/, лицензия приложена;
+    стандартные шрифты PDF кириллицу не поддерживают). Используют API
+    (/api/reports/download?format=pdf) и CLI (``--pdf FILE``); сравнение
+    с предыдущим сканом включается автоматически, если он передан.
+    """
+    pdf = _ScanReportPDF(format="A4")
+    pdf.alias_nb_pages()
+    pdf.set_margins(14, 14, 14)
+    pdf.set_auto_page_break(auto=True, margin=18)
+    pdf.add_font(_PDF_FONT_FAMILY, "",
+                 str(_PDF_FONTS_DIR / "DejaVuSans.ttf"))
+    pdf.add_font(_PDF_FONT_FAMILY, "B",
+                 str(_PDF_FONTS_DIR / "DejaVuSans-Bold.ttf"))
+    pdf.add_page()
+    pdf.set_font(_PDF_FONT_FAMILY, "", 10)
+
+    # --- Заголовок ---
+    pdf.set_text_color(15, 30, 55)
+    pdf.set_font(_PDF_FONT_FAMILY, "B", 16)
+    pdf.cell(0, 9, "Отчёт о сканировании локальной сети",
+             new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    pdf.set_font(_PDF_FONT_FAMILY, "", 10)
+    pdf.set_text_color(95, 105, 125)
+    pdf.cell(
+        0, 6,
+        f"Подсеть: {snapshot['subnet']} · Дата: {snapshot['timestamp']}"
+        f" · Режим: {snapshot.get('mode', 'scan')}",
+        new_x=XPos.LMARGIN, new_y=YPos.NEXT,
+    )
+    pdf.ln(4)
+
+    # --- Сводка ---
+    pdf.set_text_color(15, 30, 55)
+    pdf.set_font(_PDF_FONT_FAMILY, "B", 12)
+    pdf.cell(0, 8, "Сводка", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    pdf.set_font(_PDF_FONT_FAMILY, "", 10)
+    total = snapshot.get("total_hosts")
+    conflicts = sum(1 for d in snapshot["devices"] if d.get("conflict"))
+    info = [
+        ("Всего адресов",
+         total if isinstance(total, int) else "не оценивается (IPv6)"),
+        ("В сети сейчас (занято)", snapshot["online_count"]),
+        ("Из них только в трафике (ARP молчит)",
+         snapshot.get("passive_count", 0)),
+        ("Из них конфликтов IP", conflicts),
+        ("Не в сети (известны, но молчат)", snapshot["offline_count"]),
+        ("Свободно (никогда не видели)",
+         (total - snapshot["online_count"] - snapshot["offline_count"])
+         if isinstance(total, int) else "—"),
+        ("Всего устройств в реестре", known_count),
+    ]
+    pdf.set_text_color(25, 35, 55)
+    for label, value in info:
+        pdf.set_font(_PDF_FONT_FAMILY, "B", 10)
+        pdf.cell(90, 6, label)
+        pdf.set_font(_PDF_FONT_FAMILY, "", 10)
+        pdf.cell(0, 6, str(value), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    pdf.ln(3)
+
+    # --- Сравнение с предыдущим сканом ---
+    if previous:
+        changes = compute_changes(previous, snapshot)
+        pdf.set_text_color(15, 30, 55)
+        pdf.set_font(_PDF_FONT_FAMILY, "B", 12)
+        pdf.cell(0, 8, "Изменения с предыдущего скана",
+                 new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+        pdf.set_font(_PDF_FONT_FAMILY, "", 10)
+        pdf.set_text_color(95, 105, 125)
+        pdf.cell(
+            0, 6,
+            f"Предыдущий скан: {previous.get('timestamp', '?')}"
+            f" · изменений: {len(changes)}",
+            new_x=XPos.LMARGIN, new_y=YPos.NEXT,
+        )
+        pdf.ln(1)
+        if not changes:
+            pdf.set_text_color(25, 35, 55)
+            pdf.cell(0, 6, "Изменений не обнаружено.",
+                     new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+        else:
+            limit = 60
+            headings = ["IP-адрес", "Тип изменения", "Было", "Стало"]
+            with pdf.table(
+                col_widths=(1.1, 1.5, 1.7, 1.7),
+                line_height=5,
+                padding=1.2,
+                headings_style=FontFace(emphasis="BOLD",
+                                        fill_color=(226, 232, 240)),
+            ) as table:
+                head = table.row()
+                for title in headings:
+                    head.cell(title)
+                pdf.set_text_color(25, 35, 55)
+                for ip, typ, old, new in changes[:limit]:
+                    row = table.row()
+                    row.cell(ip)
+                    row.cell(typ)
+                    row.cell(_pdf_trunc(old, 80))
+                    row.cell(_pdf_trunc(new, 80))
+            if len(changes) > limit:
+                pdf.set_font(_PDF_FONT_FAMILY, "", 9)
+                pdf.set_text_color(95, 105, 125)
+                pdf.cell(
+                    0, 6,
+                    f"…и ещё {len(changes) - limit} — полный список в "
+                    "XLSX/JSON-отчёте.",
+                    new_x=XPos.LMARGIN, new_y=YPos.NEXT,
+                )
+        pdf.ln(3)
+
+    # --- Таблица устройств ---
+    devices = sorted(
+        snapshot.get("devices", []),
+        key=lambda d: _report_ip_sort_key(str(d.get("ip") or "")),
+    )
+    pdf.set_text_color(15, 30, 55)
+    pdf.set_font(_PDF_FONT_FAMILY, "B", 12)
+    pdf.cell(0, 8, f"Устройства ({len(devices)})",
+             new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    pdf.ln(1)
+    if not devices:
+        pdf.set_text_color(95, 105, 125)
+        pdf.cell(0, 6, "Устройств не обнаружено.",
+                 new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    else:
+        headings = ["IP-адрес", "Статус", "MAC-адрес(а)", "Имя", "ОС"]
+        with pdf.table(
+            col_widths=(1.15, 0.95, 1.5, 1.3, 1.1),
+            line_height=5,
+            padding=1.2,
+            headings_style=FontFace(emphasis="BOLD",
+                                    fill_color=(226, 232, 240)),
+        ) as table:
+            head = table.row()
+            for title in headings:
+                head.cell(title)
+            for dev in devices:
+                status = str(dev.get("status") or "")
+                name = dev.get("friendly_name") or dev.get("hostname") or "—"
+                row = table.row()
+                row.cell(str(dev.get("ip") or "—"))
+                row.cell(STATUS_RU.get(status, status or "—"),
+                         style=FontFace(
+                             color=_PDF_STATUS_COLORS.get(status)))
+                row.cell(_pdf_trunc(", ".join(dev.get("macs") or []), 48))
+                row.cell(_pdf_trunc(name, 40))
+                row.cell(_pdf_trunc(dev.get("os"), 36))
+    logger.debug("PDF-отчёт сформирован: устройств %d", len(devices))
+    return bytes(pdf.output())
+
+
+def write_pdf_report(snapshot, previous, filename, known_count):
+    """Сохраняет PDF-отчёт в файл (зеркало write_json_report)."""
+    logger.info("Формирование PDF-отчёта: %s", filename)
+    body = build_pdf_report_bytes(snapshot, previous, known_count)
+    try:
+        with open(filename, "wb") as f:
+            f.write(body)
+    except Exception:
+        logger.exception("Не удалось сохранить PDF-отчёт: %s", filename)
+        raise
+    logger.info("PDF-отчёт сохранён: %s (%d байт)", filename, len(body))
 
 
 # ---------- HTML-дашборд ----------

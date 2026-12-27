@@ -817,16 +817,18 @@ def create_app(db_path=None, stale_after_seconds=None,
 
     @app.get("/api/reports/download")
     def reports_download():
-        """Отчёт по скану: html-снимок, Excel или JSON (роль operator).
+        """Отчёт по скану: html-снимок, Excel, JSON или PDF (роль operator).
 
         Параметры: ``scan_id`` (обязательный) и ``format`` —
-        html|xlsx|json. HTML повторяет живой дашборд статическим
-        снимком; Excel/JSON включают сравнение с предыдущим сканом,
+        html|xlsx|json|pdf. HTML повторяет живой дашборд статическим
+        снимком; Excel/JSON/PDF включают сравнение с предыдущим сканом,
         если он есть. Каждая генерация пишется в журнал аудита.
         """
         fmt = (request.args.get("format") or "").strip().lower()
-        if fmt not in ("html", "xlsx", "json"):
-            return _error("format должен быть html, xlsx или json", 400)
+        if fmt not in ("html", "xlsx", "json", "pdf"):
+            return _error(
+                "format должен быть html, xlsx, json или pdf", 400
+            )
         try:
             scan_id = int(request.args.get("scan_id") or 0)
         except ValueError:
@@ -853,6 +855,10 @@ def create_app(db_path=None, stale_after_seconds=None,
                     "spreadsheetml.sheet"
                 )
                 suffix = "xlsx"
+            elif fmt == "pdf":
+                body = reports.build_pdf_report_bytes(snapshot, previous)
+                mimetype = "application/pdf"
+                suffix = "pdf"
             else:
                 body = reports.build_json_report_bytes(snapshot, previous)
                 mimetype = "application/json; charset=utf-8"

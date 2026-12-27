@@ -40,6 +40,7 @@ from ncheck.reports import (
     write_excel_report,
     write_json_report,
     write_html_dashboard,
+    write_pdf_report,
     compute_changes,
 )
 from ncheck.scanner import build_snapshot
@@ -61,7 +62,7 @@ def _build_parser():
     parser = argparse.ArgumentParser(
         prog="ncheck",
         description="Сканер сети: ARP + пассивное обнаружение + порты + профили "
-                    "устройств, Excel/JSON/HTML-отчёт, сравнение с прошлым "
+                    "устройств, Excel/JSON/HTML/PDF-отчёт, сравнение с прошлым "
                     "запуском, режим инспекции IP."
     )
     parser.add_argument("ip_positional", nargs="?", default=None,
@@ -96,6 +97,8 @@ def _build_parser():
                         help="Дополнительно сохранить отчёт в JSON")
     parser.add_argument("--html", default=None, metavar="FILE",
                         help="Дополнительно сохранить HTML-дашборд (например, dashboard.html)")
+    parser.add_argument("--pdf", default=None, metavar="FILE",
+                        help="Дополнительно сохранить PDF-отчёт по скану")
     parser.add_argument("--log", default=None, metavar="FILE",
                         help="Дополнительно писать лог в файл. Если имя без пути — "
                              f"сохраняется в {settings.get('storage.logs_dir')}/. "
@@ -341,6 +344,13 @@ def main(argv=None):
             logger.info("HTML-дашборд сохранён: %s", args.html)
         except Exception as e:
             logger.error("Ошибка записи HTML: %s", e)
+
+    if args.pdf:
+        try:
+            write_pdf_report(current, previous, args.pdf, len(known))
+            logger.info("PDF сохранён: %s", args.pdf)
+        except Exception as e:
+            logger.error("Ошибка записи PDF: %s", e)
 
     # ---------- Итог ----------
     total     = current.get("total_hosts")
