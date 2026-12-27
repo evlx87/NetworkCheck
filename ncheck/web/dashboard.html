@@ -147,6 +147,8 @@
   .reveal-row code { word-break: break-all; }
   .compare-box { padding: 2px 22px 16px; display: grid; gap: 12px; }
   .compare-box h3 { margin: 0; font-size: 13.5px; }
+  .notif-summary { padding: 0 22px 12px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; color: var(--muted); font-size: 13px; }
+  .notif-error { color: var(--danger); }
   .table-wrap { overflow-x: auto; }
   table { border-collapse: collapse; width: 100%; font-size: 13px; }
   th {
@@ -259,6 +261,7 @@
     <button class="tab-btn" type="button" data-tab="events">События / алерты<span class="count" id="tab-count-events"></span></button>
     <button class="tab-btn" type="button" data-tab="agents">Агенты<span class="count" id="tab-count-agents"></span></button>
     <button class="tab-btn" type="button" data-tab="tokens">Токены регистрации</button>
+    <button class="tab-btn" type="button" data-tab="notifications">Уведомления</button>
     <button class="tab-btn" type="button" data-tab="stats">Аналитика</button>
     <button class="tab-btn" type="button" data-tab="audit">Аудит</button>
   </nav>
@@ -439,6 +442,24 @@
     </div>
   </section>
 
+  <section class="panel hidden" id="tab-notifications">
+    <div class="panel-head">
+      <div>
+        <h2>Уведомления о событиях</h2>
+        <p>Каналы доставки событий (webhook, e-mail, Telegram) настраиваются в секции <span class="mono">[notifications]</span> файла config.toml. Здесь — состояние каналов, статистика доставки и проверка связного сообщения. Секреты не отображаются.</p>
+      </div>
+    </div>
+    <div id="notif-summary" class="notif-summary"></div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr>
+          <th>Канал</th><th>Состояние</th><th>Детали</th><th>Доставлено</th><th>Последняя доставка</th><th></th>
+        </tr></thead>
+        <tbody id="notifications-body"><tr><td class="empty" colspan="6">Загрузка…</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
   <section class="panel hidden" id="tab-stats">
     <div class="panel-head">
       <div>
@@ -566,6 +587,7 @@ const state = {
   audit: { items: [], total: 0, limit: 50, offset: 0, error: '' },
   tokens: { items: [], error: '' },
   compare: { result: null, error: '' },
+  notifications: { data: null, error: '' },
 };
 
 const $ = (id) => document.getElementById(id);
@@ -864,6 +886,22 @@ async function loadTab(tabKey) {
     renderTokens();
     return;
   }
+  if (tabKey === 'notifications') {
+    if (STATIC_MODE) {
+      state.notifications.data = null;
+      state.notifications.error = '';
+    } else {
+      try {
+        state.notifications.data = await getJSON('/api/notifications');
+        state.notifications.error = '';
+      } catch (error) {
+        state.notifications.data = null;
+        state.notifications.error = error.message || String(error);
+      }
+    }
+    renderNotifications();
+    return;
+  }
   if (tabKey === 'audit') {
     if (STATIC_MODE) {
       state.audit.items = [];
@@ -1149,6 +1187,87 @@ function renderCompare() {
   renderCompareList('compare-added', 'Новые в скане B', data.added || [], false);
   renderCompareList('compare-removed', 'Исчезли в скане B', data.removed || [], false);
   renderCompareList('compare-changed', 'Изменились', data.changed || [], true);
+}
+
+// --- Уведомления о событиях (каналы и тест доставки) --------------------------
+function notifBadge(configured) {
+  return el('span', 'badge ' + (configured ? 'ok' : 'muted'),
+            configured ? 'Настроен' : 'Не настроен');
+}
+
+function renderNotifications() {
+  const summary = $('notif-summary');
+  clear(summary);
+  const body = $('notifications-body');
+  clear(body);
+  if (state.notifications.error) {
+    const denied = state.notifications.error.includes('403') || state.notifications.error.includes('Недостаточно прав');
+    const message = denied
+      ? 'Управление уведомлениями доступно API-ключу с ролью operator.'
+      : 'Не удалось загрузить состояние уведомлений: ' + state.notifications.error;
+    const tr = el('tr');
+    const cell = td(message, 'empty');
+    cell.colSpan = 6;
+    tr.appendChild(cell);
+    body.appendChild(tr);
+    return;
+  }
+  const data = state.notifications.data;
+  if (!data) {
+    const tr = el('tr');
+    const cell = td('Нет данных.', 'empty');
+    cell.colSpan = 6;
+    tr.appendChild(cell);
+    body.appendChild(tr);
+    return;
+  }
+  summary.appendChild(el('span', 'badge ' + (data.enabled ? 'ok' : 'warn'),
+                         'Уведомления: ' + (data.enabled ? 'включены' : 'выключены')));
+  const meta = [];
+  if (data.dedup_window_hours) meta.push('дедупликация: ' + data.dedup_window_hours + ' ч');
+  if ((data.event_types || []).length) meta.push('типы: ' + data.event_types.join(', '));
+  meta.push('ожидают доставки: ' + (data.pending_events || 0));
+  summary.appendChild(el('div', '', meta.join(' · ')));
+  (data.config_errors || []).forEach((text) => {
+    summary.appendChild(el('div', 'small notif-error', '⚠ ' + text));
+  });
+  (data.channels || []).forEach((channel) => {
+    const tr = el('tr');
+    tr.appendChild(td(el('div', 'strong', channel.title || channel.name)));
+    tr.appendChild(td(notifBadge(channel.configured)));
+    tr.appendChild(td(el('div', 'mono small', channel.detail || '—')));
+    tr.appendChild(td(el('div', '', formatNumber(channel.delivered || 0))));
+    tr.appendChild(td(el('div', '', formatTime(channel.last_sent_at))));
+    const actionCell = el('td');
+    if (!STATIC_MODE && channel.configured) {
+      const button = el('button', 'btn btn-link', 'Проверить');
+      button.type = 'button';
+      button.addEventListener('click', () => testNotificationChannel(channel.name, button));
+      actionCell.appendChild(button);
+    } else if (!channel.configured && channel.hint) {
+      actionCell.appendChild(el('div', 'small', channel.hint));
+    }
+    tr.appendChild(actionCell);
+    body.appendChild(tr);
+  });
+}
+
+async function testNotificationChannel(channelName, button) {
+  button.disabled = true;
+  const original = button.textContent;
+  button.textContent = 'Отправка…';
+  try {
+    await postJSON('/api/notifications/test', { channel: channelName });
+    button.textContent = 'Доставлено ✓';
+  } catch (error) {
+    showError('Тест канала ' + channelName + ': ' + (error.message || String(error)));
+    button.textContent = original;
+  } finally {
+    button.disabled = false;
+    if (button.textContent === 'Доставлено ✓') {
+      setTimeout(() => { button.textContent = original; }, 2500);
+    }
+  }
 }
 
 function renderEvents() {
@@ -1725,7 +1844,7 @@ function switchTab(tabKey) {
   document.querySelectorAll('.tab-btn').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.tab === tabKey);
   });
-  ['devices', 'scans', 'events', 'agents', 'tokens', 'stats', 'audit'].forEach((key) => {
+  ['devices', 'scans', 'events', 'agents', 'tokens', 'notifications', 'stats', 'audit'].forEach((key) => {
     $('tab-' + key).classList.toggle('hidden', key !== tabKey);
   });
 }
@@ -1821,6 +1940,8 @@ function initStaticMode() {
   if (auditTab) auditTab.classList.add('hidden');
   const tokensTab = document.querySelector('[data-tab="tokens"]');
   if (tokensTab) tokensTab.classList.add('hidden');
+  const notifTab = document.querySelector('[data-tab="notifications"]');
+  if (notifTab) notifTab.classList.add('hidden');
   document.querySelectorAll('.export-group').forEach((node) => node.classList.add('hidden'));
   const note = $('static-note');
   note.textContent = 'Статический снимок дашборда: сформирован из того же шаблона, что и живой интерфейс. Данные встроены в файл, API не опрашивается.';

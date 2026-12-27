@@ -282,7 +282,7 @@ def test_dashboard_tokens_tab():
     assert "deleteJSON('/api/tokens/' + tokenId)" in text
     # Порядок вкладок в switchTab зафиксирован явно.
     assert ("['devices', 'scans', 'events', 'agents', 'tokens', "
-            "'stats', 'audit']") in text
+            "'notifications', 'stats', 'audit']") in text
     # В статическом снимке вкладка скрывается вместе с вкладкой аудита.
     static_part = text.split("function initStaticMode")[1]
     assert '[data-tab="tokens"]' in static_part
@@ -299,3 +299,19 @@ def test_dashboard_scan_compare_controls():
     assert 'id="compare-box"' in text
     assert "'/api/scans/compare?'" in text
     assert "populateCompareSelects" in text
+def test_dashboard_notifications_tab():
+    """Вкладка «Уведомления» — часть живого шаблона дашборда.
+
+    Тест фиксирует, что UI использует ``/api/notifications`` и
+    ``/api/notifications/test``: кнопка вкладки, секция, таблица каналов
+    и скрытие в статическом снимке.
+    """
+    text = TEMPLATE_PATH.read_text(encoding="utf-8")
+    assert 'data-tab="notifications"' in text
+    assert 'id="tab-notifications"' in text
+    assert 'id="notifications-body"' in text
+    assert 'id="notif-summary"' in text
+    assert "'/api/notifications'" in text
+    assert "'/api/notifications/test'" in text
+    static_part = text.split("function initStaticMode")[1]
+    assert '[data-tab="notifications"]' in static_part

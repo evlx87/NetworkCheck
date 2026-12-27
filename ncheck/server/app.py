@@ -7,13 +7,14 @@ import secrets
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlparse
 
 from flask import Flask, Response, g, jsonify, request
 
 from ncheck import __version__, reports
 from ncheck.agent_schema import ReportValidationError
 from ncheck import settings
-from ncheck.server import auth, store
+from ncheck.server import auth, notifications, store
 from ncheck.server.ratelimit import SlidingWindowLimiter
 
 
@@ -36,6 +37,7 @@ AGENT_API_PREFIX = "/api/v1/agents/"
 ROLE_BY_PATH_PREFIX = (
     ("/api/audit", "admin"),
     ("/api/tokens", "admin"),
+    ("/api/notifications", "operator"),
     ("/api/export/", "operator"),
 )
 
@@ -676,6 +678,141 @@ def create_app(db_path=None, stale_after_seconds=None,
         if not revoked:
             return _error(f"Токен {token_id} не найден или уже отозван", 404)
         return jsonify({"ok": True, "id": token_id})
+
+    @app.get("/api/notifications")
+    def notifications_status():
+        """Состояние каналов уведомлений и статистика доставки.
+
+        Роль operator (префикс в ROLE_BY_PATH_PREFIX). Секреты (токены,
+        пароли, query-параметры URL) не возвращаются: детали канала
+        маскируются. Дополнительно отдаются ошибки валидации конфигурации
+        и число событий, ожидающих доставки.
+        """
+        cfg = notifications.get_settings()
+        configured = [name for name, _ in notifications.iter_channels(cfg)]
+        conn = connect()
+        try:
+            log_rows = {
+                row["channel"]: dict(row)
+                for row in conn.execute(
+                    """
+                    SELECT channel, COUNT(*) AS delivered,
+                           MAX(sent_at) AS last_sent_at
+                    FROM notification_log GROUP BY channel
+                    """
+                ).fetchall()
+            }
+            pending = (
+                len(notifications.fetch_unnotified_events(
+                    conn, configured, limit=500
+                ))
+                if configured else 0
+            )
+        finally:
+            conn.close()
+
+        def masked_webhook_url():
+            if not cfg["webhook_url"]:
+                return ""
+            parsed = urlparse(cfg["webhook_url"])
+            masked = f"{parsed.scheme}://{parsed.netloc}"
+            if parsed.path and parsed.path != "/":
+                masked += parsed.path[:40]
+            if parsed.query or parsed.fragment:
+                masked += "…"
+            return masked
+
+        def channel_row(name, title, configured_flag, detail, hint):
+            stats = log_rows.get(
+                name, {"delivered": 0, "last_sent_at": None}
+            )
+            return {
+                "name": name,
+                "title": title,
+                "configured": bool(configured_flag),
+                "detail": detail,
+                "hint": hint,
+                "delivered": stats["delivered"],
+                "last_sent_at": stats["last_sent_at"],
+            }
+
+        channels = [
+            channel_row(
+                "webhook", "Webhook", cfg["webhook_url"],
+                masked_webhook_url(),
+                "Укажите notifications.webhook_url в config.toml.",
+            ),
+            channel_row(
+                "email", "E-mail (SMTP)",
+                bool(cfg["smtp_host"] and cfg["smtp_from"]
+                     and cfg["smtp_to_list"]),
+                (f"{cfg['smtp_host']}:{cfg['smtp_port']} → "
+                 f"{cfg['smtp_to']}") if cfg["smtp_host"] else "",
+                "Заполните notifications.smtp_host/smtp_from/smtp_to.",
+            ),
+            channel_row(
+                "telegram", "Telegram",
+                bool(cfg["telegram_bot_token"] and cfg["telegram_chat_id"]),
+                (f"chat {cfg['telegram_chat_id']}"
+                 if cfg["telegram_chat_id"] else ""),
+                "Задайте telegram_bot_token и telegram_chat_id вместе.",
+            ),
+        ]
+        return jsonify({
+            "enabled": bool(cfg["enabled"]),
+            "dedup_window_hours": cfg["dedup_window_hours"],
+            "event_types": sorted(cfg["event_types"]),
+            "channels": channels,
+            "pending_events": pending,
+            "config_errors": notifications.validate_config(),
+        })
+
+    @app.post("/api/notifications/test")
+    def notifications_test():
+        """Тестовая доставка через настроенный канал (роль operator).
+
+        Тело: ``{"channel": "webhook" | "email" | "telegram"}``. Канал
+        должен быть настроен в config.toml; текст письма фиксированный.
+        Результат пишется в журнал аудита; секреты нигде не раскрываются.
+        """
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            return _error('Ожидается JSON-тело запроса: {"channel": ...}', 400)
+        channel = str(body.get("channel") or "").strip().lower()
+        if channel not in ("webhook", "email", "telegram"):
+            return _error(
+                "channel должен быть одним из: webhook, email, telegram", 400
+            )
+        cfg = notifications.get_settings()
+        sender = None
+        for name, send in notifications.iter_channels(cfg):
+            if name == channel:
+                sender = send
+                break
+        if sender is None:
+            return _error(
+                f"Канал {channel} не настроен: заполните секцию "
+                "[notifications] в config.toml и повторите", 409
+            )
+        subject = "[NetworkCheck] Тестовое уведомление"
+        text = (
+            "[NetworkCheck] Тестовое уведомление\n"
+            f"Время: {store.iso_utc(store.utc_now())}\n"
+            "Канал проверен из дашборда — если вы это видите, "
+            "доставка работает."
+        )
+        try:
+            sender({"event_type": "TEST"}, subject, text)
+        except Exception as exc:
+            logger.warning("Тест канала %s не удался: %s", channel, exc)
+            _audit(actor=_actor_name(), action="notification_test_failed",
+                   details=f"{channel}: {str(exc)[:160]}",
+                   ip=request.remote_addr or "")
+            return _error(f"Канал {channel} не ответил: {exc}", 502)
+        _audit(actor=_actor_name(), action="notification_test",
+               details=channel, ip=request.remote_addr or "")
+        logger.info("Тест канала %s выполнен успешно", channel)
+        return jsonify({"ok": True, "channel": channel})
 
     @app.post("/api/v1/agents/enroll")
     def enroll():
