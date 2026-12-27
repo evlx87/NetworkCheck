@@ -142,7 +142,14 @@
       <div class="pager" id="scans-pager"></div>
     </div>
     <div id="compare-box" class="hidden compare-box">
-      <div id="compare-summary" class="small"></div>
+      <div class="compare-head">
+        <div id="compare-summary" class="small"></div>
+        <span class="export-group" id="compare-export-group" role="group" aria-label="Экспорт сравнения">
+          <button class="btn btn-export" type="button" data-compare-export="csv" title="Сравнение сканов: плоская таблица всех изменений (CSV)">CSV</button>
+          <button class="btn btn-export" type="button" data-compare-export="xlsx" title="Сравнение сканов: сводка и листы групп изменений (XLSX)">XLSX</button>
+          <button class="btn btn-export" type="button" data-compare-export="json" title="Сравнение сканов: полная структура в JSON">JSON</button>
+        </span>
+      </div>
       <div id="compare-added"></div>
       <div id="compare-removed"></div>
       <div id="compare-changed"></div>

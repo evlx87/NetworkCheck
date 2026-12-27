@@ -40,6 +40,7 @@ ROLE_BY_PATH_PREFIX = (
     ("/api/notifications", "operator"),
     ("/api/reports/", "operator"),
     ("/api/export/", "operator"),
+    ("/api/scans/compare/export", "operator"),
 )
 
 
@@ -453,6 +454,55 @@ def create_app(db_path=None, stale_after_seconds=None,
         if result is None:
             return _error("Один из сканов не найден", 404)
         return jsonify(result)
+
+    @app.get("/api/scans/compare/export")
+    def scans_compare_export():
+        """Выгрузка сравнения двух сканов: csv|json|xlsx (роль operator).
+
+        Параметры ``a``/``b`` — те же, что у /api/scans/compare. CSV:
+        плоская таблица всех групп; XLSX: «Сводка» + листы групп;
+        JSON: полная структура сравнения. Каждая выгрузка пишется
+        в журнал аудита.
+        """
+        try:
+            run_a = int(request.args.get("a") or 0)
+            run_b = int(request.args.get("b") or 0)
+        except ValueError:
+            return _error("Параметры a и b должны быть целыми id сканов", 400)
+        if run_a <= 0 or run_b <= 0:
+            return _error("Укажите оба скана: ?a=<id>&b=<id>", 400)
+        fmt = (request.args.get("format") or "").strip().lower()
+        if fmt not in ("csv", "json", "xlsx"):
+            return _error("format должен быть csv, json или xlsx", 400)
+        conn = connect()
+        try:
+            result = store.compare_scans(conn, run_a, run_b)
+        finally:
+            conn.close()
+        if result is None:
+            return _error("Один из сканов не найден", 404)
+        if fmt == "csv":
+            body = reports.build_compare_csv_bytes(result)
+            mimetype = "text/csv; charset=utf-8"
+        elif fmt == "json":
+            body = reports.build_compare_json_bytes(result)
+            mimetype = "application/json; charset=utf-8"
+        else:
+            body = reports.build_compare_xlsx_bytes(result)
+            mimetype = (
+                "application/vnd.openxmlformats-officedocument."
+                "spreadsheetml.sheet"
+            )
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+        filename = f"compare-{run_a}-{run_b}-{stamp}.{fmt}"
+        response = Response(body, mimetype=mimetype)
+        response.headers["Content-Disposition"] = (
+            f'attachment; filename="{filename}"'
+        )
+        _audit(actor=_actor_name(), action="export_compare_scans",
+               details=f"a={run_a},b={run_b},format={fmt}",
+               ip=request.remote_addr or "")
+        return response
 
     @app.get("/api/events")
     def events():

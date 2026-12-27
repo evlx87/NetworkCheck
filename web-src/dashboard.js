@@ -637,6 +637,37 @@ function renderCompare() {
   renderCompareList('compare-changed', 'Изменились', data.changed || [], true);
 }
 
+async function exportCompare(format) {
+  const idA = $('compare-a').value;
+  const idB = $('compare-b').value;
+  if (!idA || !idB || idA === idB) {
+    showError('Экспорт сравнения: выберите два разных скана (A и B).');
+    return;
+  }
+  const params = new URLSearchParams();
+  params.set('a', idA);
+  params.set('b', idB);
+  params.set('format', format);
+  const headers = { 'Accept': '*/*' };
+  const apiKey = getApiKey();
+  if (apiKey) headers['Authorization'] = 'Bearer ' + apiKey;
+  try {
+    const response = await fetch('/api/scans/compare/export?' + params.toString(), { cache: 'no-store', headers });
+    if (!response.ok) {
+      let detail = 'HTTP ' + response.status;
+      try { const data = await response.json(); detail = data.error || detail; } catch (_) {}
+      throw new Error(detail);
+    }
+    const blob = await response.blob();
+    const disposition = response.headers.get('Content-Disposition') || '';
+    const match = disposition.match(/filename="?([^";]+)"?/);
+    const filename = match ? match[1] : 'compare.' + format;
+    triggerDownload(blob, filename);
+  } catch (error) {
+    showError('Экспорт сравнения: ' + (error.message || String(error)));
+  }
+}
+
 // --- Уведомления о событиях (каналы и тест доставки) --------------------------
 function notifBadge(configured) {
   return el('span', 'badge ' + (configured ? 'ok' : 'muted'),
@@ -1429,6 +1460,9 @@ function bindControls() {
     button.addEventListener('click', () => downloadReport(button.dataset.reportFormat));
   });
   $('compare-btn').addEventListener('click', compareScans);
+  document.querySelectorAll('[data-compare-export]').forEach((button) => {
+    button.addEventListener('click', () => exportCompare(button.dataset.compareExport));
+  });
   $('token-create-btn').addEventListener('click', createEnrollmentToken);
   $('token-copy-btn').addEventListener('click', () => {
     const done = () => {

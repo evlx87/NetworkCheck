@@ -146,6 +146,7 @@
   .reveal-row { display: flex; align-items: center; gap: 10px; margin: 6px 0; flex-wrap: wrap; }
   .reveal-row code { word-break: break-all; }
   .compare-box { padding: 2px 22px 16px; display: grid; gap: 12px; }
+  .compare-head { display: flex; gap: 10px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
   .compare-box h3 { margin: 0; font-size: 13.5px; }
   .notif-summary { padding: 0 22px 12px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; color: var(--muted); font-size: 13px; }
   .notif-error { color: var(--danger); }
@@ -343,7 +344,14 @@
       <div class="pager" id="scans-pager"></div>
     </div>
     <div id="compare-box" class="hidden compare-box">
-      <div id="compare-summary" class="small"></div>
+      <div class="compare-head">
+        <div id="compare-summary" class="small"></div>
+        <span class="export-group" id="compare-export-group" role="group" aria-label="Экспорт сравнения">
+          <button class="btn btn-export" type="button" data-compare-export="csv" title="Сравнение сканов: плоская таблица всех изменений (CSV)">CSV</button>
+          <button class="btn btn-export" type="button" data-compare-export="xlsx" title="Сравнение сканов: сводка и листы групп изменений (XLSX)">XLSX</button>
+          <button class="btn btn-export" type="button" data-compare-export="json" title="Сравнение сканов: полная структура в JSON">JSON</button>
+        </span>
+      </div>
       <div id="compare-added"></div>
       <div id="compare-removed"></div>
       <div id="compare-changed"></div>
@@ -1258,6 +1266,37 @@ function renderCompare() {
   renderCompareList('compare-changed', 'Изменились', data.changed || [], true);
 }
 
+async function exportCompare(format) {
+  const idA = $('compare-a').value;
+  const idB = $('compare-b').value;
+  if (!idA || !idB || idA === idB) {
+    showError('Экспорт сравнения: выберите два разных скана (A и B).');
+    return;
+  }
+  const params = new URLSearchParams();
+  params.set('a', idA);
+  params.set('b', idB);
+  params.set('format', format);
+  const headers = { 'Accept': '*/*' };
+  const apiKey = getApiKey();
+  if (apiKey) headers['Authorization'] = 'Bearer ' + apiKey;
+  try {
+    const response = await fetch('/api/scans/compare/export?' + params.toString(), { cache: 'no-store', headers });
+    if (!response.ok) {
+      let detail = 'HTTP ' + response.status;
+      try { const data = await response.json(); detail = data.error || detail; } catch (_) {}
+      throw new Error(detail);
+    }
+    const blob = await response.blob();
+    const disposition = response.headers.get('Content-Disposition') || '';
+    const match = disposition.match(/filename="?([^";]+)"?/);
+    const filename = match ? match[1] : 'compare.' + format;
+    triggerDownload(blob, filename);
+  } catch (error) {
+    showError('Экспорт сравнения: ' + (error.message || String(error)));
+  }
+}
+
 // --- Уведомления о событиях (каналы и тест доставки) --------------------------
 function notifBadge(configured) {
   return el('span', 'badge ' + (configured ? 'ok' : 'muted'),
@@ -2050,6 +2089,9 @@ function bindControls() {
     button.addEventListener('click', () => downloadReport(button.dataset.reportFormat));
   });
   $('compare-btn').addEventListener('click', compareScans);
+  document.querySelectorAll('[data-compare-export]').forEach((button) => {
+    button.addEventListener('click', () => exportCompare(button.dataset.compareExport));
+  });
   $('token-create-btn').addEventListener('click', createEnrollmentToken);
   $('token-copy-btn').addEventListener('click', () => {
     const done = () => {

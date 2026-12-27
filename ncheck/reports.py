@@ -1075,6 +1075,160 @@ def rows_to_xlsx_bytes(rows, columns, sheet_name="Экспорт"):
     return data
 
 
+# ---------- Выгрузка сравнения сканов (/api/scans/compare/export) ----------
+# CSV — плоская таблица со всеми группами; XLSX — листы «Сводка» и групп
+# изменений; JSON — полная структура /api/scans/compare без потерь.
+COMPARE_EXPORT_COLUMNS = (
+    ("group", "Группа"),
+    ("ip", "IP-адрес"),
+    ("hostname", "Имя хоста"),
+    ("macs", "MAC-адрес(а)"),
+    ("status", "Статус"),
+    ("changes", "Изменения"),
+)
+
+_COMPARE_GROUP_ADDED = "Новое в скане B"
+_COMPARE_GROUP_REMOVED = "Исчезло из скана B"
+_COMPARE_GROUP_CHANGED = "Изменилось"
+
+_COMPARE_FIELD_NAMES = {
+    "status": "Статус",
+    "hostname": "Имя хоста",
+    "macs": "MAC-адрес(а)",
+    "manufacturer": "Производитель",
+    "model": "Модель",
+    "os": "ОС",
+    "device_type": "Тип устройства",
+}
+
+
+def _compare_status_ru(status):
+    return STATUS_RU.get(str(status or ""), str(status or ""))
+
+
+def _compare_changes_text(changes):
+    """«Поле: было → стало; …» — свёртка списка изменений устройства."""
+    parts = []
+    for change in changes or []:
+        field = str(change.get("field") or "")
+        name = _COMPARE_FIELD_NAMES.get(field, field)
+        old, new = change.get("from"), change.get("to")
+        if isinstance(old, list):
+            old = ", ".join(str(x) for x in old)
+        if isinstance(new, list):
+            new = ", ".join(str(x) for x in new)
+        parts.append(f"{name}: {old or '—'} → {new or '—'}")
+    return "; ".join(parts)
+
+
+def compare_flat_rows(result):
+    """Плоские строки сравнения: группа + устройство + свёртка изменений."""
+    rows = []
+    groups = (
+        (_COMPARE_GROUP_ADDED, result.get("added")),
+        (_COMPARE_GROUP_REMOVED, result.get("removed")),
+        (_COMPARE_GROUP_CHANGED, result.get("changed")),
+    )
+    for group, devices in groups:
+        for dev in devices or []:
+            rows.append({
+                "group": group,
+                "ip": dev.get("ip") or "",
+                "hostname": dev.get("hostname") or "",
+                "macs": ", ".join(dev.get("macs") or []),
+                "status": _compare_status_ru(dev.get("status")),
+                "changes": _compare_changes_text(dev.get("changes")),
+            })
+    return rows
+
+
+def build_compare_csv_bytes(result):
+    """CSV-выгрузка сравнения: все три группы одной таблицей."""
+    return rows_to_csv_bytes(compare_flat_rows(result),
+                             COMPARE_EXPORT_COLUMNS)
+
+
+def build_compare_json_bytes(result):
+    """JSON-выгрузка сравнения: полная структура /api/scans/compare."""
+    return json.dumps(result, ensure_ascii=False, indent=2).encode("utf-8")
+
+
+def _compare_devices_sheet(wb, title, devices, with_changes):
+    ws = wb.create_sheet(title)
+    headers = ["IP-адрес", "Имя хоста", "MAC-адрес(а)", "Статус"]
+    if with_changes:
+        headers.append("Изменения")
+    for col, heading in enumerate(headers, 1):
+        cell = ws.cell(row=1, column=col, value=heading)
+        cell.font = Font(bold=True)
+        cell.fill = FILL_HEADER
+        cell.alignment = CENTER
+        cell.border = BORDER
+    row = 2
+    for dev in devices or []:
+        values = [
+            dev.get("ip") or "",
+            dev.get("hostname") or "",
+            ", ".join(dev.get("macs") or []),
+            _compare_status_ru(dev.get("status")),
+        ]
+        if with_changes:
+            values.append(_compare_changes_text(dev.get("changes")))
+        for col, value in enumerate(values, 1):
+            cell = ws.cell(row=row, column=col, value=value)
+            cell.border = BORDER
+            cell.alignment = LEFT
+        row += 1
+    if not (devices or []):
+        ws.cell(row=2, column=1, value="Нет записей").font = Font(italic=True)
+    ws.freeze_panes = "A2"
+    autosize(ws, max_width=60)
+    return ws
+
+
+def build_compare_xlsx_bytes(result):
+    """XLSX-выгрузка сравнения: «Сводка» + по листу на группу изменений."""
+    run_a = result.get("run_a") or {}
+    run_b = result.get("run_b") or {}
+    wb = Workbook()
+    wb.remove(wb.active)
+    ws = wb.create_sheet("Сводка")
+    ws["A1"] = "Сравнение сканов"
+    ws["A1"].font = Font(bold=True, size=14)
+
+    def scan_label(run):
+        return (f"#{run.get('id', '?')} · {run.get('started_at', '?')}"
+                f" · {run.get('subnet', '—')}")
+
+    def counts_label(run):
+        return (f"онлайн {run.get('online_count', 0)},"
+                f" офлайн {run.get('offline_count', 0)},"
+                f" конфликты {run.get('conflict_count', 0)}")
+
+    info = [
+        ("Скан A (старее)", scan_label(run_a)),
+        ("Скан B (новее)", scan_label(run_b)),
+        ("Скан A: статистика", counts_label(run_a)),
+        ("Скан B: статистика", counts_label(run_b)),
+        ("Новых в скане B", len(result.get("added") or [])),
+        ("Исчезло из скана B", len(result.get("removed") or [])),
+        ("Изменилось", len(result.get("changed") or [])),
+    ]
+    for i, (label, value) in enumerate(info, start=3):
+        ws.cell(row=i, column=1, value=label).font = Font(bold=True)
+        ws.cell(row=i, column=2, value=value)
+    ws.column_dimensions["A"].width = 34
+    ws.column_dimensions["B"].width = 52
+    _compare_devices_sheet(wb, "Новые в B", result.get("added"), False)
+    _compare_devices_sheet(wb, "Исчезли из B", result.get("removed"), False)
+    _compare_devices_sheet(wb, "Изменились", result.get("changed"), True)
+    buffer = io.BytesIO()
+    wb.save(buffer)
+    data = buffer.getvalue()
+    logger.debug("Выгрузка сравнения XLSX: %d байт", len(data))
+    return data
+
+
 # ---------- Excel: лист инспекции IP ----------
 def write_inspect_sheet(wb, results):
     """Лист «Инспекция IP» — для режима `--ip` (несколько IP в строках)."""

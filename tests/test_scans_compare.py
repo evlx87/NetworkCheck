@@ -7,9 +7,16 @@
 Проверяются: новые и исчезнувшие устройства, изменения полей (включая
 наборы MAC без учёта порядка), отсутствующий скан (404), валидация
 параметров (400) и доступность роли viewer.
+
+Выгрузка сравнения (/api/scans/compare/export) покрыта отдельно: CSV/XLSX/JSON,
+404/400 и роль operator.
 """
 
+import io
+import json
+
 import pytest
+from openpyxl import load_workbook
 
 from ncheck import db
 
@@ -148,3 +155,103 @@ class TestScansCompareApi:
             f"/api/scans/compare?a={run_a}&b={run_b}"
         )
         assert response.status_code == 200
+
+
+class TestCompareExportApi:
+    """Выгрузка сравнения: /api/scans/compare/export (csv/json/xlsx)."""
+
+    def test_csv_export_flat_table(self, api_client, two_scans):
+        run_a, run_b = two_scans
+        response = api_client.get(
+            f"/api/scans/compare/export?a={run_a}&b={run_b}&format=csv"
+        )
+        assert response.status_code == 200
+        assert "text/csv" in response.headers.get("Content-Type", "")
+        disposition = response.headers.get("Content-Disposition", "")
+        assert f"compare-{run_a}-{run_b}-" in disposition
+        assert ".csv" in disposition
+        text = response.data.decode("utf-8-sig")
+        assert "Группа" in text
+        assert "Новое в скане B" in text
+        assert "Исчезло из скана B" in text
+        assert "printer-01" in text      # новое устройство
+        assert "pc-02" in text           # исчезнувшее
+        assert "pc-01-new" in text       # изменившееся
+
+    def test_xlsx_export_sheets(self, api_client, two_scans):
+        run_a, run_b = two_scans
+        response = api_client.get(
+            f"/api/scans/compare/export?a={run_a}&b={run_b}&format=xlsx"
+        )
+        assert response.status_code == 200
+        assert response.data[:2] == b"PK"
+        wb = load_workbook(io.BytesIO(response.data))
+        assert wb.sheetnames == ["Сводка", "Новые в B", "Исчезли из B",
+                                 "Изменились"]
+        added_ips = {row[0].value
+                     for row in wb["Новые в B"].iter_rows(min_row=2)}
+        assert added_ips == {"192.168.0.12"}
+        changed_rows = list(
+            wb["Изменились"].iter_rows(min_row=2, values_only=True)
+        )
+        assert len(changed_rows) == 1
+        ip, hostname, macs, status, changes = changed_rows[0]
+        assert ip == "192.168.0.10"
+        assert hostname == "pc-01-new"
+        assert "Имя хоста: pc-01 → pc-01-new" in changes
+        assert "MAC-адрес(а)" in changes
+        summary_values = [cell.value
+                          for row in wb["Сводка"].iter_rows()
+                          for cell in row]
+        assert "Новых в скане B" in summary_values
+        assert summary_values.count(1) >= 3
+
+    def test_json_export_full_structure(self, api_client, two_scans):
+        run_a, run_b = two_scans
+        response = api_client.get(
+            f"/api/scans/compare/export?a={run_a}&b={run_b}&format=json"
+        )
+        assert response.status_code == 200
+        data = json.loads(response.data.decode("utf-8"))
+        assert data["run_a"]["id"] == run_a
+        assert data["run_b"]["id"] == run_b
+        assert [d["ip"] for d in data["added"]] == ["192.168.0.12"]
+        assert [d["ip"] for d in data["removed"]] == ["192.168.0.11"]
+        assert data["changed"][0]["ip"] == "192.168.0.10"
+
+    def test_bad_format_400(self, api_client, two_scans):
+        run_a, run_b = two_scans
+        response = api_client.get(
+            f"/api/scans/compare/export?a={run_a}&b={run_b}&format=pdf"
+        )
+        assert response.status_code == 400
+
+    def test_missing_params_400(self, api_client):
+        assert api_client.get(
+            "/api/scans/compare/export?format=csv").status_code == 400
+
+    def test_missing_scan_404(self, api_client, two_scans):
+        run_a, _run_b = two_scans
+        response = api_client.get(
+            f"/api/scans/compare/export?a={run_a}&b=999999&format=csv"
+        )
+        assert response.status_code == 404
+
+    def test_viewer_forbidden(self, viewer_client, two_scans):
+        """Выгрузка — операция уровня operator (как и /api/export/*)."""
+        run_a, run_b = two_scans
+        response = viewer_client.get(
+            f"/api/scans/compare/export?a={run_a}&b={run_b}&format=csv"
+        )
+        assert response.status_code == 403
+
+    def test_audit_records_export(self, api_client, two_scans):
+        run_a, run_b = two_scans
+        api_client.get(
+            f"/api/scans/compare/export?a={run_a}&b={run_b}&format=json"
+        )
+        actions = [
+            item["action"]
+            for item in api_client.get("/api/audit?limit=50").get_json()["items"]
+        ]
+        assert "export_compare_scans" in actions
