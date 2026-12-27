@@ -1,0 +1,128 @@
+# Разработка
+
+Окружение, проверки, правила контрибуции и релизов проекта NetworkCheck.
+
+## Окружение разработчика
+
+```bash
+cd NetworkCheck
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+pip install -e ".[dev,server,agent]"   # ядро + ruff/pytest-cov + серверные и агентские зависимости
+```
+
+Требования: Python **3.11+** (закреплённые зависимости требуют актуальных
+версий; CI проверяет 3.11–3.13), для ARP-сканирования — root и Linux/WSL2.
+Полное описание установки и системных зависимостей (`nmap`, `snmp`,
+`samba-common-bin`) — в [README](../README.md#установка).
+
+## Проверки перед коммитом
+
+```bash
+# Быстрая проверка синтаксиса
+.venv/bin/python -m compileall -q ncheck tests
+
+# Тесты с покрытием (сейчас 806 тестов, покрытие ncheck/ ≈ 99.1%)
+.venv/bin/python -m pytest --cov=ncheck --cov-report=term-missing
+
+# Статический анализ (ruff: PEP8 E/W/F, длина строки 100)
+.venv/bin/ruff check ncheck tests
+
+# Smoke всех точек входа
+ncheck --version && ncheck-server --version && ncheck-agent --version
+
+# Бенчмарк скана на моках (ARP и обогащение; реальную сеть не трогает)
+.venv/bin/python scripts/bench.py
+```
+
+Встроенные самопроверки модулей (не выполняют реальный скан сети):
+
+```bash
+for module in classifier state reports db utils discovery enrichment inspect diagnose; do
+  .venv/bin/python -m "ncheck.$module" || break
+done
+```
+
+### Конфигурация: единый источник дефолтов
+
+Дефолты конфигурации живут только в `settings.DEFAULT_CONFIG`. Файл
+`config.toml.example` и аннотированный TOML-блок в README генерируются
+скриптом `scripts/gen_config_example.py`; рассинхрон между кодом и
+генерируемыми копиями запрещён тестом `tests/test_config_sync.py`.
+Проверка без записи:
+
+```bash
+.venv/bin/python scripts/gen_config_example.py --check
+```
+
+Правьте дефолты в коде или карту комментариев в скрипте — никогда вручную
+в сгенерированных блоках. Подробнее: [configuration.md](configuration.md).
+
+## Правила кода
+
+Изложены в коде и контролируются тестами и линтером:
+
+- `settings.py` — единственный владелец конфигурации; `config.py` — ленивый
+  фасад (настройки читаются при обращении, импорт без сайд-эффектов).
+- `scanner.py` не импортирует `cli.py`; `cli.py` — единственный общий
+  оркестратор пользовательского сценария.
+- Библиотечные модули пишут только в `logging`; `print` допустим лишь в
+  самопроверках `__main__`.
+- Единый модуль времени — `ncheck/timeutil.py` (`utc_now`, `now_iso`,
+  `iso_utc`, `parse_time`); библиотека пишет UTC с офсетом `+00:00`.
+- Ручки и пути в тестах — только `tmp_path`; реальные `ncheck.db` и
+  `config.toml` тесты не трогают. Пути в TOML — через `as_posix()`
+  (backslash-пути ломают `tomllib` на Windows).
+- Внешние зависимости в тестах изолируются моками: scapy (`srp`/`sniff`),
+  `nmap.PortScanner`, `HostLens.identify`, `subprocess.run`, socket-таймауты;
+  сервер — Flask `test_client`, уведомления — локальный webhook-сервер.
+- При добавлении функциональности добавляйте тест в `tests/` — набор
+  организован по подсистемам (регрессии, API, auth, токены, web-UI,
+  уведомления, экспорт, мультиподсети, IPv6, discovery, enrichment, …).
+
+## Непрерывная интеграция
+
+`.github/workflows/ci.yml` (GitHub Actions) запускается на push в `main` и
+на каждый PR:
+
+| Job | Матрица | Шаги |
+|---|---|---|
+| `test` | Ubuntu, Python 3.11 / 3.12 / 3.13 | `pip install -e ".[dev,server,agent]"` → `compileall` → `pytest --cov` (XML-отчёт артефактом на 3.12) → `ruff check` → smoke `--version` всех трёх entrypoint'ов и `python -m ncheck --version` |
+| `windows-smoke` | windows-latest, Python 3.12 | те же шаги без артефакта покрытия |
+
+PR мержится только после зелёного CI. Изменения идут через pull request в
+`main`; force-push в защищённую историю не используется.
+
+## Релизы
+
+Workflow `.github/workflows/release.yml` срабатывает по тегу `v*`: прогон
+тестов, сборка wheel + sdist, smoke-установка wheel в чистый venv и
+GitHub Release с артефактами. Версия задаётся в `ncheck/__init__.py`
+(`__version__`) и `pyproject.toml`; история версий — [CHANGELOG.md](../CHANGELOG.md).
+Текущий релиз — `v2.1.0`.
+
+Порядок выпуска:
+
+1. Обновить `CHANGELOG.md` (секция `[Не опубликовано]` → версия и дата).
+2. Поднять `__version__` в `ncheck/__init__.py` (и `pyproject.toml`, если
+   задан отдельно).
+3. Прогнать полный набор проверок выше.
+4. Завести тег `vX.Y.Z` на `main` и запушить — release-workflow соберёт
+   артефакты и создаст GitHub Release.
+
+## Документация
+
+Проектная документация живёт в `docs/` (индекс — [docs/index.md](index.md)).
+Правила:
+
+- Язык документации — русский, стиль как у README (заголовки, таблицы,
+  блоки кода).
+- Facts сверяются с кодом: имена команд, опций, эндпоинтов и дефолтов
+  берутся из исходников, а не из памяти.
+- Канонический аннотированный TOML — один (блок `NETWORKCHECK:CONFIG-SNIPPET`
+  в README, генерируется скриптом); в других документах TOML-блок
+  не дублируется.
+- Обновляйте соответствующий документ в том же PR, что меняет поведение:
+  новая опция CLI → `docs/cli-reference.md` и `docs/configuration.md`;
+  новый эндпоинт → `docs/api.md` и `docs/security.md` (если требует роли).
