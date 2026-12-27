@@ -69,6 +69,8 @@ scan_interval_seconds = 600
 # Через сколько секунд без отчёта агент считается offline.
 agent_stale_after_seconds = 900
 # Запускать ли фоновый сетевой скан вместе с сервером.
+# false — скан можно вынести в автономный планировщик
+# ncheck-server scheduler (служба/cron, аренда — R12).
 auto_scan = true
 # Сколько последних отчётов агента хранить в agent_reports.
 report_history_limit = 100
