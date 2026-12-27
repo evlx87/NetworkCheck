@@ -385,14 +385,34 @@ def config_path():
     return _CONFIG_PATH
 
 
+def _lookup_default(dotted):
+    """Ищет путь в ``DEFAULT_CONFIG``. Возвращает ``(значение, найден)``."""
+    node = DEFAULT_CONFIG
+
+    for part in dotted.split("."):
+        if not isinstance(node, dict) or part not in node:
+            return None, False
+
+        node = node[part]
+
+    return copy.deepcopy(node), True
+
+
 def get(dotted, default=None):
-    """Достаёт значение по строке вида 'scan.subnet'."""
+    """Достаёт значение по строке вида 'scan.subnet'.
+
+    Единственный источник дефолтов — ``DEFAULT_CONFIG`` (R10): если
+    пути нет в загруженной конфигурации, значение берётся оттуда;
+    только если там тоже нет — возвращается ``default``. Вызовы не
+    должны дублировать дефолты литералами.
+    """
     cfg = get_config()
     node = cfg
 
     for part in dotted.split("."):
         if not isinstance(node, dict) or part not in node:
-            return default
+            value, found = _lookup_default(dotted)
+            return value if found else default
 
         node = node[part]
 

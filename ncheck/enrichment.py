@@ -235,7 +235,7 @@ def enrich_devices(ips, macs_by_ip=None, mode="fast", max_concurrent=None):
     if macs_by_ip is None:
         macs_by_ip = {}
     if max_concurrent is None:
-        max_concurrent = settings.get("limits.enrich_max_concurrent", 32)
+        max_concurrent = settings.get("limits.enrich_max_concurrent")
     ips = list(ips)
     profiles = {ip: _empty_profile() for ip in ips}
 
