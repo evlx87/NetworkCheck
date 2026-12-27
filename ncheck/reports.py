@@ -21,6 +21,7 @@ NetworkCheck — формирование отчётов.
 import csv
 import io
 import json
+import logging
 import math
 from collections import Counter
 from html import escape as html_escape
@@ -48,6 +49,8 @@ from ncheck.enrichment import (
     format_snmp_for_excel,
     format_smb_for_excel,
 )
+
+logger = logging.getLogger(__name__)
 
 
 # ---------- Excel: утилиты ----------
@@ -107,6 +110,8 @@ def write_summary_sheet(wb, snapshot, known_count):
         ws.cell(row=i, column=2, value=v)
     ws.column_dimensions["A"].width = 40
     ws.column_dimensions["B"].width = 32
+    logger.debug("Лист «Сводка» заполнен: онлайн %d, офлайн %d",
+                 online, offline)
 
 
 def write_current_sheet(wb, snapshot):
@@ -139,6 +144,7 @@ def write_current_sheet(wb, snapshot):
             (d["ip"] for d in snapshot["devices"]),
             key=_report_ip_sort_key,
         )
+    logger.debug("Лист «Все IP»: строк к записи %d", len(ip_sequence))
     row = 2
     for ip_str in ip_sequence:
         dev = dev_map.get(ip_str)
@@ -187,6 +193,7 @@ def write_current_sheet(wb, snapshot):
     ws.freeze_panes = "A2"
     ws.auto_filter.ref = f"A1:U{row - 1}"
     autosize(ws, max_width=55)
+    logger.debug("Лист «Все IP» готов: записано строк %d", row - 2)
 
 
 # ---------- Сравнение снимков ----------
@@ -258,6 +265,7 @@ def compute_changes(prev, curr):
                 changes.append((ip, "Изменение портов",
                                 ", ".join(map(str, sorted(p_ports))) or "—",
                                 "; ".join(parts)))
+    logger.debug("Сравнение снимков: изменений %d", len(changes))
     return changes
 
 
@@ -275,6 +283,7 @@ def write_comparison_sheet(wb, prev, curr):
         cell.alignment = CENTER
         cell.border = BORDER
     changes = compute_changes(prev, curr)
+    logger.debug("Лист «Сравнение»: изменений %d", len(changes))
     if not changes:
         ws.cell(row=6, column=1, value="Изменений не обнаружено").font = Font(italic=True)
     else:
@@ -363,10 +372,13 @@ def write_stats_sheet(wb, snapshot):
 
     ws.column_dimensions["A"].width = 28
     ws.column_dimensions["B"].width = 12
+    logger.debug("Лист «Статистика»: типов %d, производителей %d, статусов %d",
+                 len(type_counts), len(mfr_counts), len(status_counts))
 
 
 def write_excel_report(snapshot, previous, filename, known_count):
     """Главный сборщик Excel-файла: Сводка + Все IP + [Сравнение] + Статистика."""
+    logger.info("Формирование Excel-отчёта: %s", filename)
     wb = Workbook()
     wb.remove(wb.active)
     write_summary_sheet(wb, snapshot, known_count)
@@ -374,11 +386,18 @@ def write_excel_report(snapshot, previous, filename, known_count):
     if previous:
         write_comparison_sheet(wb, previous, snapshot)
     write_stats_sheet(wb, snapshot)
-    wb.save(filename)
+    try:
+        wb.save(filename)
+    except Exception:
+        logger.exception("Не удалось сохранить Excel-отчёт: %s", filename)
+        raise
+    logger.info("Excel-отчёт сохранён: %s (%d байт)", filename,
+                Path(filename).stat().st_size)
 
 
 def write_json_report(snapshot, previous, filename, known_count):
     """Экспорт в JSON: summary + devices + changes."""
+    logger.info("Формирование JSON-отчёта: %s", filename)
     total = snapshot.get("total_hosts")
     data = {
         "timestamp": snapshot["timestamp"],
@@ -403,8 +422,14 @@ def write_json_report(snapshot, previous, filename, known_count):
                                       if previous else [])
         ],
     }
-    with open(filename, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
+    try:
+        with open(filename, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+    except Exception:
+        logger.exception("Не удалось сохранить JSON-отчёт: %s", filename)
+        raise
+    logger.info("JSON-отчёт сохранён: %s (%d байт)", filename,
+                Path(filename).stat().st_size)
 
 
 # ---------- HTML-дашборд ----------
@@ -426,6 +451,7 @@ def _svg_pie_chart(counts, size=220, max_items=12):
 
     total = sum(v for _, v in items)
     if total == 0:
+        logger.debug("Диаграмма: нет данных для построения")
         return '<div class="no-data">Нет данных</div>'
 
     palette = [
@@ -579,7 +605,8 @@ def build_dashboard_payload(snapshot, history=None, known_count=0):
     if len(timeline) > 1:
         try:
             changes = compute_changes(timeline[-2], timeline[-1])
-        except Exception:
+        except Exception as e:
+            logger.warning("Дашборд: сравнение снимков не удалось: %s", e)
             changes = []
         for event_id, (ip, typ, old, new) in enumerate(changes, 1):
             events.append({
@@ -640,8 +667,17 @@ def write_html_dashboard(snapshot, history, filename, known_count=0):
     JS шаблона видит window.NCHECK_EMBEDDED и рендерит без обращения
     к API (фильтры в статическом режиме выполняются на клиенте).
     """
-    template_text = _DASHBOARD_TEMPLATE_PATH.read_text(encoding="utf-8")
+    logger.info("Формирование HTML-дашборда: %s", filename)
+    try:
+        template_text = _DASHBOARD_TEMPLATE_PATH.read_text(
+            encoding="utf-8")
+    except Exception:
+        logger.exception("Шаблон дашборда не читается: %s",
+                         _DASHBOARD_TEMPLATE_PATH)
+        raise
     if _EMBEDDED_MARKER not in template_text:
+        logger.error("В шаблоне дашборда %s нет маркера встроенных данных",
+                     _DASHBOARD_TEMPLATE_PATH)
         raise RuntimeError(
             f"В шаблоне дашборда {_DASHBOARD_TEMPLATE_PATH} нет маркера "
             f"{_EMBEDDED_MARKER!r}"
@@ -650,8 +686,14 @@ def write_html_dashboard(snapshot, history, filename, known_count=0):
     html = template_text.replace(
         _EMBEDDED_MARKER, _script_safe_json(payload), 1
     )
-    with open(filename, "w", encoding="utf-8") as f:
-        f.write(html)
+    try:
+        with open(filename, "w", encoding="utf-8") as f:
+            f.write(html)
+    except Exception:
+        logger.exception("Не удалось сохранить HTML-дашборд: %s", filename)
+        raise
+    logger.info("HTML-дашборд сохранён: %s (%d байт)", filename,
+                Path(filename).stat().st_size)
 
 # ---------- Экспорт из API (этап 3.4) ----------
 # Колонки выгрузки: (ключ строки, заголовок). Устройства несут в себе и
@@ -697,6 +739,7 @@ def rows_to_csv_bytes(rows, columns):
     writer = csv.writer(buffer)
     writer.writerow([title for _, title in columns])
     writer.writerows(_export_rows(rows, columns))
+    logger.debug("Выгрузка CSV: строк %d", len(rows))
     return buffer.getvalue().encode("utf-8-sig")
 
 
@@ -710,6 +753,7 @@ def rows_to_json_bytes(rows, columns):
             for row in rows
         ],
     }
+    logger.debug("Выгрузка JSON: строк %d", len(rows))
     return json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
 
 
@@ -733,7 +777,10 @@ def rows_to_xlsx_bytes(rows, columns, sheet_name="Экспорт"):
     autosize(sheet, max_width=45)
     buffer = io.BytesIO()
     workbook.save(buffer)
-    return buffer.getvalue()
+    data = buffer.getvalue()
+    logger.debug("Выгрузка XLSX «%s»: строк %d, размер %d байт",
+                 sheet_name, len(rows), len(data))
+    return data
 
 
 # ---------- Excel: лист инспекции IP ----------
@@ -756,9 +803,11 @@ def write_inspect_sheet(wb, results):
         cell.alignment = CENTER
         cell.border = BORDER
 
+    logger.debug("Лист «Инспекция IP»: записей %d", len(results))
     row = 2
     for r in results:
         if "error" in r:
+            logger.debug("Инспекция %s: ошибка %s", r["ip"], r["error"])
             ws.cell(row=row, column=1, value=r["ip"])
             ws.cell(row=row, column=2, value="ошибка")
             ws.cell(row=row, column=3, value=r["error"])
@@ -805,6 +854,7 @@ def write_inspect_sheet(wb, results):
     ws.freeze_panes = "A2"
     ws.auto_filter.ref = f"A1:S{row - 1}"
     autosize(ws, max_width=55)
+    logger.debug("Лист «Инспекция IP» готов: строк %d", row - 2)
 
 
 # ---------- Быстрая самопроверка ----------

@@ -155,10 +155,19 @@ def _build_snapshot_ipv6(network, known_devices, timestamp,
                                           dev.get("manufacturer", ""))
             if dtype:
                 cur_conf = dev.get("confidence") or 0
-                if not dev.get("device_type") or conf >= cur_conf:
+                prev_type = dev.get("device_type") or ""
+                if not prev_type or conf >= cur_conf:
                     dev["device_type"] = dtype
                     if conf > cur_conf:
                         dev["confidence"] = conf
+                    logger.debug("IPv6 %s: тип %s (было %s), уверенность %.2f",
+                                 dev["ip"], dtype, prev_type or "—",
+                                 conf)
+                else:
+                    logger.debug(
+                        "IPv6 %s: класс %s не применён — уже есть %s "
+                        "(уверенность %.2f ≥ %.2f)",
+                        dev["ip"], dtype, prev_type, cur_conf, conf)
             dev["passive_only"] = not dev["open_ports"]
         _log_phase("ports6", t0, devices=len(online_devices))
 
@@ -181,6 +190,7 @@ def _build_snapshot_ipv6(network, known_devices, timestamp,
         try:
             ip_obj = IPv6Address(ip)
         except (TypeError, ValueError):
+            logger.debug("IPv6: запись реестра %s пропущена (не IPv6)", ip)
             continue  # IPv4 в реестре — не часть этого снимка
         if ip_obj not in network:
             continue
@@ -248,6 +258,8 @@ def build_snapshot(subnet, known_devices, enrich_mode=None,
         network = IPv4Network(subnet, strict=False)
     except ValueError:
         # IPv6-подсеть (этап 3.6): отдельная ветка без ARP и обогащения.
+        logger.info("Подсеть %s — не IPv4, перехожу на IPv6-ветку сканирования",
+                    subnet)
         network = IPv6Network(subnet, strict=False)
         return _build_snapshot_ipv6(
             network, known_devices, timestamp=now_iso(),
@@ -390,10 +402,18 @@ def build_snapshot(subnet, known_devices, enrich_mode=None,
                                           dev.get("manufacturer", ""))
             if dtype:
                 cur_conf = dev.get("confidence") or 0
-                if not dev.get("device_type") or conf >= cur_conf:
+                prev_type = dev.get("device_type") or ""
+                if not prev_type or conf >= cur_conf:
                     dev["device_type"] = dtype
                     if conf > cur_conf:
                         dev["confidence"] = conf
+                    logger.debug("%s: тип %s (было %s), уверенность %.2f",
+                                 dev["ip"], dtype, prev_type or "—",
+                                 conf)
+                else:
+                    logger.debug("%s: класс %s не применён — уже есть %s (уверенность %.2f ≥ %.2f)",
+                                 dev["ip"], dtype, prev_type,
+                                 cur_conf, conf)
             ports_str = format_ports(dev["open_ports"])
             tag = f"  [{dtype}]" if dtype else ""
             logger.debug("  [%3d/%d] %-15s -> %s%s", i, total, dev["ip"], ports_str, tag)
@@ -408,9 +428,12 @@ def build_snapshot(subnet, known_devices, enrich_mode=None,
         by_ip = {d["ip"]: d for d in online_devices}
 
         def _gather(dev):
-            return dev["ip"], gather_banners(
-                dev["ip"], dev.get("open_ports", [])
-            )
+            banners = gather_banners(dev["ip"], dev.get("open_ports", []))
+            logger.debug("%s: баннеры собраны (http=%d, tls=%d, simple=%d)",
+                         dev["ip"], len(banners.get("http", {})),
+                         len(banners.get("tls", {})),
+                         len(banners.get("simple", {})))
+            return dev["ip"], banners
 
         with ThreadPoolExecutor(max_workers=20) as ex:
             for ip, banners in ex.map(_gather, online_devices):
@@ -443,6 +466,10 @@ def build_snapshot(subnet, known_devices, enrich_mode=None,
                     extra["smb"] = smb_probe(dev["ip"])
             if not dev.get("hostname") and not dev.get("friendly_name"):
                 extra["llmnr"] = llmnr_probe(dev["ip"])
+            logger.debug("%s: проверки 3c — snmp=%s, smb=%s, llmnr=%s",
+                         dev["ip"], "да" if extra["snmp"] else "нет",
+                         "да" if extra["smb"] else "нет",
+                         extra["llmnr"] or "—")
             return dev["ip"], extra
 
         with ThreadPoolExecutor(max_workers=20) as ex:
@@ -454,9 +481,13 @@ def build_snapshot(subnet, known_devices, enrich_mode=None,
                     dev["smb"] = extra["smb"]
                 if extra["llmnr"] and not dev.get("hostname"):
                     dev["hostname"] = extra["llmnr"]
+                    logger.debug("%s: имя через LLMNR: %s", ip,
+                                 extra["llmnr"])
                 if (extra["smb"] and extra["smb"].get("server_name")
                         and not dev.get("hostname")):
                     dev["hostname"] = extra["smb"]["server_name"]
+                    logger.debug("%s: имя через SMB: %s", ip,
+                                 extra["smb"]["server_name"])
 
         n_snmp = sum(1 for d in online_devices if d.get("snmp"))
         n_smb  = sum(1 for d in online_devices if d.get("smb"))
@@ -476,6 +507,7 @@ def build_snapshot(subnet, known_devices, enrich_mode=None,
         try:
             ip_obj = IPv4Address(ip)
         except (ValueError, TypeError):
+            logger.debug("Реестровая запись %s пропущена: некорректный IPv4", ip)
             continue
         # Реестр общий для всех сканов. Устройства из другой подсети не
         # являются offline-устройствами текущего снимка: иначе они ломают

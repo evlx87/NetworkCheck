@@ -42,6 +42,7 @@ def load_known_devices(path=None):
     if path is None:
         path = settings.get("storage.known_devices_file")
     if not os.path.exists(path):
+        logger.debug("Реестр не найден: %s", path)
         return {}
     try:
         with open(path, "r", encoding="utf-8") as f:
@@ -49,7 +50,10 @@ def load_known_devices(path=None):
         if not isinstance(data, dict):
             logger.warning("Не удалось прочитать реестр: ожидался JSON-объект {ip: запись}")
             return {}
-        return {ip: entry for ip, entry in data.items() if isinstance(entry, dict)}
+        loaded = {ip: entry for ip, entry in data.items()
+                  if isinstance(entry, dict)}
+        logger.debug("Реестр загружен: %s — записей %d", path, len(loaded))
+        return loaded
     except Exception as e:
         logger.warning("Не удалось прочитать реестр: %s", e)
         return {}
@@ -63,8 +67,14 @@ def save_known_devices(known, path=None):
     """
     if path is None:
         path = settings.get("storage.known_devices_file")
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(known, f, ensure_ascii=False, indent=2)
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(known, f, ensure_ascii=False, indent=2)
+    except Exception:
+        logger.exception("Не удалось сохранить реестр устройств: %s", path)
+        raise
+    logger.debug("Реестр устройств сохранён: %s (%d записей)",
+                 path, len(known))
 
 
 def cleanup_known_devices(known, retention_days=None):
@@ -127,6 +137,8 @@ def update_known_devices(known, online_devices, timestamp):
         entry["last_seen"]     = timestamp
         entry.setdefault("first_seen", timestamp)
         known[ip] = entry
+    logger.debug("Реестр обновлён данными скана: устройств %d",
+                 len(online_devices))
     return known
 
 
@@ -140,10 +152,12 @@ def load_previous_snapshot(history_file=None):
     if history_file is None:
         history_file = settings.get("storage.history_file")
     if not os.path.exists(history_file):
+        logger.debug("История сканирований не найдена: %s", history_file)
         return None
     try:
         with open(history_file, "r", encoding="utf-8") as f:
             history = json.load(f)
+        logger.debug("История сканирований загружена: %s", history_file)
         if isinstance(history, list) and history:
             return history[-1]
         if isinstance(history, dict):
@@ -164,12 +178,16 @@ def load_full_history(history_file=None):
     if history_file is None:
         history_file = settings.get("storage.history_file")
     if not os.path.exists(history_file):
+        logger.debug("Полная история не найдена: %s", history_file)
         return []
     try:
         with open(history_file, "r", encoding="utf-8") as f:
             data = json.load(f)
+        logger.debug("Полная история загружена: %s", history_file)
         return data if isinstance(data, list) else [data]
-    except Exception:
+    except Exception as e:
+        logger.warning("Не удалось прочитать полную историю %s: %s",
+                       history_file, e)
         return []
 
 
@@ -192,12 +210,19 @@ def save_snapshot(snapshot, history_file=None, max_entries=100):
                 history = json.load(f)
             if not isinstance(history, list):
                 history = [history]
-        except Exception:
+        except Exception as e:
+            logger.warning("Историю %s не удалось прочитать, начинаю с пустой: %s", history_file, e)
             history = []
     history.append(snapshot)
     history = history[-max_entries:] if max_entries else []
-    with open(history_file, "w", encoding="utf-8") as f:
-        json.dump(history, f, ensure_ascii=False, indent=2)
+    try:
+        with open(history_file, "w", encoding="utf-8") as f:
+            json.dump(history, f, ensure_ascii=False, indent=2)
+    except Exception:
+        logger.exception("Не удалось сохранить историю: %s", history_file)
+        raise
+    logger.debug("История сканирований сохранена: %s (снимков %d)",
+                 history_file, len(history))
 
 
 def ip_history_stats(ip, history):

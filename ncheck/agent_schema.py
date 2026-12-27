@@ -2,8 +2,11 @@
 # -*- coding: utf-8 -*-
 """Общая схема отчёта агента для клиента и сервера."""
 
+import logging
 from datetime import datetime
 from ipaddress import IPv4Address
+
+logger = logging.getLogger(__name__)
 
 REPORT_SCHEMA_VERSION = 1
 
@@ -66,6 +69,19 @@ def validate_report_payload(payload):
 
     Допускаются дополнительные поля для совместимости будущих версий.
     """
+    try:
+        validated = _validate_report_payload(payload)
+    except ReportValidationError as exc:
+        # Отказ валидации — частая причина «молча» пропавших отчётов:
+        # фиксируем в логах и сохраняем поведение (исключение наружу).
+        logger.warning("отчёт агента не прошёл проверку схемы: %s", exc)
+        raise
+    logger.debug("отчёт агента прошёл проверку схемы v%d",
+                 REPORT_SCHEMA_VERSION)
+    return validated
+
+
+def _validate_report_payload(payload):
     if not isinstance(payload, dict):
         raise ReportValidationError("Отчёт должен быть JSON-объектом")
     version = payload.get("schema_version")

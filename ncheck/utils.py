@@ -56,7 +56,8 @@ def _install_signal_handler():
     try:
         signal.signal(signal.SIGINT, handler)
     except Exception:
-        pass
+        logger.debug("Обработчик SIGINT не установлен (сигнал недоступен "
+                     "в этом контексте)")
 
 
 # ---------- WSL / окружение ----------
@@ -137,6 +138,8 @@ def get_local_interfaces():
 
     # --- Метод 2: разбор `ip -4 -o addr show` ---
     if not result:
+        logger.debug("Метод ioctl не дал интерфейсов — пробуем разбор "
+                     "вывода `ip -4 -o addr show`")
         try:
             out = subprocess.check_output(
                 ["ip", "-4", "-o", "addr", "show"],
@@ -169,6 +172,8 @@ def get_local_interfaces():
 
     # --- Метод 3: Scapy (кросс-платформенный резерв) ---
     if not result:
+        logger.debug("Разбор вывода `ip addr` не дал интерфейсов — "
+                     "используем резервный метод Scapy")
         try:
             from scapy.all import conf as scapy_conf, get_if_list, get_if_addr
             for name in get_if_list():
@@ -207,6 +212,10 @@ def get_local_interfaces():
         except Exception:
             pass
 
+    if not result:
+        logger.warning("Локальные IPv4-интерфейсы не определены ни одним "
+                       "из методов (ioctl / ip addr / Scapy)")
+
     return result
 
 
@@ -219,6 +228,8 @@ def check_subnet_matches(subnet, interfaces=None):
     try:
         target = IPv4Network(subnet, strict=False)
     except Exception:
+        logger.warning("Некорректная подсеть %r для сравнения с "
+                       "локальными интерфейсами", subnet)
         return []
     if interfaces is None:
         interfaces = get_local_interfaces()

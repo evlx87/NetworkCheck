@@ -62,6 +62,7 @@ def inspect_one_ip(ip, subnet, known_devices, history, passive_timeout,
 
     network = IPv4Network(subnet, strict=False)
     in_subnet = ip_obj in network
+    t_start = time.time()
 
     logger.info(f"\n{'=' * 64}")
     logger.info(f"Инспекция IP: {ip}" + ("" if in_subnet else "   (вне подсети!)"))
@@ -97,18 +98,21 @@ def inspect_one_ip(ip, subnet, known_devices, history, passive_timeout,
         win = resolve_hostnames_via_windows([ip])
         if win.get(ip):
             info["hostname"] = win[ip]
+            logger.debug("Имя %s через Windows DNS: %s", ip, win[ip])
 
     # Fallback 2: NetBIOS (только WSL)
     if is_wsl() and not info.get("hostname"):
         nb = resolve_hostnames_via_netbios([ip])
         if nb.get(ip):
             info["hostname"] = nb[ip]
+            logger.debug("Имя %s через NetBIOS: %s", ip, nb[ip])
 
     # Fallback 3: LLMNR (мультикаст — может не пройти в WSL, но пробуем)
     if not info.get("hostname"):
         llmnr_name = llmnr_probe(ip)
         if llmnr_name:
             info["hostname"] = llmnr_name
+            logger.debug("Имя %s через LLMNR: %s", ip, llmnr_name)
 
     # ---------- 4. Порты ----------
     logger.info(f"[*] 4/5: Сканирование портов ({ports_range})")
@@ -172,6 +176,8 @@ def inspect_one_ip(ip, subnet, known_devices, history, passive_timeout,
             # SMB server_name может дать имя, если всё остальное не сработало
             if not info.get("hostname") and smb_data.get("server_name"):
                 info["hostname"] = smb_data["server_name"]
+                logger.debug("Имя %s через SMB server_name: %s", ip,
+                             smb_data["server_name"])
 
     # Автоклассификация (порты + OUI-производитель)
     dtype, conf = classify_device(open_ports, info.get("manufacturer", ""))
@@ -228,6 +234,8 @@ def inspect_one_ip(ip, subnet, known_devices, history, passive_timeout,
     else:
         logger.info("    В реестре        : нет (устройство новое для сканера)")
 
+    logger.info("Инспекция %s завершена за %.1f с", ip,
+                time.time() - t_start)
     return {
         "ip":            ip,
         "in_subnet":     in_subnet,
@@ -274,7 +282,12 @@ def run_inspect_mode(ips, args, known, history):
     wb = Workbook()
     wb.remove(wb.active)
     write_inspect_sheet(wb, results)
-    wb.save(args.output)
+    try:
+        wb.save(args.output)
+    except Exception:
+        logger.exception("Не удалось сохранить Excel-отчёт инспекции: %s",
+                         args.output)
+        raise
     logger.info(f"\n[+] Отчёт сохранён: {args.output}")
 
     # --- JSON (опционально) ---
@@ -284,8 +297,11 @@ def run_inspect_mode(ips, args, known, history):
                 json.dump(results, f, ensure_ascii=False, indent=2)
             logger.info(f"[+] JSON сохранён: {args.json}")
         except Exception as e:
-            logger.info(f"[!] Ошибка записи JSON: {e}")
+            logger.warning("[!] Ошибка записи JSON: %s", e)
 
+    errors = sum(1 for r in results if "error" in r)
+    logger.info("Инспекция завершена: адресов %d, ошибок %d",
+                len(results), errors)
     return results
 
 

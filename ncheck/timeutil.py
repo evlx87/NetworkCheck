@@ -4,11 +4,14 @@
 NetworkCheck — единые функции работы со временем.
 
 Все метки времени, которые сохраняет библиотека, записываются в UTC
-в формате ISO 8601 с явным смещением ``+00:00``. Модуль не логирует и
-ничего не печатает.
+в формате ISO 8601 с явным смещением ``+00:00``. Модуль ничего не
+печатает; необразцы временных меток помечаются предупреждением в логе.
 """
 
+import logging
 from datetime import datetime, timezone
+
+logger = logging.getLogger(__name__)
 
 __all__ = ["utc_now", "now_iso", "iso_utc", "parse_time"]
 
@@ -45,7 +48,11 @@ def parse_time(value, naive="utc"):
         raw = str(value).strip()
         if raw.endswith("Z"):
             raw = raw[:-1] + "+00:00"
-        dt = datetime.fromisoformat(raw)
+        try:
+            dt = datetime.fromisoformat(raw)
+        except ValueError:
+            logger.warning("Не удалось разобрать метку времени %r", value)
+            raise
     if dt.tzinfo is None:
         if naive == "local":
             dt = dt.astimezone(timezone.utc)

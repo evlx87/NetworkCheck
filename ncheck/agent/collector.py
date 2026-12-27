@@ -8,11 +8,13 @@
 
 import hashlib
 import json
+import logging
 import os
 import platform
 import shutil
 import socket
 import subprocess
+import time
 import uuid
 from datetime import datetime, timezone
 from ipaddress import IPv4Address, ip_address
@@ -20,6 +22,8 @@ from pathlib import Path
 
 from ncheck import __version__
 from ncheck.agent_schema import REPORT_SCHEMA_VERSION, validate_report_payload
+
+logger = logging.getLogger(__name__)
 
 
 def _read_text(path, default=""):
@@ -62,9 +66,13 @@ def _run_command(args, timeout=5):
             args, capture_output=True, text=True, timeout=timeout,
             encoding="utf-8", errors="replace",
         )
-    except Exception:
+    except Exception as exc:
+        # Утилита отсутствует или не запускается — частая причина
+        # неполных данных; деталь каждой попытки держим на DEBUG.
+        logger.debug("команда не запускается (%s): %s", args[0], exc)
         return ""
     if proc.returncode != 0:
+        logger.debug("команда %s вернула код %s", args[0], proc.returncode)
         return ""
     return (proc.stdout or "").strip()
 
@@ -82,6 +90,9 @@ def _run_powershell(script, timeout=10):
         )
         if out:
             return out
+    # Ни один вариант PowerShell не дал вывода: данные Windows будут
+    # неполными (частая причина пропусков в инвентаре).
+    logger.warning("PowerShell недоступен: сбор данных Windows будет неполным")
     return ""
 
 
@@ -113,10 +124,12 @@ def _windows_summary():
     )
     raw = _run_powershell(script)
     if not raw:
+        logger.debug("PowerShell вернул пустой сводки Windows")
         return {}, []
     try:
         data = json.loads(raw)
-    except ValueError:
+    except ValueError as exc:
+        logger.warning("вывод PowerShell не разобран как JSON: %s", exc)
         return {}, []
     if not isinstance(data, dict):
         return {}, []
@@ -149,7 +162,8 @@ def _windows_uptime():
     try:
         import ctypes
         return int(ctypes.windll.kernel32.GetTickCount64() / 1000)
-    except Exception:
+    except Exception as exc:
+        logger.debug("uptime Windows недоступен: %s", exc)
         return None
 
 
@@ -162,7 +176,8 @@ def _windows_disks():
                 entry = _disk_entry(mount, mount)
                 if entry:
                     disks.append(entry)
-        except OSError:
+        except OSError as exc:
+            logger.debug("диск %s пропущен: %s", mount, exc)
             continue
     return disks
 
@@ -183,6 +198,8 @@ def _linux_domain(fqdn):
     part = False
     if shutil.which("realm"):
         out = _run_command(["realm", "list"], timeout=2)
+        if not out:
+            logger.debug("realm list не вернул вывода (нет прав или realm нет)")
         if out and not out.lower().startswith("no realm"):
             part = True
             for line in out.splitlines():
@@ -210,6 +227,9 @@ def _linux_hardware_id():
         value = _read_text(path)
         if value:
             return _sha256(value.lower())
+    # Нет ни DMI, ни machine-id (часто не хватает прав): hardware_id
+    # выводится из MAC-узла — он менее устойчив к переустановке ОС.
+    logger.warning("источники hardware_id недоступны, резерв от MAC-узла")
     return _sha256("mac:" + _normalize_mac(uuid.getnode().to_bytes(6, "big").hex(":")))
 
 
@@ -231,20 +251,23 @@ def _linux_cpu_model():
 def _linux_memory_total():
     try:
         return int(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES"))
-    except (ValueError, OSError, AttributeError):
+    except (ValueError, OSError, AttributeError) as exc:
+        logger.debug("sysconf недоступен, читаем /proc/meminfo: %s", exc)
         for line in _read_text("/proc/meminfo").splitlines():
             if line.startswith("MemTotal:"):
                 try:
                     return int(line.split()[1]) * 1024
                 except (IndexError, ValueError):
                     break
+    logger.warning("не удалось определить объём памяти")
     return 0
 
 
 def _linux_uptime():
     try:
         return int(float(_read_text("/proc/uptime").split()[0]))
-    except (IndexError, ValueError, OverflowError):
+    except (IndexError, ValueError, OverflowError) as exc:
+        logger.debug("uptime не прочитан из /proc/uptime: %s", exc)
         return None
 
 
@@ -257,15 +280,17 @@ def _linux_ip_map():
                    and ":" not in ip.ip]
             if ips:
                 mapping[adapter.name] = ips
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("ifaddr недоступен: %s", exc)
     if not mapping:
         try:
             from ncheck.utils import get_local_interfaces
             for item in get_local_interfaces():
                 mapping.setdefault(item["name"], []).append(item["ip"])
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("резервный источник интерфейсов не сработал: %s", exc)
+    if not mapping:
+        logger.warning("не удалось получить IP-адреса интерфейсов")
     return mapping
 
 
@@ -274,13 +299,14 @@ def _linux_interfaces():
     names = []
     try:
         names = [name for _, name in socket.if_nameindex()]
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("if_nameindex недоступен: %s", exc)
     if not names:
         for path in ("/sys/class/net",):
             try:
                 names = sorted(os.listdir(path))
-            except OSError:
+            except OSError as exc:
+                logger.debug("каталог %s не прочитан: %s", path, exc)
                 names = []
     result = []
     for name in names:
@@ -289,6 +315,8 @@ def _linux_interfaces():
         if not mac and not ips:
             continue
         result.append({"name": name, "mac": mac, "ips": list(ips)})
+    if not result:
+        logger.debug("ни один интерфейс не дал ни MAC, ни IP")
     return result
 
 
@@ -298,8 +326,8 @@ def _fallback_interfaces(hostname):
         for ip in socket.gethostbyname_ex(hostname)[2]:
             if isinstance(ip, str) and ":" not in ip:
                 ips.append(ip)
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("DNS-разрешение хоста %s не удалось: %s", hostname, exc)
     raw_node = uuid.getnode().to_bytes(6, "big").hex(":")
     return [{"name": "default", "mac": _normalize_mac(raw_node),
              "ips": ips}]
@@ -313,7 +341,8 @@ def _default_route_ipv4():
         ip = sock.getsockname()[0]
         IPv4Address(ip)
         return ip
-    except Exception:
+    except Exception as exc:
+        logger.debug("IP маршрута по умолчанию не определён: %s", exc)
         return ""
     finally:
         sock.close()
@@ -346,7 +375,8 @@ def _choose_primary_ip(interfaces):
 def _disk_entry(path, mountpoint):
     try:
         usage = shutil.disk_usage(path)
-    except OSError:
+    except OSError as exc:
+        logger.debug("диск %s недоступен: %s", path, exc)
         return None
     if usage.total <= 0:
         return None
@@ -375,18 +405,32 @@ def _finalize_network(interfaces, primary_ip):
     return ordered, macs
 
 
+def _timed_step(label, func, *args, **kwargs):
+    """Выполняет шаг сбора данных и логирует его длительность (DEBUG)."""
+    started = time.monotonic()
+    result = func(*args, **kwargs)
+    logger.debug("шаг сбора '%s' занял %.3f с", label,
+                 time.monotonic() - started)
+    return result
+
+
 def collect_inventory():
     """Собирает неинтрузивный инвентарь текущего компьютера."""
+    started = time.monotonic()
     system = platform.system()
     hostname = socket.gethostname()
     try:
         fqdn = socket.getfqdn()
-    except Exception:
+    except Exception as exc:
+        logger.debug("getfqdn не удался, fqdn равна hostname: %s", exc)
         fqdn = hostname
+    logger.info("сбор инвентаря начат: хост=%s, система=%s", hostname, system)
 
     if system == "Windows":
-        computer, interfaces = _windows_summary()
+        computer, interfaces = _timed_step("windows-cim", _windows_summary)
         if not interfaces:
+            logger.warning("сводка Windows не дала интерфейсов, "
+                           "используем запасной источник")
             interfaces = _fallback_interfaces(hostname)
         domain = str(computer.get("Domain") or "")
         part_of_domain = bool(computer.get("PartOfDomain", False))
@@ -403,37 +447,48 @@ def collect_inventory():
         cpu_count = os.cpu_count() or 0
         memory_total = _safe_int(computer.get("TotalPhysicalMemory"), 0)
         if memory_total <= 0:
+            logger.debug("память из сводки Windows недоступна, "
+                         "используем резервный источник")
             memory_total = _linux_memory_total()
-        uptime = _windows_uptime()
-        disks = _windows_disks()
+        uptime = _timed_step("windows-uptime", _windows_uptime)
+        disks = _timed_step("windows-disks", _windows_disks)
         architecture = platform.machine()
         kernel = platform.version()
     else:
-        release = _linux_os_release()
-        domain, part_of_domain = _linux_domain(fqdn)
+        release = _timed_step("linux-os-release", _linux_os_release)
+        domain, part_of_domain = _timed_step("linux-domain", _linux_domain,
+                                             fqdn)
         os_family = "linux" if system == "Linux" else system.lower() or "unknown"
         os_name = release.get("NAME") or platform.system() or system
         os_version = release.get("VERSION_ID") or platform.release()
         manufacturer = _read_text("/sys/class/dmi/id/sys_vendor")
         model = _read_text("/sys/class/dmi/id/product_name")
-        hardware_id = _linux_hardware_id()
-        cpu_model = _linux_cpu_model()
+        hardware_id = _timed_step("linux-hardware-id", _linux_hardware_id)
+        cpu_model = _timed_step("linux-cpu", _linux_cpu_model)
         cpu_count = os.cpu_count() or 0
-        memory_total = _linux_memory_total()
-        uptime = _linux_uptime()
+        memory_total = _timed_step("linux-memory", _linux_memory_total)
+        uptime = _timed_step("linux-uptime", _linux_uptime)
         disks = []
-        root = _disk_entry("/", "/")
+        root = _timed_step("linux-disks", _disk_entry, "/", "/")
         if root:
             disks.append(root)
         architecture = platform.machine()
         kernel = platform.release()
-        interfaces = _linux_interfaces()
+        interfaces = _timed_step("linux-interfaces", _linux_interfaces)
         if not interfaces:
+            logger.warning("источники интерфейсов пусты, "
+                           "используем запасной")
             interfaces = _fallback_interfaces(hostname)
 
-    primary_ip = _choose_primary_ip(interfaces)
+    primary_ip = _timed_step("primary-ip", _choose_primary_ip, interfaces)
     network_interfaces, macs = _finalize_network(interfaces, primary_ip)
 
+    logger.info(
+        "инвентарь собран за %.2f с: хост=%s, ОС=%s %s, интерфейсов=%d, "
+        "дисков=%d, основной IP=%s",
+        time.monotonic() - started, hostname, os_name, os_version,
+        len(network_interfaces), len(disks), primary_ip or "не определён",
+    )
     return {
         "hostname": hostname,
         "fqdn": fqdn or hostname,
@@ -473,4 +528,12 @@ def build_report(inventory=None, collected_at=None):
         "inventory": inventory,
     }
     validate_report_payload(payload)
+    if logger.isEnabledFor(logging.DEBUG):
+        # Сводку размера считаем только при включённом DEBUG, чтобы
+        # рабочий режим не платил за лишнюю сериализацию.
+        logger.debug(
+            "отчёт сформирован: схема v%d, размер ~%d байт",
+            REPORT_SCHEMA_VERSION,
+            len(json.dumps(payload, ensure_ascii=False)),
+        )
     return payload

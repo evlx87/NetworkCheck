@@ -52,6 +52,10 @@ def run_network_scan(
     if nmap_args is None:
         nmap_args = settings.get("scan.nmap_args")
 
+    logger.debug(
+        "Сетевой скан начат: подсеть=%s, режим обогащения=%s",
+        subnet, enrich_mode,
+    )
     known = load_known_devices_from_db(db_path)
     known = cleanup_known_devices(known)
     previous = load_previous_snapshot_from_db(db_path)
@@ -72,6 +76,10 @@ def run_network_scan(
     # выполняется при init_db (db.migrate_data_to_db). При ошибке БД данные
     # не трогаем.
     save_snapshot_to_db(snapshot, db_path=db_path, mode="server_scan")
+    logger.info(
+        "Результаты скана сохранены: подсеть=%s, онлайн=%s, оффлайн=%s",
+        subnet, snapshot.get("online_count"), snapshot.get("offline_count"),
+    )
 
     # Уведомления по событиям (этап 3.3, R24): ошибки доставки не должны
     # ронять скан — notify_pending_events их глотает и логирует.

@@ -16,6 +16,7 @@ NetworkCheck — работа с базой данных SQLite.
 import json
 import logging
 import sqlite3
+import time
 from datetime import timedelta
 from pathlib import Path
 
@@ -24,6 +25,14 @@ from ncheck.config import STATUS_CONFLICT, STATUS_OFFLINE, STATUS_OCCUPIED
 from ncheck.timeutil import iso_utc, now_iso, parse_time
 
 logger = logging.getLogger(__name__)
+
+# Порог «медленной» операции БД: дольше — пишем WARNING.
+SLOW_SQL_SECONDS = 0.5
+
+
+def _trace_sql(statement):
+    """DEBUG-треассинг SQL-запросов (подключается только при уровне DEBUG)."""
+    logger.debug("SQL: %s", statement[:200])
 
 
 BASE_SCHEMA = """
@@ -193,11 +202,13 @@ def _migrate_data_to_db(db_path):
     if not path.exists():
         return {}
 
+    logger.debug("миграция данных JSON -> SQLite: %s", path)
     conn = get_connection(path)
     try:
         # Проверяем, есть ли уже устройства в БД (таблица devices)
         row = conn.execute("SELECT COUNT(*) AS n FROM devices").fetchone()
         if row and row["n"] > 0:
+            logger.debug("устройства уже есть в БД, миграция данных не нужна")
             return {}  # уже мигрировано
 
         counts = {"known_devices": 0, "scan_history": 0}
@@ -235,6 +246,9 @@ def _migrate_data_to_db(db_path):
                             (subnet, ts),
                         ).fetchone()
                         if dup is not None:
+                            logger.debug(
+                                "дубликат снимка пропущен: subnet=%s, ts=%s",
+                                subnet, ts)
                             continue
                         conn.execute(
                             """
@@ -262,6 +276,7 @@ def _migrate_data_to_db(db_path):
         return counts
 
     finally:
+        logger.debug("закрытие соединения с БД: %s", path)
         conn.close()
 
 
@@ -300,13 +315,16 @@ def backup_database(conn, db_path=None, label=None):
     """
     path = get_db_path(db_path)
     if not path.exists():
+        logger.debug("файл БД отсутствует, копия не создаётся: %s", path)
         return None
     suffix = f".{label}" if label else ""
     target = path.with_name(f"{path.name}{suffix}.bak")
+    logger.debug("создание резервной копии базы: %s -> %s", path, target)
     dest = sqlite3.connect(str(target))
     try:
         conn.backup(dest)
     finally:
+        logger.debug("закрытие соединения резервной копии: %s", target)
         dest.close()
     logger.info("Резервная копия базы: %s", target)
     return target
@@ -325,6 +343,7 @@ def migrate_schema(conn, db_path=None, backup=True):
     current = current_schema_version(conn)
 
     if current > SCHEMA_VERSION:
+        logger.error("схема БД новее программы: %d > %d", current, SCHEMA_VERSION)
         raise SchemaVersionError(
             f"Схема базы данных новее программы: {current} > {SCHEMA_VERSION}. "
             "Обновите NetworkCheck."
@@ -333,11 +352,14 @@ def migrate_schema(conn, db_path=None, backup=True):
     pending = pending_migrations(conn)
 
     if not pending:
+        logger.debug("миграции не требуются: схема БД v%d", current)
         return []
 
     if backup and has_tables(conn):
         backup_database(conn, db_path, label=f"v{current}")
 
+    logger.debug("применяются миграции схемы: версии %s",
+                 [version for version, _ in pending])
     applied = []
 
     for version, sql in pending:
@@ -374,9 +396,14 @@ def get_connection(db_path=None):
     if path.parent and not path.parent.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
 
+    logger.debug("открытие соединения с БД: %s", path)
     conn = sqlite3.connect(str(path))
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
+    if logger.isEnabledFor(logging.DEBUG):
+        # SQL-треассинг держим на DEBUG и включаем только когда он нужен,
+        # чтобы рабочий режим не платил за колбэк на каждый запрос.
+        conn.set_trace_callback(_trace_sql)
 
     return conn
 
@@ -392,6 +419,7 @@ def init_db(db_path=None):
     актуальна).
     """
     path = get_db_path(db_path)
+    logger.debug("инициализация БД: %s", path)
     conn = get_connection(path)
 
     try:
@@ -411,8 +439,11 @@ def init_db(db_path=None):
                 logger.warning("Не удалось выполнить миграцию данных: %s", e)
 
         conn.commit()
+        logger.debug("инициализация БД завершена: применены миграции %s",
+                     applied)
         return applied
     finally:
+        logger.debug("закрытие соединения с БД: %s", path)
         conn.close()
 
 
@@ -430,6 +461,8 @@ def table_counts(conn, tables):
             row = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()
             result[table] = row[0]
         except Exception as e:
+            # Ошибка подсчёта не роняет общий отчёт: логируем и помечаем.
+            logger.error("ошибка чтения таблицы %s: %s", table, e)
             result[table] = f"ошибка: {e}"
 
     return result
@@ -491,6 +524,8 @@ def record_event(conn, event_type, device_id=None, ip=None, details="",
                     (event_type, device_id, cutoff),
                 ).fetchone()
             if duplicate is not None:
+                logger.debug("событие %s дедуплицировано: ip=%s, device_id=%s",
+                             event_type, ip, device_id)
                 return None
     cur = conn.execute(
         """
@@ -607,6 +642,8 @@ def upsert_device(
                 device_id,
             ),
         )
+        logger.debug("устройство обновлено: device_id=%d, ip=%s, uid=%s",
+                     device_id, ip, uid)
 
     else:
         uid = f"mac:{primary_mac}" if primary_mac else f"ip:{ip}"
@@ -651,6 +688,8 @@ def upsert_device(
         )
 
         device_id = cur.lastrowid
+        logger.debug("создано новое устройство: device_id=%d, ip=%s, uid=%s",
+                     device_id, ip, uid)
 
     # Обновляем MAC-адреса устройства
     for mac in macs:
@@ -683,6 +722,7 @@ def save_snapshot_to_db(snapshot, db_path=None, mode="scan"):
     • события в events: конфликты IP (с окном дедупликации), новые
       устройства, уход в offline и возврат в сеть (этап 3.3, R24).
     """
+    started = time.monotonic()
     init_db(db_path)
 
     conn = get_connection(db_path)
@@ -828,9 +868,21 @@ def save_snapshot_to_db(snapshot, db_path=None, mode="scan"):
 
         conn.commit()
 
+        logger.info("снимок скана сохранён: run_id=%d, subnet=%s, устройств=%d",
+                    run_id, snapshot.get("subnet", ""), len(devices))
         return run_id
 
+    except sqlite3.Error:
+        # Контекст операции важнее «голого» стектрейса в сообщении.
+        logger.exception("сбой сохранения снимка в БД")
+        raise
     finally:
+        elapsed = time.monotonic() - started
+        if elapsed > SLOW_SQL_SECONDS:
+            logger.warning("сохранение снимка в БД заняло %.2f с (порог %.1f с)",
+                           elapsed, SLOW_SQL_SECONDS)
+        logger.debug("закрытие соединения с БД после сохранения снимка: %s",
+                     db_path)
         conn.close()
 
 
@@ -842,7 +894,9 @@ def _run_to_snapshot(conn, run_row):
             (run_row["id"],)):
         try:
             devices.append(json.loads(row["raw_json"]))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError) as exc:
+            logger.debug("битый raw_json пропущен (run_id=%s): %s",
+                         run_row["id"], exc)
             continue
     return {
         "timestamp": run_row["started_at"],
@@ -866,6 +920,7 @@ def load_previous_snapshot_from_db(db_path=None):
     """
     path = get_db_path(db_path)
     if not path.exists():
+        logger.debug("файл БД отсутствует, снимок не загружен: %s", path)
         return None
     conn = get_connection(db_path)
     try:
@@ -873,12 +928,14 @@ def load_previous_snapshot_from_db(db_path=None):
             "SELECT * FROM scan_runs ORDER BY id DESC LIMIT 1"
         ).fetchone()
         if row is None:
+            logger.debug("в БД нет ни одного скана: %s", path)
             return None
         return _run_to_snapshot(conn, row)
     except sqlite3.Error as e:
         logger.warning("Не удалось прочитать последний снимок из БД: %s", e)
         return None
     finally:
+        logger.debug("закрытие соединения с БД: %s", path)
         conn.close()
 
 
@@ -890,9 +947,11 @@ def load_history_from_db(db_path=None, limit=100):
     или limit <= 0. Чтение не создаёт файл базы.
     """
     if limit <= 0:
+        logger.debug("история не запрашивается: limit=%d", limit)
         return []
     path = get_db_path(db_path)
     if not path.exists():
+        logger.debug("файл БД отсутствует, история пуста: %s", path)
         return []
     conn = get_connection(db_path)
     try:
@@ -904,6 +963,7 @@ def load_history_from_db(db_path=None, limit=100):
         logger.warning("Не удалось прочитать историю из БД: %s", e)
         return []
     finally:
+        logger.debug("закрытие соединения с БД: %s", path)
         conn.close()
 
 
@@ -921,10 +981,12 @@ def load_known_devices_from_db(db_path=None):
     """
     path = get_db_path(db_path)
     if not path.exists():
+        logger.debug("файл БД отсутствует, реестр пуст: %s", path)
         return {}
     conn = get_connection(db_path)
     try:
         if not has_tables(conn):
+            logger.debug("в БД нет таблиц, реестр пуст: %s", path)
             return {}
         profiles = {}
         for row in conn.execute(
@@ -970,6 +1032,7 @@ def load_known_devices_from_db(db_path=None):
         logger.warning("Не удалось прочитать реестр из БД: %s", e)
         return {}
     finally:
+        logger.debug("закрытие соединения с БД: %s", path)
         conn.close()
 
 
@@ -986,6 +1049,8 @@ def migrate_known_devices_to_db(known_devices, db_path=None):
             ...
         }
     """
+    logger.debug("миграция реестра устройств в SQLite: %d записей",
+                 len(known_devices))
     init_db(db_path)
 
     conn = get_connection(db_path)
@@ -995,6 +1060,7 @@ def migrate_known_devices_to_db(known_devices, db_path=None):
 
         for ip, entry in known_devices.items():
             if not isinstance(entry, dict):
+                logger.debug("запись реестра %s пропущена: не словарь", ip)
                 continue
 
             last_seen = entry.get("last_seen") or now_iso()
@@ -1029,9 +1095,11 @@ def migrate_known_devices_to_db(known_devices, db_path=None):
 
         conn.commit()
 
+        logger.info("реестр устройств мигрирован: %d записей", count)
         return count
 
     finally:
+        logger.debug("закрытие соединения с БД: %s", db_path)
         conn.close()
 
 
@@ -1070,6 +1138,7 @@ def migrate_timestamps_to_utc(db_path=None):
         return counts
 
     skipped = 0
+    started = time.monotonic()
     conn = get_connection(path)
     try:
         for table, column, naive in TIMESTAMP_COLUMNS:
@@ -1077,8 +1146,10 @@ def migrate_timestamps_to_utc(db_path=None):
                 rows = conn.execute(
                     f"SELECT rowid AS _rid, {column} AS value FROM {table}"
                 ).fetchall()
-            except sqlite3.OperationalError:
+            except sqlite3.OperationalError as exc:
                 # Старая/неполная БД без этой таблицы или колонки.
+                logger.debug("таблица %s не читается, пропущена: %s",
+                             table, exc)
                 continue
             for row in rows:
                 value = row["value"]
@@ -1098,8 +1169,13 @@ def migrate_timestamps_to_utc(db_path=None):
                     counts["total"] += 1
         conn.commit()
     finally:
+        logger.debug("закрытие соединения с БД: %s", path)
         conn.close()
 
+    elapsed = time.monotonic() - started
+    if elapsed > SLOW_SQL_SECONDS:
+        logger.warning("миграция времени заняла %.2f с (порог %.1f с)",
+                       elapsed, SLOW_SQL_SECONDS)
     if skipped:
         logger.warning(
             "Миграция времени: пропущено нечитаемых значений: %d", skipped

@@ -107,7 +107,7 @@ def _build_parser():
     verbosity.add_argument("-q", "--quiet", action="store_true",
                            help="Тихий режим: только предупреждения и ошибки (WARNING)")
     parser.add_argument("--show-config", action="store_true",
-                        help="Показать активную конфигурацию и выйти")
+                         help="Показать активную конфигурацию и выйти")
     parser.add_argument("--version", action="version",
                         version=f"%(prog)s {__version__}",
                         help="Показать версию и выйти")
@@ -116,12 +116,16 @@ def _build_parser():
 
 
 def _resolve_log_level(args):
-    """-v/--verbose → DEBUG, -q/--quiet → WARNING, иначе INFO."""
+    """-v/--verbose → DEBUG, -q/--quiet → WARNING.
+
+    Без флагов — уровень из переменной окружения NCHECK_LOG_LEVEL
+    (settings.env_log_level), по умолчанию INFO.
+    """
     if getattr(args, "quiet", False):
         return logging.WARNING
     if getattr(args, "verbose", 0):
         return logging.DEBUG
-    return logging.INFO
+    return settings.env_log_level(logging.INFO)
 
 
 def _resolve_log_path(log_arg):
@@ -135,7 +139,7 @@ def _resolve_log_path(log_arg):
 
 
 def _setup_logging(log_arg, level=logging.INFO):
-    """Настраивает логирование: консоль (stderr) + FileHandler при log_arg.
+    """Настраивает логирование: консоль (stderr) + файл при log_arg.
 
     sys.stdout/sys.stderr не подменяются (Tee удалён). Возвращает путь
     к лог-файлу или None, если файл не задан/не открылся.
@@ -150,7 +154,11 @@ def _setup_logging(log_arg, level=logging.INFO):
         logger.warning("Не удалось открыть лог-файл %s: %s", log_arg, e)
         return None
     if log_path:
-        logger.info("Логирование в файл: %s", log_path)
+        logger.info("Логирование в файл: %s (уровень %s)",
+                    log_path, logging.getLevelName(level))
+    else:
+        logger.debug("Логирование в консоль, уровень %s",
+                     logging.getLevelName(level))
     return log_path
 
 
@@ -172,6 +180,7 @@ def _downgrade_syn_scan_for_non_root(args):
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
+    logger.debug("Аргументы CLI: %s", " ".join(argv))
 
     # ---------- Новые административные команды ----------
     if argv and argv[0] == "migrate":
@@ -195,6 +204,8 @@ def main(argv=None):
 
     # ---------- Логирование ----------
     _setup_logging(args.log, level=_resolve_log_level(args))
+    logger.info("Файл конфигурации: %s",
+                settings.config_path() or "встроенные значения")
 
     # ---------- Объединение --ip и позиционного IP ----------
     ip_parts = []
@@ -208,6 +219,8 @@ def main(argv=None):
     # ---------- Диагностика окружения ----------
     if args.check:
         ok = diagnose_environment(args.subnet, args.iface)
+        if not ok:
+            logger.error("Диагностика окружения выявила проблемы")
         sys.exit(0 if ok else 1)
 
     if ((args.ip or args.enable_ports)
@@ -249,6 +262,8 @@ def main(argv=None):
         if not ips:
             logger.error("Не указан ни один IP")
             sys.exit(1)
+
+        logger.info("Режим инспекции: IP %s", ", ".join(ips))
 
         # В режиме инспекции: полный диапазон портов + deep-обогащение
         if args.ports == settings.get("scan.ports"):
@@ -333,6 +348,12 @@ def main(argv=None):
     offline   = current["offline_count"]
     passive   = current.get("passive_count", 0)
     conflicts = [d for d in current["devices"] if d.get("conflict")]
+
+    logger.info(
+        "Итог сканирования %s: в сети %d (пассивных %d), не в сети %d, "
+        "конфликтов %d",
+        args.subnet, online, passive, offline, len(conflicts),
+    )
 
     # IPv6 (этап 3.6): total_hosts = None — «всего адресов» и «свободно»
     # не вычисляются.

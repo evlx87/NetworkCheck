@@ -14,11 +14,17 @@ NetworkCheck — административные команды.
     ncheck assets show <target>
     ncheck assets edit <target>
     ncheck assets export
+
+Административные операции (изменение схемы БД, правка активов, экспорт)
+логируются: действие и цель — на INFO, сбои — на ERROR/WARNING. Значения
+секретов (токены, пароли) в логи не пишутся; при необходимости они
+маскируются (например, token[:4] + '…').
 """
 
 import argparse
 import csv
 import json
+import logging
 import sys
 from pathlib import Path
 
@@ -26,6 +32,8 @@ from ncheck import db, settings
 from ncheck import assets as assets_mod
 from ncheck.server import store as server_store
 from ncheck.state import load_known_devices
+
+logger = logging.getLogger(__name__)
 
 
 TABLE_COLUMNS = [
@@ -77,11 +85,16 @@ def _print_table(rows, columns):
 
 # ---------- db ----------
 def cmd_db_init(args):
+    database = settings.get("storage.database")
+    logger.info("Команда db init: инициализация базы данных %s", database)
     try:
         applied = db.init_db()
     except db.SchemaVersionError as exc:
+        logger.error("db init: несовместимая версия схемы: %s", exc)
         print(f"[!] {exc}")
         return 1
+    logger.info("База данных инициализирована: %s (схема v%s)",
+                database, db.SCHEMA_VERSION)
     print("[+] База данных инициализирована: "
           f"{settings.get('storage.database')}")
     print(f"[+] Версия схемы: {db.SCHEMA_VERSION}")
@@ -93,10 +106,12 @@ def cmd_db_init(args):
 
 def cmd_db_upgrade(args):
     db_path = db.get_db_path()
+    logger.info("Команда db upgrade: файл БД %s", db_path)
 
     print(f"Файл БД: {db_path}")
 
     if not db_path.exists():
+        logger.info("db upgrade: база данных ещё не создана — пропуск")
         print("База данных ещё не создана.")
         print("Создайте командой: ncheck db init")
         return 0
@@ -104,15 +119,20 @@ def cmd_db_upgrade(args):
     try:
         applied = db.init_db()
     except db.SchemaVersionError as exc:
+        logger.error("db upgrade: несовместимая версия схемы: %s", exc)
         print(f"[!] {exc}")
         return 1
 
     if applied:
+        logger.info("db upgrade: применены миграции: %s",
+                    ", ".join(f"v{version}" for version in applied))
         print("[+] Применены миграции: "
               + ", ".join(f"v{version}" for version in applied))
         print("[i] Резервная копия прежней базы создана рядом с файлом "
               "(*.bak)")
     else:
+        logger.debug("db upgrade: схема БД уже актуальна (v%s)",
+                     db.SCHEMA_VERSION)
         print("[i] Схема уже актуальна.")
 
     print(f"[+] Версия схемы: {db.SCHEMA_VERSION}")
@@ -121,10 +141,12 @@ def cmd_db_upgrade(args):
 
 def cmd_db_status(args):
     db_path = db.get_db_path()
+    logger.debug("Команда db status: файл БД %s", db_path)
 
     print(f"Файл БД: {db_path}")
 
     if not db_path.exists():
+        logger.info("db status: база данных ещё не создана")
         print("База данных ещё не создана.")
         print("Создайте командой: ncheck db init")
         return 0
@@ -136,8 +158,16 @@ def cmd_db_status(args):
         print(f"\nВерсия схемы: {version} (актуальная: {db.SCHEMA_VERSION})")
 
         if version < db.SCHEMA_VERSION:
+            logger.warning(
+                "Схема БД устарела: %s < %s — требуется db upgrade",
+                version, db.SCHEMA_VERSION,
+            )
             print("Требуется обновление: ncheck db upgrade")
         elif version > db.SCHEMA_VERSION:
+            logger.warning(
+                "Схема БД новее программы: %s > %s — обновите NetworkCheck",
+                version, db.SCHEMA_VERSION,
+            )
             print("Схема новее программы — обновите NetworkCheck.")
 
         server_version = server_store.server_schema_version(conn)
@@ -163,6 +193,9 @@ def cmd_db_status(args):
         for table, count in counts.items():
             print(f"  {table:<15} : {count}")
 
+        logger.debug("db status: подсчёт таблиц завершён (%d таблиц)",
+                     len(counts))
+
     finally:
         conn.close()
 
@@ -170,13 +203,18 @@ def cmd_db_status(args):
 
 
 def cmd_db_migrate(args):
+    logger.info("Команда db migrate: источник %s", args.known_file)
     known = load_known_devices(args.known_file)
 
     if not known:
+        logger.info("db migrate: в файле %s нет устройств — пропуск",
+                    args.known_file)
         print(f"[i] В файле {args.known_file} нет устройств.")
         return 0
 
     count = db.migrate_known_devices_to_db(known)
+    logger.info("db migrate: перенесено устройств: %d (БД %s)",
+                count, settings.get("storage.database"))
 
     print("[+] Миграция завершена.")
     print(f"[+] Устройств перенесено: {count}")
@@ -187,15 +225,19 @@ def cmd_db_migrate(args):
 
 def cmd_db_fix_time(args):
     db_path = db.get_db_path()
+    logger.info("Команда db fix-time: файл БД %s", db_path)
 
     print(f"Файл БД: {db_path}")
 
     if not db_path.exists():
+        logger.info("db fix-time: база данных ещё не создана — пропуск")
         print("База данных ещё не создана.")
         print("Создайте командой: ncheck db init")
         return 0
 
     counts = db.migrate_timestamps_to_utc(db_path)
+    logger.info("db fix-time: метки времени приведены к UTC, "
+                "обновлено значений: %d", counts["total"])
 
     print("[+] Миграция времени завершена.")
     print(f"[+] Обновлено значений: {counts['total']}")
@@ -221,6 +263,7 @@ def cmd_assets_list(args):
             category=args.category,
             unregistered=args.unregistered,
         )
+        logger.debug("assets list: найдено записей: %d", len(rows))
 
         if args.format == "json":
             print(json.dumps([dict(r) for r in rows], ensure_ascii=False, indent=2))
@@ -241,10 +284,13 @@ def cmd_assets_show(args):
         device = assets_mod.find_device(conn, args.target)
 
         if not device:
+            logger.warning("assets show: устройство не найдено: %s",
+                           args.target)
             print(f"[!] Устройство не найдено: {args.target}")
             return 1
 
         asset = assets_mod.get_asset(conn, device["id"])
+        logger.debug("assets show: актив устройства %s найден", args.target)
 
         print(json.dumps(dict(asset), ensure_ascii=False, indent=2))
 
@@ -262,6 +308,8 @@ def cmd_assets_edit(args):
         device = assets_mod.find_device(conn, args.target)
 
         if not device:
+            logger.warning("assets edit: устройство не найдено: %s",
+                           args.target)
             print(f"[!] Устройство не найдено: {args.target}")
             return 1
 
@@ -274,11 +322,19 @@ def cmd_assets_edit(args):
                 fields[field] = value
 
         if not fields:
+            logger.warning("assets edit: для устройства %s не указано "
+                           "ни одного поля", args.target)
             print("[i] Не указано ни одного поля для обновления.")
             print("Используйте --help для списка доступных параметров.")
             return 1
 
         assets_mod.set_asset(conn, device["id"], fields)
+        # Логируем только имена полей — значения могут содержать
+        # персональные данные и секреты.
+        logger.info("assets edit: актив обновлён, устройство %s (id %s), "
+                    "поля: %s",
+                    device["current_ip"], device["id"],
+                    ", ".join(sorted(fields)))
 
         asset = assets_mod.get_asset(conn, device["id"])
 
@@ -336,6 +392,9 @@ def cmd_assets_export(args):
 
                 for row in rows:
                     writer.writerow(dict(row))
+
+        logger.info("assets export: выгружено записей: %d в %s (формат %s)",
+                    len(rows), output_path, args.format)
 
         print(f"[+] Экспорт завершён: {output_path}")
 
@@ -453,6 +512,7 @@ def build_parser():
 def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
+    logger.debug("Административная команда: %s", " ".join(argv or []))
 
     if args.command == "db":
         if args.db_command == "init":

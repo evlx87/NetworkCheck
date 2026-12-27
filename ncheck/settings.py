@@ -14,9 +14,14 @@ NetworkCheck — загрузка конфигурации.
 
 Аргументы CLI имеют приоритет над конфигурацией, так как передаются
 в argparse отдельно.
+
+Уровень логирования можно задать переменной окружения NCHECK_LOG_LEVEL
+(имя уровня или целое число); см. :func:`env_log_level`. Значение не
+входит в DEFAULT_CONFIG и на sync-тест config.toml.example не влияет.
 """
 
 import copy
+import logging
 import os
 from pathlib import Path
 
@@ -27,6 +32,8 @@ except ModuleNotFoundError:
         import tomli as tomllib
     except ModuleNotFoundError:
         tomllib = None
+
+logger = logging.getLogger(__name__)
 
 
 DEFAULT_CONFIG = {
@@ -161,6 +168,66 @@ def _split_list(value):
     return [part.strip() for part in str(value).split(",") if part.strip()]
 
 
+# Подстроки имени ключа, по которым значение считается секретом
+# (пароль, токен, ключ API...). Используется только для маскировки
+# сводки конфигурации в логах.
+_SECRET_KEY_PARTS = ("password", "token", "secret", "key")
+
+
+def _masked_summary(cfg):
+    """Структура конфигурации для логов: непустые секреты заменены на '***'.
+
+    Секретным считается ключ, содержащий одну из подстрок
+    :data:`_SECRET_KEY_PARTS` (регистронезависимо). Пустые значения
+    остаются как есть — секрета в них нет. Уровня вложенности и
+    содержимого URL-значений (например, token внутри webhook_url)
+    маскировка по имени ключа не касается.
+    """
+    if isinstance(cfg, dict):
+        result = {}
+        for key, value in cfg.items():
+            if (isinstance(value, str) and value
+                    and any(part in str(key).lower()
+                            for part in _SECRET_KEY_PARTS)):
+                result[key] = "***"
+            else:
+                result[key] = _masked_summary(value)
+        return result
+    return cfg
+
+
+def env_log_level(default=None):
+    """Уровень логирования из переменной окружения ``NCHECK_LOG_LEVEL``.
+
+    Принимает имя уровня (debug/info/warning/error/critical, регистр
+    не важен) или целое число. Возвращает ``default``, если переменная
+    не задана, пуста или некорректна (тогда пишется предупреждение).
+    """
+    raw = os.environ.get("NCHECK_LOG_LEVEL", "").strip()
+    if not raw:
+        return default
+
+    named = {
+        "debug": logging.DEBUG,
+        "info": logging.INFO,
+        "warning": logging.WARNING,
+        "error": logging.ERROR,
+        "critical": logging.CRITICAL,
+    }
+    level = named.get(raw.lower())
+    if level is not None:
+        return level
+
+    try:
+        return int(raw)
+    except ValueError:
+        logger.warning(
+            "NCHECK_LOG_LEVEL имеет некорректное значение %r — "
+            "используется уровень по умолчанию", raw,
+        )
+        return default
+
+
 def _apply_env(cfg):
     """Применяет переменные окружения к конфигурации."""
     mapping = {
@@ -253,6 +320,10 @@ def _apply_env(cfg):
         try:
             value = caster(raw_value)
         except Exception as e:
+            logger.error(
+                "Переменная окружения %s имеет некорректное значение: %r",
+                env_name, raw_value,
+            )
             raise ValueError(
                 f"Переменная окружения {env_name} имеет некорректное значение: {raw_value!r}"
             ) from e
@@ -343,6 +414,9 @@ def load_config(path=None, force=False):
             with open(cfg_path, "rb") as fh:
                 file_cfg = tomllib.load(fh)
         except Exception as e:
+            logger.error(
+                "Не удалось разобрать файл конфигурации %s: %s", cfg_path, e
+            )
             raise RuntimeError(
                 f"Не удалось разобрать файл конфигурации {cfg_path}: {e}"
             ) from e
@@ -353,6 +427,13 @@ def load_config(path=None, force=False):
         _CONFIG_PATH = None
 
     cfg = _apply_env(cfg)
+
+    if logger.isEnabledFor(logging.DEBUG):
+        logger.debug(
+            "Конфигурация загружена: файл %s; активные значения: %s",
+            _CONFIG_PATH or "отсутствует (дефолты + окружение)",
+            _masked_summary(cfg),
+        )
 
     _CONFIG = cfg
     return cfg

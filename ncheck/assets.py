@@ -7,8 +7,12 @@ NetworkCheck — активы.
 инвентарный номер, кабинет, ответственное лицо, категория, статус и т.д.
 """
 
-from ncheck.db import now_iso
+import logging
 import re
+
+from ncheck.db import now_iso
+
+logger = logging.getLogger(__name__)
 
 _MAC_RE = re.compile(r"^([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$")
 _IP_RE = re.compile(r"^\d{1,3}(\.\d{1,3}){3}$")
@@ -61,14 +65,18 @@ def find_device(conn, target):
     target = str(target).strip()
 
     if not target:
+        logger.debug("Поиск устройства: пустой запрос — пропущен")
         return None
 
     # Поиск по id
     if target.isdigit():
-        return conn.execute(
+        row = conn.execute(
             "SELECT * FROM devices WHERE id = ?",
             (int(target),),
         ).fetchone()
+        logger.debug("Поиск устройства по id %s: %s", target,
+                     "найден" if row else "не найден")
+        return row
 
     # Поиск по MAC
     mac_candidate = target.upper().replace("-", ":")
@@ -87,7 +95,11 @@ def find_device(conn, target):
         ).fetchone()
 
         if row:
+            logger.debug("Поиск устройства по MAC %s: найден (id=%s)",
+                         mac_candidate, row["id"])
             return row
+        logger.debug("Поиск устройства по MAC %s: совпадений нет",
+                     mac_candidate)
 
     # Поиск по IP
     if _IP_RE.match(target):
@@ -103,10 +115,14 @@ def find_device(conn, target):
         ).fetchone()
 
         if row:
+            logger.debug("Поиск устройства по IP %s: найден (id=%s)",
+                         target, row["id"])
             return row
+        logger.debug("Поиск устройства по IP %s: совпадений нет",
+                     target)
 
     # Поиск по имени хоста или friendly_name
-    return conn.execute(
+    row = conn.execute(
         """
         SELECT *
         FROM devices
@@ -118,11 +134,14 @@ def find_device(conn, target):
         """,
         (target, target, target),
     ).fetchone()
+    logger.debug("Поиск устройства по имени %r: %s", target,
+                 "найден" if row else "не найден")
+    return row
 
 
 def get_asset(conn, device_id):
     """Возвращает устройство + актив одной записью."""
-    return conn.execute(
+    row = conn.execute(
         """
         SELECT
             d.id,
@@ -159,6 +178,9 @@ def get_asset(conn, device_id):
         """,
         (device_id,),
     ).fetchone()
+    if row is None:
+        logger.debug("Актив: устройство %s в БД не найдено", device_id)
+    return row
 
 
 def set_asset(conn, device_id, fields):
@@ -168,11 +190,14 @@ def set_asset(conn, device_id, fields):
     Значение "" очищает поле.
     """
     if not fields:
+        logger.debug("Актив устройства %s: обновление пропущено (пустой набор полей)", device_id)
         return False
 
     bad_fields = set(fields) - set(ASSET_FIELDS)
 
     if bad_fields:
+        logger.warning("Актив устройства %s: неизвестные поля: %s",
+                       device_id, ", ".join(sorted(bad_fields)))
         raise ValueError(
             f"Неизвестные поля актива: {', '.join(sorted(bad_fields))}"
         )
@@ -212,6 +237,8 @@ def set_asset(conn, device_id, fields):
 
     conn.execute(sql, params)
     conn.commit()
+    logger.info("Актив устройства %s обновлён: поля [%s]", device_id,
+                ", ".join(sorted(fields)))
 
     return True
 
@@ -302,7 +329,16 @@ def list_assets(
             d.last_seen DESC
     """
 
-    return conn.execute(sql, params).fetchall()
+    rows = conn.execute(sql, params).fetchall()
+    filters = {
+        "search": search, "status": status, "location": location,
+        "responsible": responsible, "category": category,
+        "unregistered": unregistered,
+    }
+    active_filters = {k: v for k, v in filters.items() if v}
+    logger.debug("Список активов: фильтры %s, строк %d",
+                 active_filters or "нет", len(rows))
+    return rows
 
 
 # ---------- Быстрая самопроверка ----------

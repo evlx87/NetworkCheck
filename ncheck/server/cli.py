@@ -4,6 +4,7 @@
 
 import argparse
 import logging
+import os
 import sys
 
 from ncheck import __version__
@@ -136,14 +137,35 @@ def _use_waitress():
         return False
 
 
+def _server_log_file():
+    """Путь лог-файла сервера: storage.logs_dir/server.log.
+
+    Секреты в лог не пишутся; при недоступности директории возвращает
+    None — тогда работаем только с консолью.
+    """
+    logs_dir = settings.get("storage.logs_dir")
+    os.makedirs(logs_dir, exist_ok=True)
+    return os.path.join(logs_dir, "server.log")
+
+
 def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
-    configure_logging(level=logging.INFO)
+    try:
+        log_file = _server_log_file()
+    except OSError:
+        log_file = None
+    try:
+        configure_logging(level=logging.INFO, log_file=log_file)
+    except OSError:
+        # Файл логов не открылся — не ломаем запуск, работаем без файла.
+        configure_logging(level=logging.INFO)
     logger = logging.getLogger(__name__)
 
     if args.command == "init-db":
         store.init_server_db()
+        logger.info("Схема БД инициализирована: %s",
+                    settings.get("storage.database"))
         print(f"[+] Схема БД готова: {settings.get('storage.database')}")
         return 0
 
@@ -184,7 +206,11 @@ def main(argv=None):
             try:
                 sender(event, subject, text)
                 delivered.append(channel)
+                logger.info("Тестовое событие доставлено через канал %s",
+                            channel)
             except Exception as exc:
+                logger.error("Тестовое событие не доставлено (канал %s): %s",
+                             channel, exc)
                 print(f"[!] Канал {channel}: {exc}")
         if delivered:
             print(f"[+] Тестовое событие доставлено: {', '.join(delivered)}")
@@ -351,6 +377,7 @@ def main(argv=None):
                 )
                 results.append((subnet, snapshot))
         except Exception as exc:
+            logger.exception("Скан завершился ошибкой: %s", exc)
             print(f"[!] Ошибка сканирования: {exc}", file=sys.stderr)
             return 1
         for subnet, snapshot in results:
@@ -398,6 +425,17 @@ def main(argv=None):
         else:
             print("[i] Фоновый сетевой скан отключён")
         ssl_context = (args.cert, args.key) if args.cert else None
+        scan_state = (
+            f"каждые {settings.get('server.scan_interval_seconds')} с"
+            if scheduler is not None else "отключён"
+        )
+        logger.info(
+            "Старт сервера NetworkCheck %s: адрес %s://%s:%s, SQLite: %s, "
+            "TLS: %s, фоновый скан: %s",
+            __version__, scheme, args.host, args.port,
+            settings.get("storage.database"),
+            "включён" if args.cert else "выключен", scan_state,
+        )
         # 4.4 WSGI: вместо app.run (встроенный сервер разработки) —
         # waitress в проде. app.run оставлен только для локальной отладки.
         if _use_waitress():
@@ -415,8 +453,10 @@ def main(argv=None):
                         ssl_context=ssl_context)
             except KeyboardInterrupt:
                 pass
+        logger.info("Остановка сервера: приём запросов завершён")
         if scheduler is not None:
             scheduler.stop()
+            logger.info("Фоновый планировщик остановлен")
         return 0
 
     parser.print_help()

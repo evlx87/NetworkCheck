@@ -17,11 +17,14 @@
 """
 
 import hashlib
+import logging
 import secrets
 from datetime import timedelta
 
 from ncheck.timeutil import iso_utc, parse_time, utc_now
 
+
+logger = logging.getLogger(__name__)
 
 # Упорядоченные уровни ролей: чем больше число, тем шире доступ.
 ROLE_LEVELS = {
@@ -89,6 +92,7 @@ def create_api_key(conn, role="viewer", label="", ttl_days=None, now=None):
     срок жизни в днях (None — бессрочный ключ).
     """
     if role not in ROLE_LEVELS:
+        logger.warning("Выпуск API-ключа отклонён: неизвестная роль %r", role)
         raise AuthError(
             f"Роль должна быть одной из: {', '.join(ROLES)}"
         )
@@ -100,7 +104,7 @@ def create_api_key(conn, role="viewer", label="", ttl_days=None, now=None):
         expires_at = iso_utc(now_dt + timedelta(days=int(ttl_days)))
 
     raw_key = API_KEY_PREFIX + secrets.token_urlsafe(32)
-    conn.execute(
+    cur = conn.execute(
         """
         INSERT INTO api_keys (
             key_hash, label, role, created_at, expires_at
@@ -115,6 +119,11 @@ def create_api_key(conn, role="viewer", label="", ttl_days=None, now=None):
         ),
     )
     conn.commit()
+    logger.info(
+        "Выпущен API-ключ: id=%s, роль=%s, метка=%s, действует до=%s",
+        cur.lastrowid, role, str(label or "").strip()[:128] or "—",
+        expires_at or "бессрочно",
+    )
     record_audit(
         conn,
         actor="cli",
@@ -131,27 +140,45 @@ def authenticate_api_key(conn, raw_key, now=None):
     Успешная проверка обновляет ``last_used_at``.
     """
     if not isinstance(raw_key, str) or not raw_key.strip():
+        logger.debug("Аутентификация отклонена: ключ не передан")
         return None
     row = conn.execute(
         "SELECT * FROM api_keys WHERE key_hash = ?",
         (_key_hash(raw_key.strip()),),
     ).fetchone()
     if row is None:
+        logger.warning("Аутентификация отклонена: неизвестный API-ключ")
         return None
     now_dt = parse_time(now) if now is not None else utc_now()
     if row["revoked_at"]:
+        logger.warning(
+            "Аутентификация отклонена: отозванный API-ключ id=%s "
+            "(метка=%s)", row["id"], row["label"] or "—",
+        )
         return None
     if row["expires_at"]:
         try:
             if parse_time(row["expires_at"]) <= now_dt:
+                logger.warning(
+                    "Аутентификация отклонена: истёкший API-ключ id=%s "
+                    "(срок до %s)", row["id"], row["expires_at"],
+                )
                 return None
         except (TypeError, ValueError):
+            logger.warning(
+                "Аутентификация отклонена: некорректный срок действия "
+                "API-ключа id=%s (%r)", row["id"], row["expires_at"],
+            )
             return None
     conn.execute(
         "UPDATE api_keys SET last_used_at = ? WHERE id = ?",
         (iso_utc(now_dt), row["id"]),
     )
     conn.commit()
+    logger.debug(
+        "API-ключ принят: id=%s, роль=%s, метка=%s",
+        row["id"], row["role"], row["label"] or "—",
+    )
     return row
 
 
@@ -167,9 +194,12 @@ def revoke_api_key(conn, key_id, now=None):
     )
     conn.commit()
     if cur.rowcount == 1:
+        logger.info("Отозван API-ключ: id=%s", int(key_id))
         record_audit(conn, actor="cli", action="api_key_revoked",
                      details=f"id={int(key_id)}")
         return True
+    logger.warning("Отзыв API-ключа: id=%s не найден или уже отозван",
+                   int(key_id))
     return False
 
 
@@ -221,6 +251,10 @@ def prune_audit(conn, retention_days, now=None):
         "DELETE FROM audit_log WHERE created_at < ?", (cutoff,)
     )
     conn.commit()
+    logger.info(
+        "Очистка журнала аудита: удалено %s записей старше %s дней",
+        cur.rowcount, int(retention_days),
+    )
     return cur.rowcount
 
 

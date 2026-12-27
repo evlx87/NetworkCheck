@@ -69,6 +69,7 @@ def diagnose_environment(subnet=None, interface=None):
     logger.info("")
     logger.info("  Локальные интерфейсы:")
     interfaces = get_local_interfaces()
+    logger.debug("Перечислено локальных интерфейсов: %d", len(interfaces))
     detection_ok = bool(interfaces)
     if not detection_ok:
         logger.warning("Перечисление интерфейсов не удалось — "
@@ -105,7 +106,8 @@ def diagnose_environment(subnet=None, interface=None):
         try:
             net = IPv4Network(subnet, strict=False)
             probe_ip = str(list(net.hosts())[0])
-        except Exception:
+        except Exception as e:
+            logger.warning("Подсеть %s не разобрана для ARP-теста: %s", subnet, e)
             probe_ip = None
         if probe_ip:
             logger.info("")

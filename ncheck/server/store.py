@@ -9,7 +9,9 @@ user_version, общей для всего файла базы.
 
 import hashlib
 import json
+import logging
 import secrets
+import time
 from datetime import timedelta
 
 from ncheck import __version__, db
@@ -22,6 +24,11 @@ from ncheck.config import STATUS_OCCUPIED
 from ncheck.server import auth
 from ncheck.timeutil import iso_utc, parse_time, utc_now
 
+
+logger = logging.getLogger(__name__)
+
+# Порог «тяжёлого» запроса к БД: дольше — WARNING (журнал аномалий).
+_SLOW_QUERY_MS = 500.0
 
 SERVER_SCHEMA = """
 CREATE TABLE IF NOT EXISTS agents (
@@ -123,6 +130,7 @@ def server_schema_version(conn):
             "SELECT version FROM schema_meta WHERE key = 'server'"
         ).fetchone()
     except Exception:
+        logger.debug("Версия серверной схемы недоступна (новая база)")
         return 0
     return int(row["version"]) if row else 0
 
@@ -146,6 +154,10 @@ def migrate_server_schema(conn, db_path=None, backup=True):
     current = server_schema_version(conn)
 
     if current > SERVER_SCHEMA_VERSION:
+        logger.critical(
+            "Серверная схема новее программы: v%s > v%s — запуститься "
+            "невозможно", current, SERVER_SCHEMA_VERSION,
+        )
         raise db.SchemaVersionError(
             "Серверная схема новее программы: "
             f"{current} > {SERVER_SCHEMA_VERSION}. Обновите NetworkCheck."
@@ -161,6 +173,7 @@ def migrate_server_schema(conn, db_path=None, backup=True):
     # файла терять нечего.
     if backup and _has_server_tables(conn):
         conn.commit()
+        logger.info("Резервное копирование БД перед миграцией схемы")
         db.backup_database(conn, db_path, label=f"server-v{current}")
 
     applied = []
@@ -175,8 +188,10 @@ def migrate_server_schema(conn, db_path=None, backup=True):
             "COMMIT;",
         ))
         try:
+            logger.info("Применяется серверная миграция v%s", version)
             conn.executescript(script)
         except Exception:
+            logger.exception("Сбой серверной миграции v%s", version)
             if conn.in_transaction:
                 conn.rollback()
             raise
@@ -208,6 +223,11 @@ def init_server_db(db_path=None):
         conn.commit()
     finally:
         conn.close()
+    logger.info(
+        "Серверная схема готова: клиентские миграции %s, серверные %s",
+        client_applied or "без изменений",
+        server_applied or "без изменений",
+    )
     return {"client": client_applied, "server": server_applied}
 
 
@@ -247,6 +267,12 @@ def create_enrollment_token(conn, label="", ttl_minutes=60, max_uses=1,
         ),
     )
     conn.commit()
+    logger.info(
+        "Создан токен регистрации: метка=%s, срок=%s мин, лимит=%s, "
+        "действует до=%s",
+        str(label or "").strip()[:128] or "—", ttl_minutes, max_uses,
+        iso_utc(expires_dt),
+    )
     return raw_token, iso_utc(expires_dt)
 
 
@@ -266,9 +292,12 @@ def revoke_enrollment_token(conn, token_id, now=None):
     )
     conn.commit()
     if cur.rowcount == 1:
+        logger.info("Отозван токен регистрации: id=%s", int(token_id))
         auth.record_audit(conn, actor="cli", action="enroll_token_revoked",
                           details=f"id={int(token_id)}")
         return True
+    logger.warning("Отзыв токена регистрации: id=%s не найден или уже "
+                   "отозван", int(token_id))
     return False
 
 
@@ -370,12 +399,19 @@ def enroll_agent(conn, enrollment_token, name="", remote_ip="", now=None,
                     token_expires_at,
                 ),
             )
-    except EnrollmentError:
+    except EnrollmentError as exc:
+        logger.warning("Регистрация агента отклонена: %s", exc)
         raise
     except Exception:
         conn.rollback()
+        logger.exception("Ошибка БД при регистрации агента (IP=%s)",
+                         remote_ip or "?")
         raise
 
+    logger.debug(
+        "Агент сохранён в БД: agent_id=%s, имя=%s, IP=%s",
+        agent_id, str(name or "").strip()[:255] or "—", remote_ip or "?",
+    )
     return {
         "agent_id": agent_id,
         "agent_token": agent_token,
@@ -389,22 +425,38 @@ def authenticate_agent(conn, token, now=None):
     None для неизвестного, отозванного и истёкшего токена (этап 4.2).
     """
     if not isinstance(token, str) or not token:
+        logger.debug("Аутентификация агента: токен не передан")
         return None
     row = conn.execute(
         "SELECT * FROM agents WHERE token_hash = ?",
         (_token_hash(token),),
     ).fetchone()
     if row is None:
+        logger.debug("Аутентификация агента: неизвестный токен")
         return None
     now_dt = parse_time(now) if now is not None else utc_now()
     if row["revoked_at"]:
+        logger.warning(
+            "Аутентификация агента отклонена: токен отозван "
+            "(agent_id=%s)", row["agent_id"],
+        )
         return None
     if row["token_expires_at"]:
         try:
             if parse_time(row["token_expires_at"]) <= now_dt:
+                logger.warning(
+                    "Аутентификация агента отклонена: токен истёк "
+                    "(agent_id=%s, срок до %s)",
+                    row["agent_id"], row["token_expires_at"],
+                )
                 return None
         except (TypeError, ValueError):
+            logger.warning(
+                "Аутентификация агента: некорректный срок токена "
+                "(agent_id=%s)", row["agent_id"],
+            )
             return None
+    logger.debug("Агент аутентифицирован: agent_id=%s", row["agent_id"])
     return row
 
 
@@ -444,6 +496,7 @@ def rotate_agent_token(conn, agent_id, now=None):
         "SELECT id FROM agents WHERE agent_id = ?", (str(agent_id),)
     ).fetchone()
     if row is None:
+        logger.warning("Ротация токена: агент не найден: %s", agent_id)
         raise ValueError(f"Агент не найден: {agent_id}")
     agent_token = "agnt_" + secrets.token_urlsafe(32)
     rotated_at = iso_utc(now_dt)
@@ -452,6 +505,7 @@ def rotate_agent_token(conn, agent_id, now=None):
         (_token_hash(agent_token), rotated_at, row["id"]),
     )
     conn.commit()
+    logger.info("Токен агента ротирован: agent_id=%s", agent_id)
     auth.record_audit(conn, actor="cli", action="agent_token_rotated",
                       details=f"agent_id={agent_id}")
     return agent_token, rotated_at
@@ -472,9 +526,11 @@ def revoke_agent(conn, agent_id, now=None):
     )
     conn.commit()
     if cur.rowcount == 1:
+        logger.info("Агент отозван: agent_id=%s", agent_id)
         auth.record_audit(conn, actor="cli", action="agent_revoked",
                           details=f"agent_id={agent_id}")
         return True
+    logger.warning("Отзыв агента: %s не найден или уже отозван", agent_id)
     return False
 
 
@@ -613,8 +669,14 @@ def record_agent_report(conn, agent, payload, remote_ip="", history_limit=100,
             )
     except Exception:
         conn.rollback()
+        logger.exception("Ошибка БД при сохранении отчёта агента %s",
+                         agent["agent_id"])
         raise
 
+    logger.debug(
+        "Отчёт агента сохранён: agent_id=%s, хост=%s, device_id=%s",
+        agent["agent_id"], hostname, device_id,
+    )
     return {
         "accepted": True,
         "agent_id": agent["agent_id"],
@@ -831,6 +893,7 @@ def query_devices(conn, status=None, q=None, sort=None,
         params.extend([needle] * len(_DEVICE_Q_COLUMNS))
     where_sql = " WHERE " + " AND ".join(conditions) if conditions else ""
 
+    started = time.perf_counter()
     total = conn.execute(
         f"SELECT COUNT(*) AS n {_DEVICE_FROM}{where_sql}", params
     ).fetchone()["n"]
@@ -843,6 +906,18 @@ def query_devices(conn, status=None, q=None, sort=None,
         rows = conn.execute(
             select_sql + " LIMIT ? OFFSET ?", params + [limit, offset]
         ).fetchall()
+    elapsed_ms = (time.perf_counter() - started) * 1000.0
+    if elapsed_ms >= _SLOW_QUERY_MS:
+        logger.warning(
+            "Тяжёлый запрос устройств: %.1f мс, всего %s строк "
+            "(фильтр status=%s, q=%s)",
+            elapsed_ms, total, status, q,
+        )
+    else:
+        logger.debug(
+            "Запрос устройств выполнен: %.1f мс, строк %s из %s",
+            elapsed_ms, len(rows), total,
+        )
     return [dict(row) for row in rows], int(total)
 
 

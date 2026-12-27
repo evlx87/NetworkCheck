@@ -74,10 +74,14 @@ def arp_scan(subnet, chunk_size=None, workers=None):
     hosts = [str(ip) for ip in network.hosts()]
     total = len(hosts)
     chunks = [hosts[i:i + chunk_size] for i in range(0, total, chunk_size)]
+    logger.info("ARP-скан %s: хостов %d, чанков %d по %d, воркеров %d",
+                network, total, len(chunks), chunk_size, workers)
     ip_to_macs = {}
     done = 0
 
     def _scan_chunk(chunk):
+        logger.debug("ARP-чанк %s…%s: адресов %d", chunk[0],
+                     chunk[-1], len(chunk))
         pkt = Ether(dst="ff:ff:ff:ff:ff:ff") / ARP(pdst=chunk)
         try:
             answered, _ = srp(pkt, timeout=chunk_timeout, verbose=False)
@@ -105,6 +109,13 @@ def arp_scan(subnet, chunk_size=None, workers=None):
 
     for ip in ip_to_macs:
         ip_to_macs[ip] = sorted(set(ip_to_macs[ip]))
+    conflict_ips = [ip for ip, macs in ip_to_macs.items()
+                    if len(macs) > 1]
+    for ip in conflict_ips:
+        logger.warning("Конфликт ARP: на %s отвечает несколько MAC: %s",
+                       ip, ", ".join(ip_to_macs[ip]))
+    logger.info("ARP-скан завершён: отвечают %d хостов, конфликтов %d",
+                len(ip_to_macs), len(conflict_ips))
     return ip_to_macs
 
 
@@ -115,6 +126,7 @@ def arp_probe_single(ip, timeout=2.0):
     macs = set()
     for _, received in answered:
         macs.add(received[ARP].hwsrc.upper())
+    logger.debug("ARP-зонд %s: уникальных MAC %d", ip, len(macs))
     return sorted(macs)
 
 
@@ -151,6 +163,8 @@ def passive_discovery(subnet, interface=None, timeout=15):
     if timeout <= 0:
         return set()
     network = IPv4Network(subnet, strict=False)
+    logger.info("Пассивное обнаружение %s: прослушивание %d с",
+                network, timeout)
     found_ips = set()
 
     def handler(pkt):
@@ -173,32 +187,40 @@ def passive_discovery(subnet, interface=None, timeout=15):
             ):
                 hit = True
             if hit:
+                if src not in found_ips:
+                    logger.debug("Пассивно замечен новый хост: %s", src)
                 found_ips.add(src)
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("Пакет в пассивном обнаружении обработать не удалось: %s", e)
 
     try:
         sniff(iface=interface, prn=handler, timeout=timeout, store=False)
     except Exception as e:
         logger.warning("Пассивное обнаружение не удалось: %s", e)
+    logger.info("Пассивное обнаружение завершено: замечено IP %d",
+                len(found_ips))
     return found_ips
 
 
 def passive_watch_ip(ip, interface=None, timeout=5):
     """Слушает трафик и возвращает True, если пакеты от IP были замечены."""
     seen = {"hit": False}
+    logger.debug("Прослушивание трафика от %s: окно %d с", ip, timeout)
 
     def handler(pkt):
         try:
             if pkt.haslayer(IP) and pkt[IP].src == ip:
                 seen["hit"] = True
-        except Exception:
-            pass
+                logger.debug("Замечен трафик от %s", ip)
+        except Exception as e:
+            logger.debug("Пакет в прослушивании %s обработать не удалось: %s", ip, e)
 
     try:
         sniff(iface=interface, prn=handler, timeout=timeout, store=False)
     except Exception as e:
         logger.warning("Пассивное прослушивание: %s", e)
+    logger.info("Прослушивание %s завершено: %s", ip,
+                "трафик замечен" if seen["hit"] else "тишина")
     return seen["hit"]
 
 
@@ -243,7 +265,8 @@ def _ndp_packet_source(pkt):
         if not is_ndp:
             return None
         return src, mac
-    except Exception:
+    except Exception as e:
+        logger.debug("Разбор IPv6-пакета не удался: %s", e)
         return None
 
 
@@ -265,6 +288,8 @@ def ndp_passive_discovery(prefix, interface=None, timeout=15):
     if timeout <= 0:
         return {}
     network = IPv6Network(prefix, strict=False)
+    logger.info("IPv6 NDP-обнаружение %s: прослушивание %d с",
+                network, timeout)
     found = {}
 
     def handler(pkt):
@@ -278,11 +303,15 @@ def ndp_passive_discovery(prefix, interface=None, timeout=15):
             return
         if address in network and src not in found:
             found[src] = mac
+            logger.debug("IPv6 NDP: замечен хост %s (MAC: %s)", src,
+                         mac or "нет")
 
     try:
         sniff(iface=interface, prn=handler, timeout=timeout, store=False)
     except Exception as e:
         logger.warning("IPv6-пассивное обнаружение не удалось: %s", e)
+    logger.info("IPv6 NDP-обнаружение завершено: хостов %d",
+                len(found))
     return found
 
 
@@ -293,12 +322,14 @@ def _scan_ports_impl(ip, ports, arguments):
     Использует по-хост-цикл (проверенно работает в mirrored WSL).
     """
     if nmap is None:
+        logger.debug("nmap недоступен — скан портов %s пропущен", ip)
         return []
     result = []
     try:
         nm = nmap.PortScanner()
         nm.scan(hosts=ip, ports=ports, arguments=arguments)
         if ip not in nm.all_hosts():
+            logger.debug("nmap не вернул данные для %s", ip)
             return result
         for proto in nm[ip].all_protocols():
             for port, info in nm[ip][proto].items():
@@ -309,9 +340,11 @@ def _scan_ports_impl(ip, ports, arguments):
                         "product": info.get("product", "") or "",
                         "version": info.get("version", "") or "",
                     })
-    except Exception:
-        pass
+    except Exception as e:
+        logger.warning("Скан портов %s не удался: %s", ip, e)
     result.sort(key=lambda x: x["port"])
+    logger.debug("Скан портов %s: открытых портов %d", ip,
+                 len(result))
     return result
 
 
@@ -352,12 +385,18 @@ def scan_ports_batch(ips, ports=None, arguments=None, max_workers=20):
 
     results = {ip: [] for ip in ips}
     workers = min(max_workers, max(1, len(ips)))
+    logger.info("Batch-скан портов: IP %d, воркеров %d",
+                len(ips), workers)
     try:
         with ThreadPoolExecutor(max_workers=workers) as ex:
             for ip, ports_found in ex.map(scan_one, ips):
                 results[ip] = ports_found
+                logger.debug("Порты %s: открытых %d", ip,
+                             len(ports_found))
     except Exception as e:
         logger.warning("Параллельный nmap: %s", e)
+    logger.info("Batch-скан портов завершён: открытых портов суммарно %d",
+                sum(len(v) for v in results.values()))
     return results
 
 
