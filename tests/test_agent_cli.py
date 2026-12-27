@@ -9,6 +9,7 @@
 import json
 import sys
 import types
+from pathlib import Path
 
 import pytest
 
@@ -21,7 +22,11 @@ def test_default_state_file_uses_platformdirs(monkeypatch):
     fake.user_config_dir = lambda app_name, appauthor=True: "/fake/config"
     monkeypatch.setitem(sys.modules, "platformdirs", fake)
 
-    assert cli.default_state_file() == "/fake/config/agent.json"
+    result = cli.default_state_file()
+    assert result.endswith("agent.json")
+    # Каталог взят из platformdirs; разделители зависят от ОС, поэтому
+    # сравниваем через Path, а не литерал со слешами.
+    assert Path(result).parent == Path("/fake/config")
 
 
 def test_default_state_file_fallback_without_platformdirs(monkeypatch):
@@ -35,10 +40,14 @@ def test_default_state_file_fallback_without_platformdirs(monkeypatch):
 
 def test_verify_value_modes():
     assert cli._verify_value() is True
-    assert cli._verify_value(ca_cert="/tmp/ca.pem") == "/tmp/ca.pem"
+    # Относительный путь проходит насквозь на любой ОС.
+    assert cli._verify_value(ca_cert="ca.pem") == "ca.pem"
+    # Абсолютный путь нормализуется под ОС, но сохраняется.
+    abs_cert = str(Path("/tmp/ca.pem"))
+    assert cli._verify_value(ca_cert=abs_cert) == abs_cert
     assert cli._verify_value(insecure=True) is False
     # insecure важнее ca_cert.
-    assert cli._verify_value(ca_cert="/tmp/ca.pem", insecure=True) is False
+    assert cli._verify_value(ca_cert="ca.pem", insecure=True) is False
 
 
 def test_collect_prints_report(monkeypatch, capsys):
@@ -129,8 +138,8 @@ def test_enroll_insecure_and_ca_cert(monkeypatch, tmp_path):
     assert cli.main(base + ["--insecure"]) == 0
     assert seen["verify"] is False
 
-    assert cli.main(base + ["--ca-cert", "/opt/ca.pem"]) == 0
-    assert seen["verify"] == "/opt/ca.pem"
+    assert cli.main(base + ["--ca-cert", "ca.pem"]) == 0
+    assert seen["verify"] == "ca.pem"
 
 
 def test_enroll_client_error(monkeypatch, capsys):

@@ -24,7 +24,8 @@ def _patch_diag(monkeypatch, *, wsl=False, root=True, interfaces=None,
     """Стабит моки всех внешних зависимостей diagnose_environment."""
     monkeypatch.setattr(diagnose, "is_wsl", lambda: wsl)
     monkeypatch.setattr(os, "name", "posix")
-    monkeypatch.setattr(os, "geteuid", lambda: 0 if root else 1000)
+    monkeypatch.setattr(os, "geteuid", lambda: 0 if root else 1000,
+                        raising=False)
 
     ifaces = [IFACE] if interfaces is None else interfaces
     monkeypatch.setattr(diagnose, "get_local_interfaces", lambda: ifaces)

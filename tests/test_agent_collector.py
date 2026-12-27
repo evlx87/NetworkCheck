@@ -402,7 +402,8 @@ def test_linux_memory_total_via_sysconf(monkeypatch):
             return 2097152
         raise ValueError(name)
 
-    monkeypatch.setattr(collector.os, "sysconf", fake_sysconf)
+    monkeypatch.setattr(collector.os, "sysconf", fake_sysconf,
+                      raising=False)
 
     assert collector._linux_memory_total() == 4096 * 2097152
 
@@ -411,7 +412,8 @@ def test_linux_memory_total_meminfo_fallback(monkeypatch):
     def broken_sysconf(name):
         raise ValueError("нет такой переменной")
 
-    monkeypatch.setattr(collector.os, "sysconf", broken_sysconf)
+    monkeypatch.setattr(collector.os, "sysconf", broken_sysconf,
+                        raising=False)
     monkeypatch.setattr(
         collector, "_read_text",
         lambda p, default="": "MemTotal:       16384344 kB\n",
@@ -424,7 +426,8 @@ def test_linux_memory_total_broken_meminfo_is_zero(monkeypatch):
     def broken_sysconf(name):
         raise OSError("недоступно")
 
-    monkeypatch.setattr(collector.os, "sysconf", broken_sysconf)
+    monkeypatch.setattr(collector.os, "sysconf", broken_sysconf,
+                        raising=False)
     monkeypatch.setattr(collector, "_read_text",
                         lambda p, default="": "MemTotal: мусор\n")
 
