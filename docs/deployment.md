@@ -176,6 +176,40 @@ ncheck-server serve --no-scheduler         # без фонового сетев�
 Конфигурация ищется в порядке: явный путь → `NCHECK_CONFIG` →
 `./config.toml` → `$CWD/config.toml` → `~/.config/ncheck/config.toml`.
 
+### Автономный планировщик (R12)
+
+Периодический скан можно вынести из процесса сервера:
+`ncheck-server scheduler` — отдельная служба/cron, которая сканирует
+под арендой в SQLite (`scheduler_leases`, серверная миграция v4). Даже
+если работают и процесс сервера (`serve` с `auto_scan = true`), и
+автономный планировщик, скан выполнит только один — второй пропускает
+тик. Конфигурация остаётся безопасной при нескольких копиях сервиса.
+
+cron (скан каждые 10 минут):
+
+```text
+*/10 * * * * cd /opt/ncheck && ncheck-server scheduler --once >> /var/log/ncheck-scheduler.log 2>&1
+```
+
+служба systemd (постоянный режим; SIGTERM — graceful-остановка):
+
+```ini
+[Unit]
+Description=NetworkCheck scan scheduler
+After=network.target
+
+[Service]
+WorkingDirectory=/opt/ncheck
+ExecStart=/opt/ncheck/.venv/bin/ncheck-server scheduler
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+```
+
+В этом случае серверу удобно задать `auto_scan = false` (или запускать
+`serve --no-scheduler`) и оставить скан планировщику.
+
 Для ARP-сканирования из-под systemd нужен `CAP_NET_RAW` (см. юнит выше);
 без root CLI-скан работает в урезанном режиме (`-sS` → `-sT`).
 

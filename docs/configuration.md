@@ -87,7 +87,7 @@
 | `port` | int | `8080` | Порт сервера |
 | `scan_interval_seconds` | int | `600` | Периодичность фонового сетевого скана |
 | `agent_stale_after_seconds` | int | `900` | Через сколько секунд без отчёта агент считается offline |
-| `auto_scan` | bool | `true` | Запускать ли фоновый сетевой скан вместе с сервером (отключается также `serve --no-scheduler`) |
+| `auto_scan` | bool | `true` | Запускать ли фоновый сетевой скан вместе с сервером (отключается также `serve --no-scheduler`); скан можно вынести в автономный планировщик `ncheck-server scheduler` (R12) |
 | `report_history_limit` | int | `100` | Сколько последних отчётов агента хранить в `agent_reports` |
 | `auth_required` | bool | `true` | Требовать API-ключ RBAC для `/api/*` (кроме `/api/health` и контура агентов); `false` — открытая модель для доверенной сети |
 | `audit_retention_days` | int | `90` | Срок хранения журнала аудита в днях; 0 — не удалять |

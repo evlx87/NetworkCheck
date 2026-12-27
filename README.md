@@ -76,7 +76,7 @@ pip install -e .
 pip install -e ".[server]"
 ```
 
-Серверный набор добавляет `Flask` (API) и `waitress` (production WSGI-сервер); фоновый скан остаётся в `ncheck-server` или через планировщик сервера. Обычный `pip install -e .` не тянет `waitress` — это осознанно: серверные зависимости не нужны на клиенте-сканере.
+Серверный набор добавляет `Flask` (API) и `waitress` (production WSGI-сервер); фоновый скан остаётся в `ncheck-server`: в процессе сервера либо автономным планировщиком `ncheck-server scheduler` (служба/cron, аренда в SQLite — R12). Обычный `pip install -e .` не тянет `waitress` — это осознанно: серверные зависимости не нужны на клиенте-сканере.
 
 Проверка установки:
 
@@ -468,6 +468,8 @@ scan_interval_seconds = 600
 # Через сколько секунд без отчёта агент считается offline.
 agent_stale_after_seconds = 900
 # Запускать ли фоновый сетевой скан вместе с сервером.
+# false — скан можно вынести в автономный планировщик
+# ncheck-server scheduler (служба/cron, аренда — R12).
 auto_scan = true
 # Сколько последних отчётов агента хранить в agent_reports.
 report_history_limit = 100
@@ -735,7 +737,7 @@ NetworkCheck/
 │   │   ├── notifications.py     # webhook/SMTP/Telegram с дедупликацией
 │   │   ├── scan_service.py      # серверный скан всех подсетей
 │   │   ├── scheduler.py         # периодический скан в том же процессе
-│   │   └── cli.py               # ncheck-server: serve/scan-once/init-db/key/token/agent/notify-test
+│   │   └── cli.py               # ncheck-server: serve/scheduler/scan-once/init-db/key/token/agent/notify-test
 │   └── agent/                   # агент сбора инвентаря и отчётов на сервер
 ├── tests/                       # pytest-набор по подсистемам (806 тестов)
 │   ├── test_regressions.py      # регрессии: конфиг, время, БД, CLI, логирование
@@ -876,5 +878,5 @@ done
 
 - покрытие тестов: цель ≥70% достигнута и перевыполнена (**99.1%**, 806 тестов; все ранее открытые пробелы закрыты — подробности в `UPDATE_PLAN.md` §2.2);
 - развивать пассивный IPv6-стек и распознавание сервисов за пределами фиксированных портов;
-- вынести планировщик сервера в отдельный сервис/cron (актуально при нескольких воркерах waitress);
+- планировщик вынесен в отдельный сервис/cron: `ncheck-server scheduler` + аренда в SQLite (закрыт риск R12);
 - выпущен тег `v2.1.0`: wheel/sdist и GitHub Release собирает release-workflow.

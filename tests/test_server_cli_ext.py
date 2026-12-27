@@ -9,12 +9,14 @@
 """
 
 import os
+import signal
+import sqlite3
 import sys
 import types
 
 import pytest
 
-from ncheck.server import cli
+from ncheck.server import cli, lease, store
 
 
 def _patch_settings(monkeypatch, tmp_path, **extra):
@@ -321,9 +323,10 @@ class _FakeScheduler:
     instances = []
 
     def __init__(self, interval_seconds=None, scan_func=None,
-                 run_immediately=False):
+                 run_immediately=False, **kwargs):
         self.started = False
         self.stopped = False
+        self.kwargs = kwargs
         _FakeScheduler.instances.append(self)
 
     def start(self):
@@ -362,8 +365,8 @@ def test_serve_http_without_scheduler(monkeypatch, tmp_path, capsys):
 
 def test_serve_https_with_scheduler_and_waitress(monkeypatch, tmp_path,
                                                  capsys):
-    _patch_settings(monkeypatch, tmp_path,
-                    **{"server.auto_scan": True})
+    db = _patch_settings(monkeypatch, tmp_path,
+                         **{"server.auto_scan": True})
     _FakeScheduler.instances.clear()
     app = _FakeApp(interrupt=False)
     monkeypatch.setattr(cli, "create_app", lambda **kwargs: app)
@@ -390,6 +393,8 @@ def test_serve_https_with_scheduler_and_waitress(monkeypatch, tmp_path,
     assert "Фоновый скан каждые" in out
     sched = _FakeScheduler.instances[0]
     assert sched.started and sched.stopped     # запущен и корректно остановлен
+    # R12: серверный планировщик работает под арендой в той же БД.
+    assert sched.kwargs["db_path"] == db
     assert served == [(app, "127.0.0.1", 9443)]
 
 
@@ -501,3 +506,151 @@ def test_main_unknown_command_prints_help_and_returns_one(monkeypatch):
 
     assert cli.main(["что-то"]) == 1
     assert stub.help_printed
+
+
+# ---------- scheduler: автономный планировщик (R12) ----------
+def test_scheduler_once_runs_single_scan(monkeypatch, tmp_path):
+    db = _patch_settings(monkeypatch, tmp_path,
+                         **{"server.scan_interval_seconds": 120})
+    seen = []
+    monkeypatch.setattr(
+        cli, "run_network_scans", lambda **kwargs: seen.append(kwargs))
+
+    assert cli.main(["scheduler", "--once"]) == 0
+    assert seen == [{"db_path": db}]
+
+    # После скана в базе осталась строка аренды владельца-процесса.
+    conn = sqlite3.connect(db)
+    try:
+        rows = conn.execute(
+            "SELECT owner FROM scheduler_leases").fetchall()
+    finally:
+        conn.close()
+    assert len(rows) == 1
+
+
+def test_scheduler_once_reports_failure(monkeypatch, tmp_path):
+    _patch_settings(monkeypatch, tmp_path)
+
+    def broken(**kwargs):
+        raise RuntimeError("скан упал")
+
+    monkeypatch.setattr(cli, "run_network_scans", broken)
+    assert cli.main(["scheduler", "--once"]) == 1
+
+
+def test_scheduler_once_skips_when_lease_held(monkeypatch, tmp_path):
+    db = _patch_settings(monkeypatch, tmp_path)
+    store.init_server_db(db)
+    lease.acquire(db, "another-process", ttl_seconds=3600)
+    seen = []
+    monkeypatch.setattr(
+        cli, "run_network_scans", lambda **kwargs: seen.append(kwargs))
+
+    # Аренду держит другой процесс: скан не запускается, код возврата 1.
+    assert cli.main(["scheduler", "--once"]) == 1
+    assert seen == []
+
+
+def test_scheduler_loop_starts_and_stops(monkeypatch, tmp_path, capsys):
+    _patch_settings(monkeypatch, tmp_path)
+
+    class _LoopScheduler:
+        instances = []
+
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+            self.started = False
+            self.stopped = False
+            self.ticks = 0
+            self.joined = False
+            _LoopScheduler.instances.append(self)
+
+        def start(self):
+            self.started = True
+
+        def is_alive(self):
+            self.ticks += 1
+            if self.ticks == 1:
+                return True  # первая проверка: поток жив — входим в цикл
+            # Вторая проверка: «пользователь нажал Ctrl+C» — цикл
+            # прерывается, finally останавливает планировщик.
+            raise KeyboardInterrupt()
+
+        def join(self, timeout=None):
+            self.joined = True
+
+        def stop(self):
+            self.stopped = True
+
+    monkeypatch.setattr(cli, "NetworkScanScheduler", _LoopScheduler)
+    assert cli.main(["scheduler"]) == 0
+
+    sched = _LoopScheduler.instances[0]
+    assert sched.started and sched.stopped
+    assert sched.joined              # join внутри цикла вызывался
+    assert sched.kwargs["db_path"].endswith("server.db")
+    assert sched.kwargs["run_immediately"] is True
+    out = capsys.readouterr().out
+    assert "автономный планировщик скана" in out
+
+
+def test_scheduler_rejects_non_positive_interval(monkeypatch, tmp_path):
+    _patch_settings(monkeypatch, tmp_path,
+                    **{"server.scan_interval_seconds": 0})
+    with pytest.raises(SystemExit) as excinfo:
+        cli.main(["scheduler", "--once"])
+    assert excinfo.value.code == 2
+
+
+def test_scheduler_interval_override(monkeypatch, tmp_path):
+    _patch_settings(monkeypatch, tmp_path,
+                    **{"server.scan_interval_seconds": 999})
+    seen = []
+
+    class _CaptureScheduler:
+        def __init__(self, **kwargs):
+            seen.append(kwargs)
+
+        def run_once(self):
+            return True
+
+    monkeypatch.setattr(cli, "NetworkScanScheduler", _CaptureScheduler)
+    assert cli.main(["scheduler", "--once", "--interval", "45"]) == 0
+    assert seen[0]["interval_seconds"] == 45
+
+
+def test_scheduler_sigterm_handler_raises(monkeypatch, tmp_path):
+    # SIGTERM (остановка systemd) подменяется на KeyboardInterrupt:
+    # проверяем зарегистрированный обработчик без реального сигнала.
+    _patch_settings(monkeypatch, tmp_path)
+    registered = {}
+
+    def fake_signal(sig, handler):
+        registered[sig] = handler
+        return None
+
+    monkeypatch.setattr(cli.signal, "signal", fake_signal)
+
+    class _InstantScheduler:
+        def __init__(self, **kwargs):
+            pass
+
+        def start(self):
+            pass
+
+        def is_alive(self):
+            return False
+
+        def join(self, timeout=None):
+            pass
+
+        def stop(self):
+            pass
+
+    monkeypatch.setattr(cli, "NetworkScanScheduler", _InstantScheduler)
+    assert cli.main(["scheduler"]) == 0
+
+    handler = registered[signal.SIGTERM]
+    with pytest.raises(KeyboardInterrupt):
+        handler(signal.SIGTERM, None)

@@ -91,10 +91,24 @@ ALTER TABLE agents ADD COLUMN token_expires_at TEXT;
 ALTER TABLE agents ADD COLUMN rotated_at TEXT;
 """
 
+# R12: аренда планировщика — взаимное исключение процессов. Когда над
+# одной базой работают несколько копий сервера или планировщика, только
+# один из них выполняет скан; остальные пропускают тик (ncheck/server/
+# lease.py). Таблица служебная: строка на имя аренды с временем жизни.
+SCHEDULER_LEASE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS scheduler_leases (
+    name TEXT PRIMARY KEY,
+    owner TEXT NOT NULL,
+    heartbeat_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+);
+"""
+
 SERVER_MIGRATIONS = (
     (1, SERVER_SCHEMA),
     (2, auth.AUTH_SCHEMA),
     (3, TOKEN_LIFETIME_SCHEMA),
+    (4, SCHEDULER_LEASE_SCHEMA),
 )
 
 # Актуальная версия серверной схемы.
