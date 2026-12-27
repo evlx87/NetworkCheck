@@ -39,17 +39,17 @@ def build():
     js = _read("dashboard.js")
     problems = []
     if "</style>" in css.lower():
-        problems.append("dashboard.css содержит </style> — блок сломается")
+        problems.append("dashboard.css contains </style> - block would break")
     if "</script>" in js.lower():
-        problems.append("dashboard.js содержит </script> — блок сломается")
+        problems.append("dashboard.js contains </script> - block would break")
     for marker in (CSS_MARKER, JS_MARKER):
         if skeleton.count(marker) != 1:
             problems.append(
-                f"в скелете маркер {marker} встречается не ровно один раз"
+                f"skeleton contains marker {marker} not exactly once"
             )
     if problems:
         raise SystemExit(
-            "Сборка дашборда невозможна:\n- " + "\n- ".join(problems)
+            "Dashboard build is impossible:\n- " + "\n- ".join(problems)
         )
     return skeleton.replace(CSS_MARKER, css).replace(JS_MARKER, js)
 
@@ -63,15 +63,15 @@ def main(argv):
         )
         if current != html:
             print(
-                "RASHEHDENE: ncheck/web/dashboard.html устарел — "
-                "запустите python scripts/build_dashboard.py",
+                "STALE: ncheck/web/dashboard.html is outdated - "
+                "run: python scripts/build_dashboard.py",
                 file=sys.stderr,
             )
             return 1
-        print("OK: ncheck/web/dashboard.html соответствует web-src/")
+        print("OK: ncheck/web/dashboard.html matches web-src/")
         return 0
     OUT_PATH.write_text(html, encoding="utf-8")
-    print(f"Собран {OUT_PATH} ({len(html.encode('utf-8'))} байт)")
+    print(f"Built {OUT_PATH} ({len(html.encode('utf-8'))} bytes)")
     return 0
 
 
