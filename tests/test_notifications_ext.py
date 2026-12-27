@@ -390,3 +390,95 @@ def test_notify_pending_events_all_channels_mocked(monkeypatch, tmp_path):
     stats = notifications.notify_pending_events(path, cfg=cfg)
     assert stats == {"events": 1, "delivered": 3, "failed": 0}
     assert {name for name, _ in sent} == {"webhook", "email", "telegram"}
+
+
+# ---------- R27: ретрай частичного сбоя по каналам ----------------------------
+
+def test_fetch_unnotified_events_requires_all_configured_channels(tmp_path):
+    """Событие выбирается, пока не доставлено по каждому настроенному каналу."""
+    path = str(tmp_path / "n.db")
+    db.init_db(path)
+    conn = db.get_connection(path)
+    try:
+        db.record_event(conn, "DEVICE_NEW", ip="10.0.0.78", dedup_hours=24)
+        conn.commit()
+        event_id = conn.execute("SELECT id FROM events").fetchone()["id"]
+
+        # Нет настроенных каналов — не выбираем ничего.
+        assert notifications.fetch_unnotified_events(conn, []) == []
+        # Ни одной доставки — событие выбирается.
+        assert len(notifications.fetch_unnotified_events(
+            conn, ["webhook", "email"])) == 1
+        # Один канал из двух доставлен — событие всё ещё нужно для повтора.
+        conn.execute(
+            "INSERT INTO notification_log (event_id, channel, sent_at) "
+            "VALUES (?, 'webhook', ?)",
+            (event_id, "2026-01-01T00:00:00+00:00"),
+        )
+        conn.commit()
+        assert len(notifications.fetch_unnotified_events(
+            conn, ["webhook", "email"])) == 1
+        # Оба канала доставлены — событие больше не выбирается.
+        conn.execute(
+            "INSERT INTO notification_log (event_id, channel, sent_at) "
+            "VALUES (?, 'email', ?)",
+            (event_id, "2026-01-01T00:00:00+00:00"),
+        )
+        conn.commit()
+        assert notifications.fetch_unnotified_events(
+            conn, ["webhook", "email"]) == []
+    finally:
+        conn.close()
+
+
+def test_notify_pending_events_partial_failure_retries_failed_channel(
+    monkeypatch, tmp_path
+):
+    """webhook доставил, email упал: повтор трогает только email (R27)."""
+    webhook_calls = []
+    monkeypatch.setattr(
+        notifications, "send_webhook",
+        lambda url, payload, timeout=10.0: webhook_calls.append(url),
+    )
+
+    def broken_email(cfg, subject, text):
+        raise RuntimeError("smtp недоступен")
+
+    monkeypatch.setattr(notifications, "send_email", broken_email)
+
+    path = str(tmp_path / "n.db")
+    db.init_db(path)
+    conn = db.get_connection(path)
+    try:
+        db.record_event(conn, "DEVICE_NEW", ip="10.0.0.79", dedup_hours=24)
+        conn.commit()
+    finally:
+        conn.close()
+
+    cfg = make_cfg(
+        webhook_url="http://example.com/hook",
+        smtp_host="smtp.example.com", smtp_from="f@x", smtp_to="t@x",
+    )
+
+    # Первый запуск: webhook доставлен, email упал.
+    stats = notifications.notify_pending_events(path, cfg=cfg)
+    assert stats == {"events": 1, "delivered": 1, "failed": 1}
+    assert webhook_calls == ["http://example.com/hook"]
+
+    # Второй запуск: событие снова видно (email не доставлен), но webhook
+    # не дублируется — повторяется только упавший канал.
+    stats = notifications.notify_pending_events(path, cfg=cfg)
+    assert stats == {"events": 1, "delivered": 0, "failed": 1}
+    assert webhook_calls == ["http://example.com/hook"]
+
+    # Email починился: событие добирается, снова только по email.
+    monkeypatch.setattr(
+        notifications, "send_email", lambda cfg, subject, text: None
+    )
+    stats = notifications.notify_pending_events(path, cfg=cfg)
+    assert stats == {"events": 1, "delivered": 1, "failed": 0}
+    assert webhook_calls == ["http://example.com/hook"]
+
+    # Все каналы доставлены — событий нет.
+    stats = notifications.notify_pending_events(path, cfg=cfg)
+    assert stats["events"] == 0

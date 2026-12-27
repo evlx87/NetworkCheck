@@ -14,7 +14,8 @@ DEVICE_ONLINE) и рассылает новые события по настро
    повторяющееся состояние не плодит записей.
 2. Доставка логируется в ``notification_log`` (UNIQUE(event_id, channel)):
    одно событие не доставляется в один канал дважды. Ошибки доставки не
-   логируются — событие будет повторено при следующем запуске.
+   логируются — при следующем запуске событие повторяется по тем каналам,
+   где доставки ещё не было (частичный сбой ретраится, R27).
 
 Модуль никогда не бросает исключений наружу: ошибки каналов логируются.
 """
@@ -253,21 +254,34 @@ def iter_channels(cfg):
     return channels
 
 
-def fetch_unnotified_events(conn, limit=200):
-    """События, ещё не доставленные ни по одному каналу."""
+def fetch_unnotified_events(conn, channels, limit=200):
+    """События, по которым есть настроенный канал без записи о доставке.
+
+    Событие считается обслуженным, когда в ``notification_log`` есть
+    запись по каждому каналу из ``channels``. При частичном сбое (один
+    канал доставил, другой упал) событие возвращается для повтора.
+    Пустой список каналов означает, что настраивать нечего: событий
+    не выбирается.
+    """
+    channels = [str(channel) for channel in channels]
+    if not channels:
+        return []
+    placeholders = ", ".join("?" for _ in channels)
     rows = conn.execute(
-        """
+        f"""
         SELECT e.id, e.created_at, e.event_type, e.device_id, e.ip,
                e.details, d.hostname, d.friendly_name
         FROM events e
         LEFT JOIN devices d ON d.id = e.device_id
-        WHERE NOT EXISTS (
-            SELECT 1 FROM notification_log l WHERE l.event_id = e.id
-        )
+        WHERE (
+            SELECT COUNT(DISTINCT l.channel)
+            FROM notification_log l
+            WHERE l.event_id = e.id AND l.channel IN ({placeholders})
+        ) < ?
         ORDER BY e.id
         LIMIT ?
         """,
-        (int(limit),),
+        (*channels, len(channels), int(limit)),
     ).fetchall()
     return [dict(row) for row in rows]
 
@@ -276,10 +290,11 @@ def notify_pending_events(db_path=None, cfg=None, limit=200):
     """Доставляет новые события и пишет доставку в notification_log.
 
     Дедупликация: одно событие доставляется в один канал не чаще одного
-    раза (UNIQUE(event_id, channel)). События типов, не попавших в
-    ``cfg["event_types"]``, пропускаются. Исключения не бросаются:
-    ошибки каналов логируются. Возвращает статистику
-    {"events", "delivered", "failed"}.
+    раза (UNIQUE(event_id, channel)); каналы, по которым событие уже
+    доставлено, пропускаются — при частичном сбое повторяются только
+    неудавшиеся (R27). События типов, не попавших в ``cfg["event_types"]``,
+    пропускаются. Исключения не бросаются: ошибки каналов логируются.
+    Возвращает статистику {"events", "delivered", "failed"}.
     """
     settings_dict = cfg if cfg is not None else get_settings()
     stats = {"events": 0, "delivered": 0, "failed": 0}
@@ -288,13 +303,23 @@ def notify_pending_events(db_path=None, cfg=None, limit=200):
 
     conn = db.get_connection(db_path)
     try:
-        events = fetch_unnotified_events(conn, limit=limit)
+        channels = [name for name, _ in iter_channels(settings_dict)]
+        events = fetch_unnotified_events(conn, channels, limit=limit)
         for event in events:
             if event["event_type"] not in settings_dict["event_types"]:
                 continue
             stats["events"] += 1
             subject, text = build_message(event)
+            delivered_channels = {
+                row["channel"]
+                for row in conn.execute(
+                    "SELECT channel FROM notification_log WHERE event_id = ?",
+                    (event["id"],),
+                )
+            }
             for channel, sender in iter_channels(settings_dict):
+                if channel in delivered_channels:
+                    continue
                 try:
                     sender(event, subject, text)
                 except Exception as exc:
