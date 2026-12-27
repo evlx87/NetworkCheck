@@ -47,3 +47,6 @@ ncheck.db
 assets.csv
 assets.json
 
+
+# Артефакт автономной сборки агента Windows
+/agent-dist/

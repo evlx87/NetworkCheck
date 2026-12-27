@@ -156,7 +156,7 @@ ncheck-server serve --cert server.pem --key server.key  # встроенный H
 ```json
 {
   "time": "2026-12-27T12:00:00+00:00",
-  "version": "2.1.1",
+  "version": "2.1.2",
   "devices": {"total": 12, "online": 10, "offline": 2, "conflict": 1},
   "agents": {"total": 3, "online": 2, "offline": 1, "pending": 0},
   "scans": {"total": 5, "last": { "...запись scan_runs...": null }}
