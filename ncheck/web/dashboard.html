@@ -145,6 +145,8 @@
   .reveal-box { margin: 0 22px 14px; padding: 12px 14px; border: 1px solid rgba(52, 211, 153, .35); background: rgba(52, 211, 153, .07); border-radius: 10px; }
   .reveal-row { display: flex; align-items: center; gap: 10px; margin: 6px 0; flex-wrap: wrap; }
   .reveal-row code { word-break: break-all; }
+  .compare-box { padding: 2px 22px 16px; display: grid; gap: 12px; }
+  .compare-box h3 { margin: 0; font-size: 13.5px; }
   .table-wrap { overflow-x: auto; }
   table { border-collapse: collapse; width: 100%; font-size: 13px; }
   th {
@@ -316,7 +318,19 @@
       </div>
     </div>
     <div class="toolbar">
+      <span class="export-group" id="compare-controls" role="group" aria-label="Сравнение сканов">
+        <select id="compare-a" class="select" aria-label="Старший скан (A)"></select>
+        <span aria-hidden="true">→</span>
+        <select id="compare-b" class="select" aria-label="Младший скан (B)"></select>
+        <button class="btn btn-export" id="compare-btn" type="button" title="Показать изменения между выбранными сканами">Сравнить</button>
+      </span>
       <div class="pager" id="scans-pager"></div>
+    </div>
+    <div id="compare-box" class="hidden compare-box">
+      <div id="compare-summary" class="small"></div>
+      <div id="compare-added"></div>
+      <div id="compare-removed"></div>
+      <div id="compare-changed"></div>
     </div>
     <div class="table-wrap">
       <table>
@@ -551,6 +565,7 @@ const state = {
   stats: null,
   audit: { items: [], total: 0, limit: 50, offset: 0, error: '' },
   tokens: { items: [], error: '' },
+  compare: { result: null, error: '' },
 };
 
 const $ = (id) => document.getElementById(id);
@@ -1001,6 +1016,139 @@ function renderScans() {
     tr.appendChild(td(el('div', '', formatDuration(scan.duration_sec))));
     body.appendChild(tr);
   });
+  populateCompareSelects();
+}
+
+// --- Сравнение сканов (направление развития дашборда) ------------------------
+const COMPARE_FIELD_NAMES = {
+  status: 'Статус', hostname: 'Имя хоста', macs: 'MAC-адреса',
+  manufacturer: 'Производитель', model: 'Модель', os: 'ОС',
+  device_type: 'Тип устройства',
+};
+const SCAN_STATUS_RU = {
+  occupied: 'занят', conflict: 'конфликт', offline: 'не в сети',
+  free: 'свободен',
+};
+
+function populateCompareSelects() {
+  const selA = $('compare-a');
+  const selB = $('compare-b');
+  [selA, selB].forEach((sel) => clear(sel));
+  state.scans.items.forEach((scan) => {
+    const label = '#' + scan.id + ' · '
+      + formatTime(scan.finished_at || scan.started_at)
+      + (scan.subnet ? ' · ' + scan.subnet : '');
+    [selA, selB].forEach((sel) => {
+      const option = el('option', '', label);
+      option.value = String(scan.id);
+      sel.appendChild(option);
+    });
+  });
+  // По умолчанию: B — самый свежий скан страницы, A — предшествующий ему.
+  const items = state.scans.items;
+  if (items.length >= 2) {
+    selB.value = String(items[0].id);
+    selA.value = String(items[1].id);
+  } else if (items.length === 1) {
+    selB.value = String(items[0].id);
+  }
+}
+
+async function compareScans() {
+  const idA = $('compare-a').value;
+  const idB = $('compare-b').value;
+  if (!idA || !idB) {
+    showError('Сравнение: выберите оба скана.');
+    return;
+  }
+  if (idA === idB) {
+    showError('Сравнение: выберите разные сканы (A и B).');
+    return;
+  }
+  try {
+    const params = new URLSearchParams();
+    params.set('a', idA);
+    params.set('b', idB);
+    const data = await getJSON('/api/scans/compare?' + params.toString());
+    state.compare.result = data;
+    state.compare.error = '';
+  } catch (error) {
+    state.compare.result = null;
+    state.compare.error = error.message || String(error);
+  }
+  renderCompare();
+}
+
+function renderCompareList(containerId, title, items, withChanges) {
+  const container = $(containerId);
+  container.appendChild(el('h3', '', title + ' — ' + items.length));
+  if (!items.length) {
+    container.appendChild(el('div', 'small', 'Нет изменений.'));
+    return;
+  }
+  const wrap = el('div', 'table-wrap');
+  const table = el('table');
+  const thead = el('thead');
+  const headRow = el('tr');
+  ['IP', 'Имя', 'MAC', 'Статус']
+    .concat(withChanges ? ['Изменения'] : [])
+    .forEach((text) => headRow.appendChild(el('th', '', text)));
+  thead.appendChild(headRow);
+  table.appendChild(thead);
+  const tbody = el('tbody');
+  items.forEach((item) => {
+    const tr = el('tr');
+    tr.appendChild(td(el('div', 'mono', item.ip || '—')));
+    tr.appendChild(td(el('div', '', item.hostname || '—')));
+    tr.appendChild(td(el('div', 'mono small', (item.macs || []).join(', ') || '—')));
+    tr.appendChild(td(badge(SCAN_STATUS_RU[item.status] || item.status)));
+    if (withChanges) {
+      const frag = document.createDocumentFragment();
+      (item.changes || []).forEach((change) => {
+        const name = COMPARE_FIELD_NAMES[change.field] || change.field;
+        const from = change.field === 'macs'
+          ? (change.from || []).join(', ') || '—'
+          : (change.from || '—');
+        const to = change.field === 'macs'
+          ? (change.to || []).join(', ') || '—'
+          : (change.to || '—');
+        frag.appendChild(el('div', 'small', name + ': ' + from + ' → ' + to));
+      });
+      tr.appendChild(td(frag));
+    }
+    tbody.appendChild(tr);
+  });
+  table.appendChild(tbody);
+  wrap.appendChild(table);
+  container.appendChild(wrap);
+}
+
+function renderCompare() {
+  ['compare-summary', 'compare-added', 'compare-removed', 'compare-changed']
+    .forEach((id) => clear($(id)));
+  const box = $('compare-box');
+  if (state.compare.error) {
+    box.classList.remove('hidden');
+    $('compare-summary').textContent =
+      'Не удалось сравнить сканы: ' + state.compare.error;
+    return;
+  }
+  const data = state.compare.result;
+  if (!data) {
+    box.classList.add('hidden');
+    return;
+  }
+  box.classList.remove('hidden');
+  const runA = data.run_a || {};
+  const runB = data.run_b || {};
+  $('compare-summary').textContent =
+    'Скан A #' + runA.id + ' (' + formatTime(runA.finished_at || runA.started_at)
+    + ', ' + (runA.subnet || '—') + ')  →  Скан B #' + runB.id + ' ('
+    + formatTime(runB.finished_at || runB.started_at) + ', '
+    + (runB.subnet || '—') + ')';
+  renderCompareList('compare-added', 'Новые в скане B', data.added || [], false);
+  renderCompareList('compare-removed', 'Исчезли в скане B', data.removed || [], false);
+  renderCompareList('compare-changed', 'Изменились', data.changed || [], true);
 }
 
 function renderEvents() {
@@ -1640,6 +1788,7 @@ function bindControls() {
   document.querySelectorAll('[data-export]').forEach((button) => {
     button.addEventListener('click', () => exportData(button.dataset.export, button.dataset.format));
   });
+  $('compare-btn').addEventListener('click', compareScans);
   $('token-create-btn').addEventListener('click', createEnrollmentToken);
   $('token-copy-btn').addEventListener('click', () => {
     const done = () => {

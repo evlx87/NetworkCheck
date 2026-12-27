@@ -286,3 +286,16 @@ def test_dashboard_tokens_tab():
     # В статическом снимке вкладка скрывается вместе с вкладкой аудита.
     static_part = text.split("function initStaticMode")[1]
     assert '[data-tab="tokens"]' in static_part
+def test_dashboard_scan_compare_controls():
+    """Сравнение сканов — часть живого шаблона дашборда.
+
+    Тест фиксирует, что вкладка «История сканов» использует новый
+    ``/api/scans/compare``: селекты A/B, кнопка и рендер результатов.
+    """
+    text = TEMPLATE_PATH.read_text(encoding="utf-8")
+    assert 'id="compare-a"' in text
+    assert 'id="compare-b"' in text
+    assert 'id="compare-btn"' in text
+    assert 'id="compare-box"' in text
+    assert "'/api/scans/compare?'" in text
+    assert "populateCompareSelects" in text

@@ -428,6 +428,29 @@ def create_app(db_path=None, stale_after_seconds=None,
         finally:
             conn.close()
 
+    @app.get("/api/scans/compare")
+    def scans_compare():
+        """Сравнение двух сканов: ``a`` — более старый, ``b`` — новее.
+
+        Источник вкладки «История сканов»: новые и исчезнувшие устройства,
+        изменения статуса/имени/MAC и других полей. Неизвестный id — 404.
+        """
+        try:
+            run_a = int(request.args.get("a") or 0)
+            run_b = int(request.args.get("b") or 0)
+        except ValueError:
+            return _error("Параметры a и b должны быть целыми id сканов", 400)
+        if run_a <= 0 or run_b <= 0:
+            return _error("Укажите оба скана: ?a=<id>&b=<id>", 400)
+        conn = connect()
+        try:
+            result = store.compare_scans(conn, run_a, run_b)
+        finally:
+            conn.close()
+        if result is None:
+            return _error("Один из сканов не найден", 404)
+        return jsonify(result)
+
     @app.get("/api/events")
     def events():
         """События (IP_CONFLICT, DEVICE_NEW, DEVICE_OFFLINE, ...) с

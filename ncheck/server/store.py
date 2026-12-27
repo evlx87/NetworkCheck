@@ -984,6 +984,108 @@ def query_scan_runs(conn, limit=20, offset=0):
     return [dict(row) for row in rows], int(total)
 
 
+def _run_summary_row(conn, run_id):
+    """Сводка одного скана (строка scan_runs по id) или None."""
+    row = conn.execute(
+        """
+        SELECT id, started_at, finished_at, subnet, mode, total_hosts,
+               online_count, offline_count, conflict_count, duration_sec
+        FROM scan_runs WHERE id = ?
+        """,
+        (run_id,),
+    ).fetchone()
+    return dict(row) if row is not None else None
+
+
+def _load_run_devices(conn, run_id):
+    """Устройства снимка как {ip: dev}; битый raw_json пропускается."""
+    rows = conn.execute(
+        "SELECT ip, raw_json FROM scan_devices WHERE run_id = ? ORDER BY id",
+        (run_id,),
+    ).fetchall()
+    devices = {}
+    for row in rows:
+        try:
+            dev = json.loads(row["raw_json"])
+        except (TypeError, ValueError):
+            continue
+        ip = str(dev.get("ip") or row["ip"] or "").strip()
+        if ip:
+            devices[ip] = dev
+    return devices
+
+
+def _ip_sort_key(ip):
+    """Ключ сортировки: IPv4 по октетам, остальное — лексикой в конец."""
+    text = str(ip or "")
+    parts = text.split(".")
+    if len(parts) == 4 and all(part.isdigit() for part in parts):
+        return (0, tuple(int(part) for part in parts), "")
+    return (1, text)
+
+
+# Поля, сравниваемые между сканами (вкладка «История сканов» дашборда).
+SCAN_COMPARE_FIELDS = ("status", "hostname", "macs", "manufacturer",
+                       "model", "os", "device_type")
+
+
+def compare_scans(conn, run_a, run_b):
+    """Сравнение двух снимков: A — более старый, B — более новый.
+
+    Возвращает сводки обоих сканов и три группы изменений: ``added``
+    (появились в B), ``removed`` (исчезли из B), ``changed`` (отличаются
+    поля из SCAN_COMPARE_FIELDS; наборы MAC сравниваются без учёта
+    порядка). None, если один из сканов не найден.
+    """
+    summary_a = _run_summary_row(conn, run_a)
+    summary_b = _run_summary_row(conn, run_b)
+    if summary_a is None or summary_b is None:
+        return None
+    devices_a = _load_run_devices(conn, run_a)
+    devices_b = _load_run_devices(conn, run_b)
+
+    def brief(dev):
+        return {
+            "ip": str(dev.get("ip") or ""),
+            "hostname": str(dev.get("hostname") or ""),
+            "macs": list(dev.get("macs") or []),
+            "status": str(dev.get("status") or ""),
+        }
+
+    ips_a, ips_b = set(devices_a), set(devices_b)
+    added = [brief(devices_b[ip])
+             for ip in sorted(ips_b - ips_a, key=_ip_sort_key)]
+    removed = [brief(devices_a[ip])
+               for ip in sorted(ips_a - ips_b, key=_ip_sort_key)]
+    changed = []
+    for ip in sorted(ips_a & ips_b, key=_ip_sort_key):
+        dev_a, dev_b = devices_a[ip], devices_b[ip]
+        fields = []
+        for field in SCAN_COMPARE_FIELDS:
+            old_val = dev_a.get(field)
+            new_val = dev_b.get(field)
+            if field == "macs":
+                if sorted(old_val or []) != sorted(new_val or []):
+                    fields.append({"field": field,
+                                   "from": list(old_val or []),
+                                   "to": list(new_val or [])})
+            elif str(old_val or "") != str(new_val or ""):
+                fields.append({"field": field,
+                               "from": str(old_val or ""),
+                               "to": str(new_val or "")})
+        if fields:
+            entry = brief(dev_b)
+            entry["changes"] = fields
+            changed.append(entry)
+    return {
+        "run_a": summary_a,
+        "run_b": summary_b,
+        "added": added,
+        "removed": removed,
+        "changed": changed,
+    }
+
+
 # --- События (этап 3.2: вкладка «События/алерты»; R24) ----------------------
 
 # Допустимые состояния ack/resolve workflow (вкладка «События» дашборда).
