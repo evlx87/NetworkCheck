@@ -190,7 +190,9 @@ def test_downgrade_syn_nt_mode(monkeypatch):
 
 
 def test_downgrade_syn_root_keeps_args(monkeypatch):
-    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    # На Windows os.name == "nt" и geteuid отсутствует — эмулируем POSIX.
+    monkeypatch.setattr(os, "name", "posix")
+    monkeypatch.setattr(os, "geteuid", lambda: 0, raising=False)
 
     class Args:
         nmap_args = "-sS -T4"
@@ -199,7 +201,9 @@ def test_downgrade_syn_root_keeps_args(monkeypatch):
 
 
 def test_downgrade_syn_non_root_without_sS(monkeypatch):
-    monkeypatch.setattr(os, "geteuid", lambda: 1000)
+    # На Windows os.name == "nt" и geteuid отсутствует — эмулируем POSIX.
+    monkeypatch.setattr(os, "name", "posix")
+    monkeypatch.setattr(os, "geteuid", lambda: 1000, raising=False)
 
     class Args:
         nmap_args = "-T4"
@@ -208,7 +212,9 @@ def test_downgrade_syn_non_root_without_sS(monkeypatch):
 
 
 def test_downgrade_syn_replaces_sS_with_sT(monkeypatch):
-    monkeypatch.setattr(os, "geteuid", lambda: 1000)
+    # На Windows os.name == "nt" и geteuid отсутствует — эмулируем POSIX.
+    monkeypatch.setattr(os, "name", "posix")
+    monkeypatch.setattr(os, "geteuid", lambda: 1000, raising=False)
 
     class Args:
         nmap_args = "-sS -T4"
