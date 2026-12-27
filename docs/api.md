@@ -93,10 +93,18 @@ ncheck-server serve --cert server.pem --key server.key  # встроенный H
 | GET | `/api/devices` | ключ, **viewer** | Устройства и активы |
 | GET | `/api/devices/<id>` | ключ, **viewer** | Карточка устройства: данные, история сканов, изменения, события |
 | GET | `/api/scans` | ключ, **viewer** | История сканирований |
+| GET | `/api/scans/compare` | ключ, **viewer** | Сравнение двух сканов (`?a=<id>&b=<id>`): новые, исчезнувшие и изменившиеся устройства |
+| GET | `/api/scans/compare/export` | ключ, **operator** | Выгрузка сравнения: CSV/XLSX/JSON (`format=`), журнал аудита |
 | GET | `/api/events` | ключ, **viewer** | Сетевые события (конфликты, новые/offline-устройства) |
 | GET | `/api/audit` | ключ, **admin** | Журнал аудита действий |
 | GET | `/api/export/devices` | ключ, **operator** | Выгрузка устройств/активов: CSV/JSON/XLSX |
 | GET | `/api/export/events` | ключ, **operator** | Выгрузка событий: CSV/JSON/XLSX |
+| GET | `/api/tokens` | ключ, **admin** | Токены регистрации агентов (метаданные без секретов) |
+| POST | `/api/tokens` | ключ, **admin** | Выпуск токена регистрации (сырой токен показывается один раз) |
+| DELETE | `/api/tokens/<id>` | ключ, **admin** | Отзыв токена регистрации |
+| GET | `/api/notifications` | ключ, **operator** | Каналы уведомлений: состояние, маскированные детали, статистика доставки |
+| POST | `/api/notifications/test` | ключ, **operator** | Тестовая доставка через настроенный канал |
+| GET | `/api/reports/download` | ключ, **operator** | Отчёт по скану: `format=html|xlsx|json|pdf` |
 | POST | `/api/events/<id>/state` | ключ, **operator** | Состояние события: `open`/`ack`/`resolved` (журнал аудита) |
 | POST | `/api/v1/agents/enroll` | токен регистрации `enr_` в теле | Регистрация агента, выдача постоянного токена |
 | POST | `/api/v1/agents/report` | токен агента `agnt_` (Bearer) | Приём отчёта агента (инвентарь) |
@@ -171,7 +179,7 @@ ncheck-server serve --cert server.pem --key server.key  # встроенный H
 ```json
 {
   "time": "2026-12-27T12:00:00+00:00",
-  "version": "2.1.2",
+  "version": "2.1.3",
   "devices": {"total": 12, "online": 10, "offline": 2, "conflict": 1},
   "agents": {"total": 3, "online": 2, "offline": 1, "pending": 0},
   "scans": {"total": 5, "last": { "...запись scan_runs...": null }}
@@ -216,6 +224,9 @@ ncheck-server serve --cert server.pem --key server.key  # встроенный H
 - **пагинации нет** — выгружаются все строки под фильтром (`limit=None`);
 - имя файла: `<devices|events>-<ГГММДД-ЧЧММСС>.<расширение>`, заголовок `Content-Disposition: attachment; filename="..."`;
 - каждая успешная выгрузка фиксируется в журнале аудита (`export_devices`/`export_events` с `details=format=...`).
+
+Сравнение сканов выгружается отдельно: `GET /api/scans/compare/export?a=<id>&b=<id>&format=csv|xlsx|json`
+(роль **operator**, аудит `export_compare_scans`). CSV — плоская таблица групп («Новое в скане B», «Исчезло из скана B», «Изменилось»); XLSX — листы «Сводка», «Новые в B», «Исчезли из B», «Изменились»; JSON — полная структура `/api/scans/compare`. Имя файла: `compare-<a>-<b>-<ГГММДД-ЧЧММСС>.<расширение>`.
 
 Форматы (`ncheck/reports.py`):
 

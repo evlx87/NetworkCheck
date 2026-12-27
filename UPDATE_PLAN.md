@@ -1,7 +1,7 @@
 # NetworkCheck — план развития
 
 > Составлено по состоянию репозитория на 2026-12-19; **актуализировано 2026-12-27** после слияния PR #1–#24 в `main`, закрытия цели по покрытию, создания документации `docs/` и закрытия риска R12 (аренда планировщика + `ncheck-server scheduler`).
-> **Все этапы 0–4 выполнены.** Версия в коде: `ncheck/__init__.py` → `2.1.2`. Все открытые риски закрыты, включая R12.
+> **Все этапы 0–4 выполнены.** Версия в коде: `ncheck/__init__.py` → `2.1.3`. Все открытые риски закрыты, включая R12.
 > Прогон тестов: `.venv/bin/python -m pytest` → **824 passed**, coverage `ncheck/` → **98.1%** (99.1% — до PR #26 с логированием); `ruff check .` → **0 замечаний** (полный набор PEP8 `E/W/F`, длина строки 100).
 > Git-репозиторий (`origin` → `git@github.com:evlx87/NetworkCheck.git`, ветка `main`). CI-пайплайн: `.github/workflows/ci.yml` (Linux 3.11–3.13 + Windows 3.12, pytest + coverage + ruff); `.github/workflows/release.yml` (по тегу `v*`: тесты, wheel/sdist, smoke, GitHub Release). Изменения идут через pull request.
 

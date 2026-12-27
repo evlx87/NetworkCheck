@@ -1,6 +1,6 @@
 # Архитектура NetworkCheck
 
-Version пакета `ncheck`: **2.1.2** (`ncheck/__init__.py`). Три точки входа объявлены в `pyproject.toml`:
+Version пакета `ncheck`: **2.1.3** (`ncheck/__init__.py`). Три точки входа объявлены в `pyproject.toml`:
 
 | Команда | Модуль | Роль |
 |---|---|---|
@@ -75,7 +75,7 @@ Version пакета `ncheck`: **2.1.2** (`ncheck/__init__.py`). Три точк
 | `ncheck/assets.py` | Активы устройств: организационные поля (инвентарный номер, кабинет, ответственный…), поиск устройства по id/IP/MAC/имени, CRUD |
 | `ncheck/admin_cli.py` | Административные команды `ncheck db init/upgrade/status/migrate/fix-time` и `ncheck assets list/show/edit/export` |
 | `ncheck/cli.py` | Интерфейс командной строки: argparse, маршрутизация (`db`/`assets` → admin_cli), диагностика, предупреждения, режим инспекции, полный скан, формирование отчётов |
-| `ncheck/web/dashboard.html` | Единый шаблон дашборда: живой режим (данные из `/api/*`) и статический снимок (данные встроены в `window.NCHECK_EMBEDDED`). Вкладки: Активы (сортировка/группировка, карточка устройства, экспорт CSV/XLSX/JSON), История сканов (сравнение двух сканов), События/алерты (workflow ack/resolve, экспорт), Агенты, Токены регистрации (выпуск/отзыв, роль admin), Уведомления (состояние каналов и тест доставки, роль operator), Отчёты (генерация отчётов по скану html/xlsx/json, роль operator), Аналитика (SVG-графики без внешних библиотек), Аудит (журнал действий API, роль admin); в шапке — выбор интервала автообновления (выкл/15с/30с/60с/5мин, localStorage) |
+| `ncheck/web/dashboard.html` | Единый шаблон дашборда — генерируемый артефакт из частей `web-src/dashboard.{html,css,js}` (сборщик `scripts/build_dashboard.py`); живой режим (данные из `/api/*`) и статический снимок (данные встроены в `window.NCHECK_EMBEDDED`). Вкладки: Активы (сортировка/группировка, карточка устройства, экспорт CSV/XLSX/JSON), История сканов (сравнение двух сканов и его выгрузка csv/xlsx/json), События/алерты (workflow ack/resolve, экспорт), Агенты, Токены регистрации (выпуск/отзыв, роль admin), Уведомления (состояние каналов и тест доставки, роль operator), Отчёты (генерация отчётов по скану html/xlsx/json/pdf, роль operator), Аналитика (SVG-графики без внешних библиотек), Аудит (журнал действий API, роль admin); в шапке — выбор интервала автообновления (выкл/15с/30с/60с/5мин, localStorage), переключатель светлой/тёмной темы |
 
 ### Сервер (`ncheck/server/`)
 
@@ -121,7 +121,7 @@ Version пакета `ncheck`: **2.1.2** (`ncheck/__init__.py`). Три точк
 ### Flask-приложение (`server/app.py`)
 
 - `create_app()` инициализирует базу (`store.init_server_db()`), чистит журнал аудита по `server.audit_retention_days` и ставит два лимитера: общий `SlidingWindowLimiter(api_rate_limit_per_minute, 60)` для `/api/*` и усиленный `SlidingWindowLimiter(enroll_attempts, enroll_window_minutes*60)` для регистрации.
-- Аутентификация (`before_request`): `/api/health` публичный; пути агентов `/api/v1/agents/*` аутентифицируются собственными токенами; остальные `/api/*` требуют `Authorization: Bearer <API-ключ>` с ролью не ниже требуемой (`/api/audit`, `/api/tokens` → admin, `/api/notifications`, `/api/reports/`, `/api/export/` → operator, иначе viewer). Неудачи пишутся в `audit_log`.
+- Аутентификация (`before_request`): `/api/health` публичный; пути агентов `/api/v1/agents/*` аутентифицируются собственными токенами; остальные `/api/*` требуют `Authorization: Bearer <API-ключ>` с ролью не ниже требуемой (`/api/audit`, `/api/tokens` → admin, `/api/notifications`, `/api/reports/`, `/api/export/`, `/api/scans/compare/export` → operator, иначе viewer). Неудачи пишутся в `audit_log`.
 - Безопасность ответов: `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, строгий CSP без `unsafe-inline` (инлайн-стиль/скрипт дашборда — одноразовый nonce), `Cache-Control`. Лимит тела запроса — 1 МБ (413 на большем отчёте агента).
 - Дашборд (`/`) отдаёт тот же файл `ncheck/web/dashboard.html`, подменяя `__CSP_NONCE__`.
 
