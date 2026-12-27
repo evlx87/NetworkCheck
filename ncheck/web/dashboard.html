@@ -220,6 +220,14 @@
       <input id="api-key-input" class="api-key" type="password" placeholder="API-ключ"
              autocomplete="off" spellcheck="false" aria-label="API-ключ сервера"
              title="API-ключ, выпущенный командой ncheck-server key create">
+      <select id="refresh-interval" class="select" aria-label="Интервал автообновления"
+              title="Интервал автообновления дашборда">
+        <option value="0">Автообновление: выкл</option>
+        <option value="15000">Каждые 15 секунд</option>
+        <option value="30000">Каждые 30 секунд</option>
+        <option value="60000">Каждые 60 секунд</option>
+        <option value="300000">Каждые 5 минут</option>
+      </select>
       <button id="refresh-btn" class="btn" type="button">Обновить</button>
     </div>
   </header>
@@ -1867,6 +1875,16 @@ function bindControls() {
     });
   });
   $('refresh-btn').addEventListener('click', () => loadAll(false));
+  const intervalSelect = $('refresh-interval');
+  if (intervalSelect) {
+    intervalSelect.value = String(getRefreshInterval());
+    intervalSelect.addEventListener('change', () => {
+      try {
+        localStorage.setItem(REFRESH_STORAGE, intervalSelect.value);
+      } catch (_) {}
+      scheduleRefresh();
+    });
+  }
   const apiKeyInput = $('api-key-input');
   if (apiKeyInput) {
     apiKeyInput.value = getApiKey();
@@ -1933,6 +1951,48 @@ function bindControls() {
   $('agent-dialog').addEventListener('click', (event) => { if (event.target === $('agent-dialog')) $('agent-dialog').close(); });
 }
 
+// --- Интервал автообновления (направление развития дашборда) ------------------
+const REFRESH_STORAGE = 'ncheck_refresh_interval_ms';
+const REFRESH_OPTIONS = [0, 15000, 30000, 60000, 300000];
+let refreshTimer = null;
+
+function getRefreshInterval() {
+  try {
+    const raw = localStorage.getItem(REFRESH_STORAGE);
+    if (raw !== null) {
+      const value = Number(raw);
+      if (Number.isFinite(value) && REFRESH_OPTIONS.includes(value)) return value;
+    }
+  } catch (_) {}
+  return 30000;
+}
+
+function refreshIntervalLabel(ms) {
+  if (!ms) return 'Автообновление выключено';
+  if (ms >= 60000 && ms % 60000 === 0) {
+    return 'Автообновление каждые ' + (ms / 60000) + ' мин';
+  }
+  return 'Автообновление каждые ' + Math.round(ms / 1000) + ' секунд';
+}
+
+function scheduleRefresh() {
+  if (refreshTimer !== null) {
+    clearInterval(refreshTimer);
+    refreshTimer = null;
+  }
+  if (STATIC_MODE) {
+    $('footer-mode').textContent = 'Статический снимок · автообновление отключено';
+    return;
+  }
+  const ms = getRefreshInterval();
+  if (!ms) {
+    $('footer-mode').textContent = refreshIntervalLabel(0);
+    return;
+  }
+  refreshTimer = setInterval(() => loadAll(true), ms);
+  $('footer-mode').textContent = refreshIntervalLabel(ms);
+}
+
 function initStaticMode() {
   const keyInput = $('api-key-input');
   if (keyInput) keyInput.classList.add('hidden');
@@ -1942,6 +2002,8 @@ function initStaticMode() {
   if (tokensTab) tokensTab.classList.add('hidden');
   const notifTab = document.querySelector('[data-tab="notifications"]');
   if (notifTab) notifTab.classList.add('hidden');
+  const intervalSelect = $('refresh-interval');
+  if (intervalSelect) intervalSelect.classList.add('hidden');
   document.querySelectorAll('.export-group').forEach((node) => node.classList.add('hidden'));
   const note = $('static-note');
   note.textContent = 'Статический снимок дашборда: сформирован из того же шаблона, что и живой интерфейс. Данные встроены в файл, API не опрашивается.';
@@ -1953,7 +2015,7 @@ function initStaticMode() {
 bindControls();
 if (STATIC_MODE) initStaticMode();
 loadAll(false);
-if (!STATIC_MODE) setInterval(() => loadAll(true), 30000);
+scheduleRefresh();
 </script>
 </body>
 </html>

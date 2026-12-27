@@ -315,3 +315,14 @@ def test_dashboard_notifications_tab():
     assert "'/api/notifications/test'" in text
     static_part = text.split("function initStaticMode")[1]
     assert '[data-tab="notifications"]' in static_part
+def test_dashboard_refresh_interval_control():
+    """Селектор интервала автообновления — часть шаблона дашборда.
+
+    Жёсткий 30-секундный интервал заменён на настраиваемый: значение
+    хранится в localStorage, таймер перепланируется без перезагрузки.
+    """
+    text = TEMPLATE_PATH.read_text(encoding="utf-8")
+    assert 'id="refresh-interval"' in text
+    assert "ncheck_refresh_interval_ms" in text
+    assert "scheduleRefresh" in text
+    assert "setInterval(() => loadAll(true), 30000)" not in text
