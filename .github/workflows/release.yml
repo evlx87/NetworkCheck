@@ -54,6 +54,9 @@ jobs:
     name: Автономный агент Windows (PyInstaller)
     needs: build
     runs-on: windows-latest
+    env:
+      # Консоль ранера — cp1252; агентские скрипты печатают по-русски.
+      PYTHONUTF8: "1"
     steps:
       - uses: actions/checkout@v4
 

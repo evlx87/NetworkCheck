@@ -41,6 +41,20 @@ APP_NAME = "ncheck-agent"
 VERSION_PLACEHOLDER = "@@VERSION@@"
 
 
+def _force_utf8() -> None:
+    """Консоль Windows по умолчанию cp1252/cp866 — русские print падают.
+
+    Переводим потоки в UTF-8 с заменяющими символами; в workflow
+    дополнительно выставляется PYTHONUTF8=1 (иначе пострадает вывод
+    дочерних процессов).
+    """
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):  # нет reconfigure — не критично
+            pass
+
+
 def _package_version() -> str:
     sys.path.insert(0, str(REPO_ROOT))
     from ncheck import __version__
@@ -125,6 +139,7 @@ def main(argv=None) -> int:
     )
     args = parser.parse_args(argv)
 
+    _force_utf8()
     version = args.version or _package_version()
     _check_requirements()
 
