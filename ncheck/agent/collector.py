@@ -214,12 +214,17 @@ def _linux_hardware_id():
 
 
 def _linux_cpu_model():
-    for line in _read_text("/proc/cpuinfo").splitlines():
-        key, _, value = line.partition(":")
-        if key.strip().lower() in ("model name", "hardware", "processor"):
-            value = value.strip()
-            if value:
-                return value
+    lines = _read_text("/proc/cpuinfo").splitlines()
+    # Приоритет значений: модель CPU важнее номера процессора — на x86
+    # первая строка /proc/cpuinfo обычно «processor : 0», и прежний
+    # однопроходный поиск возвращал «0» вместо модели.
+    for wanted in ("model name", "hardware", "processor"):
+        for line in lines:
+            key, _, value = line.partition(":")
+            if key.strip().lower() == wanted:
+                value = value.strip()
+                if value:
+                    return value
     return platform.processor() or platform.machine() or ""
 
 

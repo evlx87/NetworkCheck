@@ -8,6 +8,19 @@
 
 ### Changed
 
+- **Рост покрытия:** тесты `ncheck/agent/collector.py` — 68 тестов с моками
+  OS-вызовов (subprocess/PowerShell, `/proc`, `/sys`, `ifaddr`, socket,
+  ctypes): покрытие модуля 11% → 99%.
+
+### Fixed
+
+- **Агент (collector):** `_linux_cpu_model` на x86-Linux возвращал
+  `processor : 0` вместо модели CPU — однопроходный поиск по
+  `/proc/cpuinfo` попадал на строку «processor» первой. Теперь приоритет
+  у `model name`/`hardware`, `processor` — крайний резерв.
+
+### Changed (R10)
+
 - **R10 (конфигурация):** единственный источник дефолтов —
   `settings.DEFAULT_CONFIG`. `config.toml.example` и сниппет README
   генерируются скриптом `scripts/gen_config_example.py` (режим
