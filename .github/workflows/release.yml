@@ -34,6 +34,10 @@ jobs:
           python -m venv /tmp/wheeltest
           /tmp/wheeltest/bin/pip install --quiet dist/*.whl
           /tmp/wheeltest/bin/ncheck --version
+          # ncheck-server/ncheck-agent требуют своих extras; проверяем,
+          # что колесо корректно объявляет зависимости ролей.
+          WHEEL=$(ls dist/*.whl)
+          /tmp/wheeltest/bin/pip install --quiet "${WHEEL}[server,agent]"
           /tmp/wheeltest/bin/ncheck-server --version
           /tmp/wheeltest/bin/ncheck-agent --version
 
