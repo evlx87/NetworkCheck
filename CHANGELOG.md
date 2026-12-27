@@ -4,6 +4,17 @@
 Формат — [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/),
 версионирование — [SemVer](https://semver.org/lang/ru/).
 
+## [Не опубликовано]
+
+### Changed
+
+- **R10 (конфигурация):** единственный источник дефолтов —
+  `settings.DEFAULT_CONFIG`. `config.toml.example` и сниппет README
+  генерируются скриптом `scripts/gen_config_example.py` (режим
+  `--check` для CI); рассинхрон запрещён тестом
+  `tests/test_config_sync.py`. Литеральные дефолты в коде убраны:
+  `settings.get()` при отсутствии пути обращается к `DEFAULT_CONFIG`.
+
 ## [2.1.0] - 2026-12-26
 
 Первый релиз после серии внутренних этапов 0–4 (см. UPDATE_PLAN.md

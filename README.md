@@ -411,53 +411,132 @@ sudo .venv/bin/ncheck --check
 
 Приоритет значений: встроенные значения → `config.toml` → переменные окружения → аргументы CLI.
 
-Пример `config.toml`:
+<!-- NETWORKCHECK:CONFIG-SNIPPET:START -->
+Пример `config.toml` — синхронизирован с `settings.DEFAULT_CONFIG`
+(генератор: `scripts/gen_config_example.py`; правьте дефолты в коде
+или карту комментариев в скрипте, но не этот блок вручную):
 
 ```toml
 [scan]
+# Целевая подсеть для сканирования
 subnet = "172.30.96.0/20"
-# Список подсетей (этап 3.5): если заполнен — сканируются все по очереди,
-# данные не смешиваются; иначе используется subnet.
+# Список подсетей для сканирования (этап 3.5). Если заполнен — сканируются
+# все перечисленные сети (по отдельности, данные не смешиваются); при пустом
+# списке используется subnet. Переменная окружения: NCHECK_SUBNETS (через
+# запятую). Идентификация устройств общая: сначала по MAC, затем по IP.
 subnets = []
-# IPv6-подсети допустимы (этап 3.6): обнаружение пассивное — по
-# NDP/mDNS-трафику за passive_timeout секунд (при 0 используется 15).
+# subnets = ["172.30.96.0/20", "192.168.50.0/24"]
+# IPv6-подсети тоже допустимы (этап 3.6): обнаружение пассивное —
+# по NDP/mDNS-трафику за passive_timeout секунд; при 0 используется 15 с.
+# subnets = ["2001:db8::/64"]
+# Пассивное наблюдение в секундах.
+# 0 — отключено.
 passive_timeout = 0
+# Диапазон портов для обычного скана
 ports = "1-1000"
+# Аргументы для nmap
 nmap_args = "-T4 -sS"
+# Диапазон портов для режима инспекции --ip
 inspect_ports = "1-65535"
+# Режим обогащения: fast | normal | deep
 enrich_mode = "fast"
 
 [storage]
-history_file = "scan_history.json"        # legacy: только для миграции в SQLite
-known_devices_file = "known_devices.json" # legacy: только для миграции в SQLite
+# Файл истории сканирований
+# (legacy: только для миграции в SQLite)
+history_file = "scan_history.json"
+# Файл известных устройств
+# (legacy: только для миграции в SQLite)
+known_devices_file = "known_devices.json"
+# Каталог журналов
 logs_dir = "logs"
+# Файл базы данных SQLite — единый источник истины
 database = "ncheck.db"
 
 [reports]
+# Отчёт Excel по умолчанию
 default_excel = "network_report.xlsx"
 
+[server]
+# Адрес и порт встроенного HTTP-сервера.
+# 127.0.0.1 — только локально; 0.0.0.0 — принимать агентов из сети.
+host = "127.0.0.1"
+port = 8080
+# Периодичность фонового сетевого скана сервера, секунды.
+scan_interval_seconds = 600
+# Через сколько секунд без отчёта агент считается offline.
+agent_stale_after_seconds = 900
+# Запускать ли фоновый сетевой скан вместе с сервером.
+auto_scan = true
+# Сколько последних отчётов агента хранить в agent_reports.
+report_history_limit = 100
+# Требовать ли API-ключ (RBAC) для чтения /api/* (этап 4.1).
+# Ключи выпускаются командой ncheck-server key create; дашборд
+# спрашивает ключ в поле сверху (хранит в localStorage браузера).
+# Токены агентов (/api/v1/agents/*) — отдельный контур, к ним не
+# относится. false — открытая модель, только для доверенной сети.
+auth_required = true
+# Срок хранения журнала аудита в днях: неудачные аутентификации,
+# выпуск/отзыв ключей, экспорты данных. 0 — записи не удалять.
+audit_retention_days = 90
+# Rate limiting /api/* и регистрации (этап 4.2): при превышении — 429
+# с заголовком Retry-After. Лимиты считаются по IP в рамках процесса.
+rate_limit_enabled = true
+api_rate_limit_per_minute = 300
+enroll_attempts = 10
+enroll_window_minutes = 15
+# Срок жизни постоянного токена агента в днях; 0 — бессрочно (этап 4.2).
+# Ротация и отзыв: ncheck-server agent rotate/revoke.
+agent_token_ttl_days = 0
+
 [retention]
+# Сколько дней хранить запись об устройстве, если оно не появлялось
+# в сети; более давние записи отсеиваются при чтении реестра.
 known_retention_days = 90
 
 [notifications]
+# Уведомления о сетевых событиях (этап 3.3): конфликты IP, новые
+# устройства, уход в offline. События берутся из таблицы events;
+# доставка дедуплицируется. Канал включается заполнением полей ниже.
 enabled = true
+# Типы событий, о которых уведомляем.
 events = ["IP_CONFLICT", "DEVICE_NEW", "DEVICE_OFFLINE"]
+# Окно дедупликации событий, часы: повторное то же состояние не создаёт
+# новое событие чаще, чем раз в окно.
 dedup_window_hours = 24
+# Webhook: POST JSON {"source", "subject", "text", "event"} на URL.
 webhook_url = ""
+# Таймаут вебхука, секунды.
+webhook_timeout_seconds = 10
+# E-mail через SMTP. Канал включается, если заполнены все поля.
+# smtp_to — списком через запятую.
 smtp_host = ""
+smtp_port = 587
+smtp_user = ""
+smtp_password = ""
 smtp_from = ""
 smtp_to = ""
+smtp_starttls = true
+smtp_ssl = false
+# Telegram: токен бота и chat id задаются только вместе.
 telegram_bot_token = ""
 telegram_chat_id = ""
 
 [limits]
+# Размер чанка для ARP-сканирования
 chunk_size = 64
+# Таймаут ARP-чанка, секунды
 chunk_timeout = 1.0
+# Таймаут резолвинга hostname, секунды
 hostname_timeout = 1
+# Максимум потоков для NetBIOS-резолвинга
 netbios_max_workers = 20
+# Воркеры для параллельного ARP-сканирования по чанкам (1 — последовательно)
 arp_workers = 4
+# Максимум одновременных hostlens-запросов при батч-обогащении
 enrich_max_concurrent = 32
 ```
+<!-- NETWORKCHECK:CONFIG-SNIPPET:END -->
 
 Переменные окружения:
 
@@ -785,5 +864,4 @@ done
 - поднять покрытие тестами `ncheck/` с 58% до ≥70% (приоритет: `agent/collector.py`, `enrichment.py`, `utils.py`, `diagnose.py`, `assets.py`);
 - развивать пассивный IPv6-стек и распознавание сервисов за пределами фиксированных портов;
 - вынести планировщик сервера в отдельный сервис/cron (актуально при нескольких воркерах waitress);
-- убрать дублирование дефолтов конфигурации (`settings.DEFAULT_CONFIG` / `config.toml.example` / README);
-- выпустить тег `v2.1.0` — release-workflow соберёт wheel/sdist и GitHub Release.
+- выпущен тег `v2.1.0`: wheel/sdist и GitHub Release собирает release-workflow.

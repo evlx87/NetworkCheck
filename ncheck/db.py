@@ -440,7 +440,7 @@ def record_event(conn, event_type, device_id=None, ip=None, details="",
     Возвращает id записанного события или None, если сработала дедупликация.
     """
     if dedup_hours is None:
-        dedup_hours = settings.get("notifications.dedup_window_hours", 24)
+        dedup_hours = settings.get("notifications.dedup_window_hours")
     ts = created_at or now_iso()
     if dedup_hours is not None and float(dedup_hours) > 0:
         try:
@@ -662,7 +662,7 @@ def save_snapshot_to_db(snapshot, db_path=None, mode="scan"):
     try:
         ts = snapshot.get("timestamp") or now_iso()
         devices = snapshot.get("devices", [])
-        dedup_hours = settings.get("notifications.dedup_window_hours", 24)
+        dedup_hours = settings.get("notifications.dedup_window_hours")
 
         # Предыдущий снимок нужен для событий жизненного цикла устройств
         # (DEVICE_NEW / DEVICE_OFFLINE / DEVICE_ONLINE, этап 3.3, R24).

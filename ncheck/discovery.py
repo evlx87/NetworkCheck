@@ -69,7 +69,7 @@ def arp_scan(subnet, chunk_size=None, workers=None):
         chunk_size = settings.get("limits.chunk_size")
     chunk_timeout = settings.get("limits.chunk_timeout")
     if workers is None:
-        workers = settings.get("limits.arp_workers", 1)
+        workers = settings.get("limits.arp_workers")
     network = IPv4Network(subnet, strict=False)
     hosts = [str(ip) for ip in network.hosts()]
     total = len(hosts)
