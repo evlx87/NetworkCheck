@@ -1,6 +1,6 @@
 # Развёртывание NetworkCheck
 
-Руководство по развёртыванию сервера NetworkCheck **2.1.1** и агентов
+Руководство по развёртыванию сервера NetworkCheck **2.1.2** и агентов
 инвентаризации. Описаны четыре способа установки центрального сервера
 (`ncheck-server`, Flask + waitress) и установка агента (`ncheck-agent`).
 
@@ -294,10 +294,38 @@ Workflow `.github/workflows/release.yml` срабатывает на теги `v
    и `ncheck-agent`;
 5. GitHub Release с артефактами из `dist/` и автогенерируемыми заметками.
 
-Текущий релиз — `v2.1.1`.
+Текущий релиз — `v2.1.2`.
 
 ## Установка агента
 
 Агенты ставятся отдельно на каждой целевой машине: скрипт
 `deploy/install_agent.sh` или вручную `pip install ".[agent]"`.
 Подробности — в [docs/agents.md](agents.md).
+
+### Автономная сборка для Windows (без установки Python)
+
+Начиная с релиза **v2.1.2** workflow `Release` собирает на Windows-ранере
+портативный агент `ncheck-agent-win64-<версия>.zip` (PyInstaller onedir:
+`ncheck-agent.exe` + `_internal/` + `enroll.bat`, `run-agent.bat`,
+`install-task.ps1`, README) и прикрепляет его к GitHub Release. Python на
+целевой машине устанавливать не нужно.
+
+1. Скачайте zip из [релизов](https://github.com/evlx87/NetworkCheck/releases)
+   и распакуйте каталог `ncheck-agent` (например, в `C:\ncheck-agent`).
+2. Выпустите токен регистрации на сервере и запустите `enroll.bat`, указав
+   URL сервера и токен `enr_...`.
+3. Для постоянной работы — PowerShell от администратора: `.\install-task.ps1`
+   (задача «NetworkCheck agent» от SYSTEM при каждом включении компьютера);
+   для быстрой проверки — `run-agent.bat`.
+
+Состав архива и команды — в README внутри каталога `ncheck-agent`.
+
+Сборка вручную (Windows x64, Python 3.11+):
+
+```powershell
+python -m pip install pyinstaller
+python -m pip install --no-deps dist\ncheck-<версия>-py3-none-any.whl
+python -m pip install requests platformdirs ifaddr
+python deploy\windows\build_agent.py
+# результат: agent-dist\ncheck-agent-win64-<версия>.zip
+```

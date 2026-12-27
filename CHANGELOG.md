@@ -4,6 +4,19 @@
 Формат — [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/),
 версионирование — [SemVer](https://semver.org/lang/ru/).
 
+## [2.1.2] - 2026-12-27
+
+### Added
+
+- **Автономная сборка агента Windows в релизе**: workflow `Release` собирает
+  на Windows-ранере портативный агент `ncheck-agent-win64-<версия>.zip`
+  (PyInstaller onedir: `ncheck-agent.exe` + `_internal/` + `enroll.bat`,
+  `run-agent.bat`, `install-task.ps1`, README) и прикрепляет его к GitHub
+  Release — Python на целевой машине устанавливать не нужно. Сборка —
+  `deploy/windows/build_agent.py` (работает и вручную), шаблоны —
+  `deploy/windows/agent-dist/`; инструкции — `docs/deployment.md`,
+  `docs/agents.md`.
+
 ## [2.1.1] - 2026-12-27
 
 ### Added

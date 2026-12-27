@@ -1,6 +1,6 @@
 # Модель безопасности NetworkCheck
 
-Документ описывает модель безопасности сервера NetworkCheck **2.1.1**
+Документ описывает модель безопасности сервера NetworkCheck **2.1.2**
 по фактическому коду: `ncheck/server/auth.py`, `ncheck/server/ratelimit.py`,
 `ncheck/server/app.py`, `ncheck/server/store.py`.
 

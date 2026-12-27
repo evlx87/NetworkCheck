@@ -9,7 +9,8 @@ permissions:
   contents: write
 
 jobs:
-  release:
+  # Тесты, колесо и sdist — из них собираются всё остальное.
+  build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -47,8 +48,86 @@ jobs:
           name: dist
           path: dist/
 
+  # Автономный агент Windows: PyInstaller onedir из собранного колеса,
+  # без системного Python на целевой машине.
+  windows-agent:
+    name: Автономный агент Windows (PyInstaller)
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Download wheel
+        uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+      - name: Install build tools and agent deps
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pyinstaller
+          # Версии зависимостей агента — из pyproject (extras [agent]),
+          # чтобы сборка не разъезжалась с колесом.
+          python - <<'PY' > agent-reqs.txt
+          import pathlib
+          import tomllib
+
+          data = tomllib.loads(
+              pathlib.Path("pyproject.toml").read_text(encoding="utf-8")
+          )
+          print("\n".join(data["project"]["optional-dependencies"]["agent"]))
+          PY
+          WHEEL=$(ls dist/*.whl)
+          python -m pip install --no-deps "$WHEEL"
+          python -m pip install -r agent-reqs.txt
+
+      - name: Build standalone agent
+        shell: bash
+        run: python deploy/windows/build_agent.py
+
+      - name: Smoke test packaged agent
+        shell: bash
+        run: |
+          ZIP=$(ls agent-dist/ncheck-agent-win64-*.zip)
+          python -m zipfile -e "$ZIP" smoke/
+          ./smoke/ncheck-agent/ncheck-agent.exe --version
+          ./smoke/ncheck-agent/ncheck-agent.exe collect --compact > /dev/null
+          echo "Smoke test пройден"
+
+      - name: Upload agent artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-agent
+          path: agent-dist/*.zip
+
+  # Публичный релиз: колесо, sdist и автономный агент Windows.
+  publish:
+    name: GitHub Release
+    needs: [build, windows-agent]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download dist artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+      - name: Download windows agent artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-agent
+          path: windows-agent/
+
       - name: GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/*
+          files: |
+            dist/*
+            windows-agent/*.zip
           generate_release_notes: true

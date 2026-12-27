@@ -37,7 +37,7 @@
 Excel/JSON/HTML, центральный сервер с веб-дашбордом и API (RBAC, аудит,
 rate limiting), агенты сбора инвентаря, уведомления webhook/SMTP/Telegram.
 
-- Версия: **2.1.1** (`ncheck/__init__.py`).
+- Версия: **2.1.2** (`ncheck/__init__.py`).
 - Тесты: **806** (pytest + coverage), покрытие `ncheck/` — **99.1%**.
 - Основные среды: Linux и WSL2 (mirrored networking); активный скан требует root.
 - Сканируйте только сети, на которые у вас есть разрешение.
