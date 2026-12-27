@@ -1,7 +1,7 @@
 # NetworkCheck — план развития
 
 > Составлено по состоянию репозитория на 2026-12-19; **актуализировано 2026-12-27** после слияния PR #1–#24 в `main`, закрытия цели по покрытию, создания документации `docs/` и закрытия риска R12 (аренда планировщика + `ncheck-server scheduler`).
-> **Все этапы 0–4 выполнены.** Версия в коде: `ncheck/__init__.py` → `2.1.0`. Все открытые риски закрыты, включая R12.
+> **Все этапы 0–4 выполнены.** Версия в коде: `ncheck/__init__.py` → `2.1.1`. Все открытые риски закрыты, включая R12.
 > Прогон тестов: `.venv/bin/python -m pytest` → **824 passed**, coverage `ncheck/` → **98.1%** (99.1% — до PR #26 с логированием); `ruff check .` → **0 замечаний** (полный набор PEP8 `E/W/F`, длина строки 100).
 > Git-репозиторий (`origin` → `git@github.com:evlx87/NetworkCheck.git`, ветка `main`). CI-пайплайн: `.github/workflows/ci.yml` (Linux 3.11–3.13 + Windows 3.12, pytest + coverage + ruff); `.github/workflows/release.yml` (по тегу `v*`: тесты, wheel/sdist, smoke, GitHub Release). Изменения идут через pull request.
 
@@ -105,7 +105,7 @@ subprocess, nmap, impacket, cryptography, hostlens; SQLite — во
 
 - **Активный IPv6**: сейчас только пассивное NDP/mDNS-обнаружение; активный перебор /64 невыполним, но можно развивать пассивный стек и отчёты.
 - **Распознавание сервисов** за пределами фиксированных портов (banner-grab по открытым портам, TLS-альп).
-- **Релиз `v2.1.0`**: тег `v2.1.0` стоит на `main` (после фиксов smoke-теста, PR #16–#17); `release.yml` собирает wheel/sdist и GitHub Release.
+- **Релиз `v2.1.1`**: тег `v2.1.1` на `main` (R12 + логирование + документация); `release.yml` собирает wheel/sdist и GitHub Release.
 - **Smoke-сценарий в nightly**: реальный `ncheck --no-save` в тестовом сегменте, `ncheck-server init-db` → `key create` → `serve`, `ncheck-agent enroll/run` в контейнере.
 
 ---
