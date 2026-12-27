@@ -37,6 +37,7 @@
 - [Ограничения](#ограничения)
 - [Диагностика проблем](#диагностика-проблем)
 - [Направления развития](#направления-развития)
+- [Проектная документация](docs/index.md) — справочники по подсистемам: архитектура, данные, конфигурация, API, CLI, отчёты, развёртывание, агенты, безопасность, разработка, диагностика
 
 ## Требования
 
@@ -75,7 +76,7 @@ pip install -e .
 pip install -e ".[server]"
 ```
 
-Серверный набор добавляет `waitress` (production WSGI-сервер); фоновый скан остаётся в `ncheck-server` или через планировщик сервера. Обычный `pip install -e .` не тянет `waitress` — это осознанно: серверные зависимости не нужны на клиенте-сканере.
+Серверный набор добавляет `Flask` (API) и `waitress` (production WSGI-сервер); фоновый скан остаётся в `ncheck-server` или через планировщик сервера. Обычный `pip install -e .` не тянет `waitress` — это осознанно: серверные зависимости не нужны на клиенте-сканере.
 
 Проверка установки:
 
@@ -554,6 +555,11 @@ enrich_max_concurrent = 32
 | `NCHECK_KNOWN_FILE` | `storage.known_devices_file` |
 | `NCHECK_LOGS_DIR` | `storage.logs_dir` |
 | `NCHECK_DB` | `storage.database` |
+| `NCHECK_SERVER_HOST` | `server.host` |
+| `NCHECK_SERVER_PORT` | `server.port` |
+| `NCHECK_SERVER_SCAN_INTERVAL` | `server.scan_interval_seconds` |
+| `NCHECK_SERVER_AGENT_STALE_AFTER` | `server.agent_stale_after_seconds` |
+| `NCHECK_SERVER_AUTO_SCAN` | `server.auto_scan` |
 | `NCHECK_SERVER_AUTH_REQUIRED` | `server.auth_required` |
 | `NCHECK_SERVER_AUDIT_RETENTION_DAYS` | `server.audit_retention_days` |
 | `NCHECK_SERVER_RATE_LIMIT_ENABLED` | `server.rate_limit_enabled` |
@@ -561,6 +567,8 @@ enrich_max_concurrent = 32
 | `NCHECK_SERVER_ENROLL_ATTEMPTS` | `server.enroll_attempts` |
 | `NCHECK_SERVER_ENROLL_WINDOW_MINUTES` | `server.enroll_window_minutes` |
 | `NCHECK_SERVER_AGENT_TOKEN_TTL_DAYS` | `server.agent_token_ttl_days` |
+| `NCHECK_SERVER_REPORT_HISTORY_LIMIT` | `server.report_history_limit` |
+| `NCHECK_ENROLL_TOKEN` | Токен регистрации для `ncheck-agent enroll` (читается самим агентом) |
 | `NCHECK_DEFAULT_REPORT` | `reports.default_excel` |
 | `NCHECK_RETENTION_DAYS` | `retention.known_retention_days` |
 | `NCHECK_NOTIFY_ENABLED` | `notifications.enabled` |
@@ -586,7 +594,7 @@ enrich_max_concurrent = 32
 - `reports/`, `network_report.xlsx`, `dashboard.html`, `assets.csv`, `assets.json`, `*.log`, `logs/` — результаты и журналы.
 - `config.toml` и файлы состояния исключены в `.gitignore`; не коммитьте реальные данные сети.
 
-Снимок содержит `timestamp`, `subnet`, `devices`, `online_count`, `offline_count`, `passive_count`, `total_hosts`. В `offline_devices` попадают только записи реестра из сканируемой подсети.
+Снимок содержит `timestamp`, `subnet`, `ip_version`, `devices`, `online_count`, `offline_count`, `passive_count`, `total_hosts`. В `offline_devices` попадают только записи реестра из сканируемой подсети.
 
 Все метки времени, которые записывает библиотека (`timestamp` снимка и инспекции, `last_seen`/`first_seen`, время в SQLite), — это UTC в ISO 8601 с явным смещением `+00:00` (общий модуль `ncheck/timeutil.py`: `utc_now()`, `now_iso()`, `iso_utc()`, `parse_time()`). Дашборд в браузере сам переводит их в местное время пользователя. Старые метки без пояса в файлах реестра трактуются как локальное время, а в таблице `events` — как UTC (их писала SQLite `datetime('now')`).
 
@@ -652,11 +660,14 @@ Excel — основной отчёт, создаётся всегда при о
 ```bash
 .venv/bin/ncheck db init
 .venv/bin/ncheck db status
+.venv/bin/ncheck db upgrade
 .venv/bin/ncheck db migrate --known-file known_devices.json
 .venv/bin/ncheck db fix-time
 ```
 
 `db migrate` переносит устройства из JSON-реестра в SQLite и создаёт для них пустые карточки активов. При инициализации базы (`db init` и первый скан) из legacy-файлов автоматически переносятся и история сканов, и реестр, если таблицы пусты.
+
+`db upgrade` применяет ещё не применённые миграции схемы клиентской БД, сначала сохраняя резервную копию (`*.vN.bak`).
 
 `db fix-time` переводит уже сохранённые метки времени старых БД в UTC с офсетом `+00:00`: значения без пояса в `devices`, `mac_addresses`, `assets` и `scan_runs` считаются локальным временем (так их писала прежняя версия), в `events.created_at` — UTC. Значения с `Z` или смещением нормализуются к UTC; NULL, пустые и нечитаемые значения не изменяются. Команда идемпотентна (повторный запуск печатает нулевые счётчики), выводит число обновлённых значений по таблицам и не создаёт отсутствующую БД. Рабочую БД перед миграцией стоит сохранить копией.
 
@@ -694,11 +705,13 @@ NetworkCheck/
 ├── config.toml.example          # пример конфигурации
 ├── Dockerfile, docker-compose.yml # контейнер сервера
 ├── CHANGELOG.md, LICENSE        # история версий и лицензия (MIT)
+├── docs/                        # проектная документация (индекс — docs/index.md)
 ├── ncheck/
 │   ├── __init__.py              # __version__
 │   ├── __main__.py              # python -m ncheck
-│   ├── config.py                # константы и стили Excel из настроек
-│   ├── settings.py              # TOML, env, поиск и слияние конфигурации
+│   ├── config.py                # ленивый фасад настроек (импорт без сайд-эффектов)
+│   ├── settings.py              # TOML, env, поиск и слияние конфигурации; DEFAULT_CONFIG
+│   ├── excel_styles.py          # стили Excel (вынесены из config: импорт настроек не тянет openpyxl)
 │   ├── logging_config.py        # configure_logging/reset_logging: логгер ncheck, stderr + FileHandler
 │   ├── timeutil.py              # единые UTC-функции: utc_now, now_iso, iso_utc, parse_time
 │   ├── utils.py                 # прогресс-бар, сигналы, интерфейсы, WSL
@@ -712,7 +725,7 @@ NetworkCheck/
 │   ├── reports.py               # Excel, JSON, HTML, сравнение, лист инспекции
 │   ├── db.py                    # SQLite-схема, upsert, миграция, сохранение снимка, fix-time
 │   ├── assets.py                # поиск устройств и CRUD активов
-│   ├── admin_cli.py             # команды db (init/status/migrate/fix-time)/assets
+│   ├── admin_cli.py             # команды db (init/status/migrate/upgrade/fix-time)/assets
 │   ├── cli.py                   # argparse, main(), маршрутизация команд
 │   ├── server/                  # центральный сервер: API, дашборд, планировщик
 │   │   ├── app.py               # Flask-приложение, маршруты /api/*, CSP-заголовки
@@ -722,9 +735,9 @@ NetworkCheck/
 │   │   ├── notifications.py     # webhook/SMTP/Telegram с дедупликацией
 │   │   ├── scan_service.py      # серверный скан всех подсетей
 │   │   ├── scheduler.py         # периодический скан в том же процессе
-│   │   └── cli.py               # ncheck-server: serve/init-db/key/token/agent/notify-test
+│   │   └── cli.py               # ncheck-server: serve/scan-once/init-db/key/token/agent/notify-test
 │   └── agent/                   # агент сбора инвентаря и отчётов на сервер
-├── tests/                       # pytest-набор по подсистемам (176 тестов)
+├── tests/                       # pytest-набор по подсистемам (806 тестов)
 │   ├── test_regressions.py      # регрессии: конфиг, время, БД, CLI, логирование
 │   ├── test_api.py              # пагинация/фильтры/сортировка API
 │   ├── test_auth.py             # API-ключи, RBAC, аудит (4.1)
@@ -811,7 +824,7 @@ wheel + sdist, smoke-установка wheel в чистый venv и GitHub Rel
 # Быстрая проверка синтаксиса
 .venv/bin/python -m compileall -q ncheck tests
 
-# Тесты (pytest + покрытие; сейчас 176 тестов)
+# Тесты (pytest + покрытие; сейчас 806 тестов)
 .venv/bin/python -m pytest --cov=ncheck --cov-report=term-missing
 
 # Статический анализ (нужен ruff: pip install -e ".[dev]")
@@ -861,7 +874,7 @@ done
 
 Все этапы плана (0–4) выполнены; текущее состояние и фоновые задачи — в `UPDATE_PLAN.md`. Ближайшие шаги:
 
-- покрытие тестов: цель ≥70% достигнута и перевыполнена (**99.1%**, 804 тестов; все ранее открытые пробелы закрыты — подробности в `UPDATE_PLAN.md` §2.2);
+- покрытие тестов: цель ≥70% достигнута и перевыполнена (**99.1%**, 806 тестов; все ранее открытые пробелы закрыты — подробности в `UPDATE_PLAN.md` §2.2);
 - развивать пассивный IPv6-стек и распознавание сервисов за пределами фиксированных портов;
 - вынести планировщик сервера в отдельный сервис/cron (актуально при нескольких воркерах waitress);
 - выпущен тег `v2.1.0`: wheel/sdist и GitHub Release собирает release-workflow.
