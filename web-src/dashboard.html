@@ -1,0 +1,423 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>NetworkCheck — центр мониторинга</title>
+<style nonce="__CSP_NONCE__">
+/*__DASHBOARD_CSS__*/
+</style>
+</head>
+<body>
+<div class="shell">
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo" aria-hidden="true">N</div>
+      <div>
+        <h1>NetworkCheck</h1>
+        <div class="sub">Центр мониторинга сети и инвентаризации компьютеров</div>
+      </div>
+    </div>
+    <div class="top-actions">
+      <span class="updated"><span id="status-dot" class="dot"></span><span id="updated-at">Загрузка…</span></span>
+      <input id="api-key-input" class="api-key" type="password" placeholder="API-ключ"
+             autocomplete="off" spellcheck="false" aria-label="API-ключ сервера"
+             title="API-ключ, выпущенный командой ncheck-server key create">
+      <select id="refresh-interval" class="select" aria-label="Интервал автообновления"
+              title="Интервал автообновления дашборда">
+        <option value="0">Автообновление: выкл</option>
+        <option value="15000">Каждые 15 секунд</option>
+        <option value="30000">Каждые 30 секунд</option>
+        <option value="60000">Каждые 60 секунд</option>
+        <option value="300000">Каждые 5 минут</option>
+      </select>
+      <button id="refresh-btn" class="btn" type="button">Обновить</button>
+    </div>
+  </header>
+
+  <div id="error-banner" class="banner hidden" role="alert"></div>
+  <div id="static-note" class="static-note hidden"></div>
+
+  <section class="kpi-grid" aria-label="Сводка">
+    <article class="kpi info">
+      <div class="kpi-label">Устройств в базе</div>
+      <div class="kpi-value" id="kpi-devices">—</div>
+      <div class="kpi-sub" id="kpi-devices-sub">нет данных</div>
+    </article>
+    <article class="kpi ok">
+      <div class="kpi-label">В сети сейчас</div>
+      <div class="kpi-value" id="kpi-online">—</div>
+      <div class="kpi-sub" id="kpi-online-sub">по последнему скану и агентам</div>
+    </article>
+    <article class="kpi info">
+      <div class="kpi-label">Агенты</div>
+      <div class="kpi-value" id="kpi-agents">—</div>
+      <div class="kpi-sub" id="kpi-agents-sub">нет данных</div>
+    </article>
+    <article class="kpi danger">
+      <div class="kpi-label">Конфликты IP</div>
+      <div class="kpi-value" id="kpi-conflicts">—</div>
+      <div class="kpi-sub">несколько MAC на один адрес</div>
+    </article>
+    <article class="kpi warn">
+      <div class="kpi-label">Последнее сканирование</div>
+      <div class="kpi-value small" id="kpi-last-scan">—</div>
+      <div class="kpi-sub" id="kpi-last-scan-sub">нет данных</div>
+    </article>
+  </section>
+
+  <nav class="tabs" aria-label="Разделы">
+    <button class="tab-btn active" type="button" data-tab="devices">Активы<span class="count" id="tab-count-devices"></span></button>
+    <button class="tab-btn" type="button" data-tab="scans">История сканов<span class="count" id="tab-count-scans"></span></button>
+    <button class="tab-btn" type="button" data-tab="events">События / алерты<span class="count" id="tab-count-events"></span></button>
+    <button class="tab-btn" type="button" data-tab="agents">Агенты<span class="count" id="tab-count-agents"></span></button>
+    <button class="tab-btn" type="button" data-tab="tokens">Токены регистрации</button>
+    <button class="tab-btn" type="button" data-tab="notifications">Уведомления</button>
+    <button class="tab-btn" type="button" data-tab="reports">Отчёты</button>
+    <button class="tab-btn" type="button" data-tab="stats">Аналитика</button>
+    <button class="tab-btn" type="button" data-tab="audit">Аудит</button>
+  </nav>
+
+  <section class="panel" id="tab-devices">
+    <div class="panel-head">
+      <div>
+        <h2>Активы <span id="devices-count" class="pill">0</span></h2>
+        <p>Общая база из ARP/nmap-сканов сервера и отчётов агентов. Фильтры и поиск выполняются на сервере.</p>
+      </div>
+    </div>
+    <div class="toolbar">
+      <input id="device-search" class="search" type="search" placeholder="Поиск: IP, имя, MAC, производитель, ОС…" aria-label="Поиск по устройствам">
+      <select id="device-status" class="select" aria-label="Фильтр по статусу">
+        <option value="">Все статусы</option>
+        <option value="occupied">Занят</option>
+        <option value="conflict">Конфликт</option>
+        <option value="offline">Не в сети</option>
+      </select>
+      <select id="device-sort" class="select" aria-label="Сортировка">
+        <option value="">По умолчанию</option>
+        <option value="ip">IP ↑</option>
+        <option value="-ip">IP ↓</option>
+        <option value="hostname">Имя хоста ↑</option>
+        <option value="manufacturer">Производитель ↑</option>
+        <option value="-last_seen">Последний раз ↓</option>
+      </select>
+      <select id="device-group" class="select" aria-label="Группировка">
+        <option value="">Без группировки</option>
+        <option value="status">По статусу</option>
+        <option value="subnet">По подсети</option>
+        <option value="manufacturer">По производителю</option>
+        <option value="os">По ОС</option>
+      </select>
+      <span class="export-group" role="group" aria-label="Экспорт активов">
+        <button class="btn btn-export" type="button" data-export="devices" data-format="csv" title="Выгрузить активы с текущими фильтрами (CSV)">CSV</button>
+        <button class="btn btn-export" type="button" data-export="devices" data-format="xlsx" title="Выгрузить активы с текущими фильтрами (XLSX)">XLSX</button>
+        <button class="btn btn-export" type="button" data-export="devices" data-format="json" title="Выгрузить активы с текущими фильтрами (JSON)">JSON</button>
+      </span>
+      <div class="pager" id="devices-pager"></div>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr>
+          <th>IP-адрес</th><th>Статус</th><th>Имя</th><th>Тип</th><th>Производитель / модель</th><th>ОС</th><th>MAC</th><th>Последний раз</th><th>Актив</th><th></th>
+        </tr></thead>
+        <tbody id="devices-body"><tr><td class="empty" colspan="10">Загрузка…</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="panel hidden" id="tab-scans">
+    <div class="panel-head">
+      <div>
+        <h2>История сканов <span id="scans-count" class="pill">0</span></h2>
+        <p>Запуски фонового сканера сервера: охват подсети, найденные хосты и конфликты.</p>
+      </div>
+    </div>
+    <div class="toolbar">
+      <span class="export-group" id="compare-controls" role="group" aria-label="Сравнение сканов">
+        <select id="compare-a" class="select" aria-label="Старший скан (A)"></select>
+        <span aria-hidden="true">→</span>
+        <select id="compare-b" class="select" aria-label="Младший скан (B)"></select>
+        <button class="btn btn-export" id="compare-btn" type="button" title="Показать изменения между выбранными сканами">Сравнить</button>
+      </span>
+      <div class="pager" id="scans-pager"></div>
+    </div>
+    <div id="compare-box" class="hidden compare-box">
+      <div id="compare-summary" class="small"></div>
+      <div id="compare-added"></div>
+      <div id="compare-removed"></div>
+      <div id="compare-changed"></div>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr>
+          <th>Время</th><th>Подсеть</th><th>Режим</th><th>Всего адресов</th><th>Онлайн</th><th>Не в сети</th><th>Конфликты</th><th>Длительность</th>
+        </tr></thead>
+        <tbody id="scans-body"><tr><td class="empty" colspan="8">Загрузка…</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="panel hidden" id="tab-events">
+    <div class="panel-head">
+      <div>
+        <h2>События / алерты <span id="events-count" class="pill">0</span></h2>
+        <p>Конфликты IP, новые устройства и уход в offline из таблицы events. По этим событиям отправляются уведомления (настройки — [notifications] в config.toml).</p>
+      </div>
+    </div>
+    <div class="toolbar">
+      <select id="event-type" class="select" aria-label="Фильтр по типу события">
+        <option value="">Все типы</option>
+        <option value="IP_CONFLICT">Конфликт IP</option>
+        <option value="DEVICE_NEW">Новое устройство</option>
+        <option value="DEVICE_OFFLINE">Ушло из сети</option>
+        <option value="DEVICE_ONLINE">Вернулось в сеть</option>
+        <option value="CHANGE">Изменение</option>
+      </select>
+      <select id="event-state" class="select" aria-label="Фильтр по состоянию">
+        <option value="">Все состояния</option>
+        <option value="open">Открытые</option>
+        <option value="ack">Принятые</option>
+        <option value="resolved">Восстановленные</option>
+      </select>
+      <span class="export-group" role="group" aria-label="Экспорт событий">
+        <button class="btn btn-export" type="button" data-export="events" data-format="csv" title="Выгрузить события с текущим фильтром (CSV)">CSV</button>
+        <button class="btn btn-export" type="button" data-export="events" data-format="xlsx" title="Выгрузить события с текущим фильтром (XLSX)">XLSX</button>
+        <button class="btn btn-export" type="button" data-export="events" data-format="json" title="Выгрузить события с текущим фильтром (JSON)">JSON</button>
+      </span>
+      <div class="pager" id="events-pager"></div>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr>
+          <th>Время</th><th>Тип</th><th>IP</th><th>Устройство</th><th>Детали</th><th>Состояние</th><th></th>
+        </tr></thead>
+        <tbody id="events-body"><tr><td class="empty" colspan="7">Загрузка…</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="panel hidden" id="tab-agents">
+    <div class="panel-head">
+      <div>
+        <h2>Агенты <span id="agents-count" class="pill">0</span></h2>
+        <p>Инвентарь, присланный Linux/Windows-агентами. Отображается последний полученный отчёт; статус «онлайн» зависит от давности связи.</p>
+      </div>
+    </div>
+    <div class="toolbar">
+      <input id="agent-search" class="search" type="search" placeholder="Поиск: имя, домен, ОС, IP, MAC…" aria-label="Поиск по агентам">
+      <select id="agent-status" class="select" aria-label="Фильтр по статусу агента">
+        <option value="">Все статусы</option>
+        <option value="online">Онлайн</option>
+        <option value="offline">Нет связи</option>
+        <option value="pending">Ожидают отчёт</option>
+      </select>
+      <div class="pager" id="agents-pager"></div>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr>
+          <th>Компьютер</th><th>Домен</th><th>ОС</th><th>Сеть</th><th>CPU / RAM</th><th>Последний отчёт</th><th>Статус</th><th></th>
+        </tr></thead>
+        <tbody id="agents-body"><tr><td class="empty" colspan="8">Загрузка…</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="panel hidden" id="tab-tokens">
+    <div class="panel-head">
+      <div>
+        <h2>Токены регистрации агентов</h2>
+        <p>Одноразовые или многоразовые токены для <span class="mono">ncheck-agent enroll</span>. Требует API-ключ с ролью admin; сырой токен показывается только один раз при выпуске.</p>
+      </div>
+    </div>
+    <div class="toolbar token-form">
+      <input id="token-label" class="search" type="text" placeholder="Метка: например, ноутбук-Ивана" aria-label="Метка токена">
+      <label class="small" for="token-ttl">Срок, мин:&nbsp;<input id="token-ttl" class="select" type="number" min="1" max="525600" value="60"></label>
+      <label class="small" for="token-uses">Использований:&nbsp;<input id="token-uses" class="select" type="number" min="1" max="10000" value="1"></label>
+      <button class="btn btn-export" id="token-create-btn" type="button">Выпустить токен</button>
+    </div>
+    <div id="token-reveal" class="hidden reveal-box">
+      <div class="small">Новый токен регистрации — показан только один раз, скопируйте его сейчас:</div>
+      <div class="reveal-row">
+        <code id="token-reveal-value" class="mono"></code>
+        <button class="btn btn-link" id="token-copy-btn" type="button">Скопировать</button>
+      </div>
+      <div class="small" id="token-reveal-hint"></div>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr>
+          <th>Id</th><th>Метка</th><th>Состояние</th><th>Создан</th><th>Действует до</th><th>Использований</th><th></th>
+        </tr></thead>
+        <tbody id="tokens-body"><tr><td class="empty" colspan="7">Загрузка…</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="panel hidden" id="tab-notifications">
+    <div class="panel-head">
+      <div>
+        <h2>Уведомления о событиях</h2>
+        <p>Каналы доставки событий (webhook, e-mail, Telegram) настраиваются в секции <span class="mono">[notifications]</span> файла config.toml. Здесь — состояние каналов, статистика доставки и проверка связного сообщения. Секреты не отображаются.</p>
+      </div>
+    </div>
+    <div id="notif-summary" class="notif-summary"></div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr>
+          <th>Канал</th><th>Состояние</th><th>Детали</th><th>Доставлено</th><th>Последняя доставка</th><th></th>
+        </tr></thead>
+        <tbody id="notifications-body"><tr><td class="empty" colspan="6">Загрузка…</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="panel hidden" id="tab-reports">
+    <div class="panel-head">
+      <div>
+        <h2>Формирование отчётов</h2>
+        <p>Отчёты по сканированиям и выгрузки текущей базы. Файлы формируются сервером и скачиваются через браузер; каждая генерация пишется в журнал аудита.</p>
+      </div>
+    </div>
+    <div class="report-block">
+      <h3>Отчёт по сканированию</h3>
+      <div class="toolbar report-toolbar">
+        <label class="small" for="report-scan">Скан:&nbsp;<select id="report-scan" class="select" aria-label="Скан для отчёта"></select></label>
+        <span class="export-group" role="group" aria-label="Форматы отчёта по скану">
+          <button class="btn btn-export" type="button" data-report-format="html" title="Статический HTML-дашборд по скану — открывается в браузере">HTML</button>
+          <button class="btn btn-export" type="button" data-report-format="xlsx" title="Excel: сводка, устройства, сравнение с предыдущим сканом, статистика">XLSX</button>
+          <button class="btn btn-export" type="button" data-report-format="json" title="JSON: сводка, устройства, изменения">JSON</button>
+        </span>
+      </div>
+      <p class="small report-hint">HTML повторяет живой дашборд (данные встроены в файл, работает офлайн). XLSX/JSON включают сравнение с предыдущим сканом, если он есть.</p>
+    </div>
+    <div class="report-block">
+      <h3>Текущая база</h3>
+      <div class="toolbar report-toolbar">
+        <span class="export-group" role="group" aria-label="Выгрузка активов">
+          <button class="btn btn-export" type="button" data-export="devices" data-format="csv" title="Выгрузить активы с текущими фильтрами (CSV)">Активы CSV</button>
+          <button class="btn btn-export" type="button" data-export="devices" data-format="xlsx" title="Выгрузить активы с текущими фильтрами (XLSX)">Активы XLSX</button>
+          <button class="btn btn-export" type="button" data-export="devices" data-format="json" title="Выгрузить активы с текущими фильтрами (JSON)">Активы JSON</button>
+        </span>
+        <span class="export-group" role="group" aria-label="Выгрузка событий">
+          <button class="btn btn-export" type="button" data-export="events" data-format="csv" title="Выгрузить события с текущим фильтром (CSV)">События CSV</button>
+          <button class="btn btn-export" type="button" data-export="events" data-format="xlsx" title="Выгрузить события с текущим фильтром (XLSX)">События XLSX</button>
+          <button class="btn btn-export" type="button" data-export="events" data-format="json" title="Выгрузить события с текущим фильтром (JSON)">События JSON</button>
+        </span>
+      </div>
+      <p class="small report-hint">Выгрузки используют те же эндпоинты /api/export/*, что и кнопки на вкладках «Активы» и «События», — с учётом их текущих фильтров.</p>
+    </div>
+  </section>
+
+  <section class="panel hidden" id="tab-stats">
+    <div class="panel-head">
+      <div>
+        <h2>Аналитика</h2>
+        <p>Динамика сканирований, распределение активов и активность событий. Данные обновляются вместе с дашбордом.</p>
+      </div>
+    </div>
+    <div class="charts-grid">
+      <div class="chart-card span-2">
+        <h3>Динамика сканов</h3>
+        <div id="chart-timeline" class="chart-box"></div>
+        <div class="chart-legend" id="chart-timeline-legend"></div>
+      </div>
+      <div class="chart-card">
+        <h3>Активы по статусу</h3>
+        <div id="chart-status" class="chart-box"></div>
+      </div>
+      <div class="chart-card">
+        <h3>Активы по ОС</h3>
+        <div id="chart-os" class="chart-box"></div>
+      </div>
+      <div class="chart-card">
+        <h3>Производители</h3>
+        <div id="chart-vendor" class="chart-box"></div>
+      </div>
+      <div class="chart-card">
+        <h3>Типы устройств</h3>
+        <div id="chart-type" class="chart-box"></div>
+      </div>
+      <div class="chart-card span-2">
+        <h3>События по дням</h3>
+        <div id="chart-events-daily" class="chart-box"></div>
+      </div>
+      <div class="chart-card">
+        <h3>События по типам</h3>
+        <div id="chart-events-type" class="chart-box"></div>
+      </div>
+      <div class="chart-card">
+        <h3>Агенты по ОС</h3>
+        <div id="chart-agents-os" class="chart-box"></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel hidden" id="tab-audit">
+    <div class="panel-head">
+      <div>
+        <h2>Журнал аудита</h2>
+        <p>Действия с API: выгрузки, смена состояний событий, отказы доступа. Требует API-ключ с ролью admin.</p>
+      </div>
+    </div>
+    <div class="toolbar">
+      <div class="pager" id="audit-pager"></div>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr>
+          <th>Время</th><th>Актор</th><th>Действие</th><th>Детали</th><th>IP</th>
+        </tr></thead>
+        <tbody id="audit-body"><tr><td class="empty" colspan="5">Загрузка…</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <footer>
+    <span>NetworkCheck <span id="app-version"></span> · локальный центр мониторинга</span>
+    <span id="footer-mode">Автообновление каждые 30 секунд</span>
+  </footer>
+</div>
+
+<dialog id="agent-dialog" aria-labelledby="agent-dialog-title">
+  <div class="dialog-head">
+    <div>
+      <h2 id="agent-dialog-title">Компьютер</h2>
+      <div class="small mono" id="agent-dialog-id"></div>
+    </div>
+    <button class="btn" id="agent-dialog-close" type="button">Закрыть</button>
+  </div>
+  <div class="dialog-body">
+    <div id="agent-details" class="details-grid"></div>
+    <h3>Диски</h3>
+    <div id="agent-disks" class="dialog-list"></div>
+    <h3>Сетевые интерфейсы</h3>
+    <div id="agent-interfaces" class="dialog-list"></div>
+  </div>
+</dialog>
+
+<dialog id="device-dialog" aria-labelledby="device-dialog-title">
+  <div class="dialog-head">
+    <div>
+      <h2 id="device-dialog-title">Устройство</h2>
+      <div class="small mono" id="device-dialog-sub"></div>
+    </div>
+    <button class="btn" id="device-dialog-close" type="button">Закрыть</button>
+  </div>
+  <div class="dialog-body">
+    <div id="device-details" class="details-grid"></div>
+    <h3>Изменения с прошлого скана</h3>
+    <div id="device-changes" class="dialog-list"></div>
+    <h3>История сканов</h3>
+    <div id="device-history" class="dialog-list"></div>
+    <h3>События устройства</h3>
+    <div id="device-events" class="dialog-list"></div>
+  </div>
+</dialog>
+
+<script nonce="__CSP_NONCE__">window.NCHECK_EMBEDDED = /*__EMBEDDED_DATA__*/ null;</script>
+<script nonce="__CSP_NONCE__">
+//__DASHBOARD_JS__
+</script>
+</body>
+</html>
