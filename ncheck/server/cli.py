@@ -5,6 +5,7 @@
 import argparse
 import logging
 import os
+import signal
 import sys
 
 from ncheck import __version__
@@ -107,6 +108,19 @@ def build_parser():
                        help="Не запускать фоновый сетевой скан")
     serve.add_argument("--cert", help="PEM-сертификат для встроенного HTTPS")
     serve.add_argument("--key", help="Приватный ключ для встроенного HTTPS")
+
+    scheduler = sub.add_parser(
+        "scheduler",
+        help="Автономный планировщик сетевого скана (R12): отдельный "
+             "сервис или cron вместо фонового потока внутри сервера",
+    )
+    scheduler.add_argument(
+        "--once", action="store_true",
+        help="Выполнить один скан и выйти (режим для cron)")
+    scheduler.add_argument(
+        "--interval", type=int, default=None,
+        help="Интервал сканирования в секундах (по умолчанию — "
+             "server.scan_interval_seconds)")
 
     scan = sub.add_parser("scan-once", help="Выполнить один сетевой скан и выйти")
     scan.add_argument(
@@ -390,6 +404,55 @@ def main(argv=None):
             print(f"[+] Просканировано подсетей: {len(results)}")
         return 0
 
+    if args.command == "scheduler":
+        # R12: автономный планировщик — отдельный процесс/сервис/cron.
+        # Аренда в SQLite не даёт запустить дубль скана, если серверный
+        # процесс тоже сканирует (или запущено несколько копий).
+        store.init_server_db()
+        db_path = settings.get("storage.database")
+        interval = (args.interval if args.interval is not None
+                    else settings.get("server.scan_interval_seconds"))
+        if interval <= 0:
+            parser.error(
+                "--interval и server.scan_interval_seconds должны "
+                "быть больше нуля")
+        scheduler = NetworkScanScheduler(
+            interval_seconds=interval,
+            scan_func=lambda: run_network_scans(db_path=db_path),
+            run_immediately=True,
+            name="networkcheck-scheduler",
+            db_path=db_path,
+        )
+        if args.once:
+            # Режим cron: один скан и выход. Код возврата отражает
+            # результат (0 — успех, 1 — ошибка или скан занят/аренда
+            # держится другим процессом).
+            ok = scheduler.run_once()
+            return 0 if ok else 1
+        print(f"[*] NetworkCheck {__version__} — автономный "
+              f"планировщик скана")
+        print(f"[*] SQLite: {db_path}")
+        print(f"[*] Скан каждые {interval} с; аренда защищает от дублей")
+        logger.info(
+            "Автономный планировщик запущен: интервал %s с, SQLite: %s",
+            interval, db_path,
+        )
+        # SIGTERM (остановка systemd) — graceful, как Ctrl+C.
+        if hasattr(signal, "SIGTERM"):
+            def _terminate(signum, frame):
+                raise KeyboardInterrupt()
+            signal.signal(signal.SIGTERM, _terminate)
+        try:
+            scheduler.start()
+            while scheduler.is_alive():
+                scheduler.join(timeout=0.5)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            scheduler.stop()
+            logger.info("Автономный планировщик остановлен")
+        return 0
+
     if args.command == "serve":
         if bool(args.cert) != bool(args.key):
             parser.error("--cert и --key нужно указывать вместе")
@@ -412,6 +475,7 @@ def main(argv=None):
                     db_path=settings.get("storage.database")
                 ),
                 run_immediately=True,
+                db_path=settings.get("storage.database"),
             )
             scheduler.start()
 
