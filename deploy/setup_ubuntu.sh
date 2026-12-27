@@ -7,6 +7,7 @@
 #   sudo ./deploy/setup_ubuntu.sh 192.168.12.0/24
 #   sudo ./deploy/setup_ubuntu.sh 192.168.12.0 24            # адрес сети и префикс
 #   sudo ./deploy/setup_ubuntu.sh 192.168.12.0 255.255.255.0 # адрес сети и маска
+#   sudo ./deploy/setup_ubuntu.sh --keep-network              # сеть из существующего конфига
 #
 # Опции:
 #   --port N          порт дашборда/API (по умолчанию 8080)
@@ -15,6 +16,9 @@
 #   --interval N      период фонового сетевого скана, секунд (по умолчанию 600)
 #   --no-auto-scan    не запускать фоновый сетевой скан вместе с сервером
 #   --force           перезаписать существующий /etc/ncheck/config.toml
+#   --keep-network    не требовать аргумент сети: взять scan.subnet из
+#                     существующего /etc/ncheck/config.toml (удобно для
+#                     повторных запусков/обновлений)
 #   -h, --help        эта справка
 #
 # Что делает скрипт:
@@ -48,6 +52,7 @@ HOST=0.0.0.0
 INTERVAL=600
 AUTO_SCAN=true
 FORCE=false
+KEEP_NETWORK=false
 NETWORK=""
 MASK=""
 
@@ -58,11 +63,13 @@ die()  { printf '\033[1;31m[x]\033[0m %s\n' "$*" >&2; exit 1; }
 usage() {
     cat <<'USAGE'
 Использование: sudo ./deploy/setup_ubuntu.sh <адрес-сети> [маска] [опции]
+              sudo ./deploy/setup_ubuntu.sh --keep-network [опции]
 
 Примеры:
   sudo ./deploy/setup_ubuntu.sh 192.168.12.0/24
   sudo ./deploy/setup_ubuntu.sh 192.168.12.0 24
   sudo ./deploy/setup_ubuntu.sh 192.168.12.0 255.255.255.0
+  sudo ./deploy/setup_ubuntu.sh --keep-network   # обновить, сохранив текущую сеть
 
 Опции:
   --port N          порт дашборда/API (по умолчанию 8080)
@@ -70,6 +77,8 @@ usage() {
   --interval N      период фонового сетевого скана, секунд (по умолчанию 600)
   --no-auto-scan    не запускать фоновый сетевой скан вместе с сервером
   --force           перезаписать существующий /etc/ncheck/config.toml
+  --keep-network    аргумент сети не требуется: взять scan.subnet из
+                    существующего /etc/ncheck/config.toml
   -h, --help        эта справка
 
 Скрипт устанавливает зависимости, копирует проект в /opt/ncheck, создаёт
@@ -86,6 +95,7 @@ while [ $# -gt 0 ]; do
         --interval)   INTERVAL="${2:?--interval требует значение}"; shift 2 ;;
         --no-auto-scan) AUTO_SCAN=false; shift ;;
         --force)      FORCE=true; shift ;;
+        --keep-network) KEEP_NETWORK=true; shift ;;
         -h|--help)    usage; exit 0 ;;
         --*)          die "Неизвестная опция: $1 (см. --help)" ;;
         *)
@@ -102,7 +112,13 @@ while [ $# -gt 0 ]; do
 done
 
 [ "$(id -u)" -eq 0 ] || die "Запустите скрипт с правами root: sudo $0 $NETWORK $MASK"
-[ -n "$NETWORK" ] || { usage; die "Не задана сеть. Пример: sudo $0 192.168.12.0/24"; }
+if [ "$KEEP_NETWORK" = true ] && { [ -n "$NETWORK" ] || [ -n "$MASK" ]; }; then
+    die "--keep-network не сочетается с аргументом сети (уберите адрес/маску или опцию)"
+fi
+if [ "$KEEP_NETWORK" != true ] && [ -z "$NETWORK" ]; then
+    usage
+    die "Не задана сеть. Пример: sudo $0 192.168.12.0/24 (или --keep-network для текущей сети)"
+fi
 
 [[ "$PORT"     =~ ^[0-9]+$ ]] && [ "$PORT" -ge 1 ] && [ "$PORT" -le 65535 ] \
     || die "--port должен быть целым числом 1..65535, получено: $PORT"
@@ -132,8 +148,35 @@ if ! "$PYTHON_BIN" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) els
     PYTHON_BIN=python3.12
 fi
 
-log "Проверка сети/маски: $NETWORK ${MASK}"
-SUBNET="$(python3 - "$NETWORK" ${MASK:+"$MASK"} <<'PY'
+if [ "$KEEP_NETWORK" = true ]; then
+    [ -f "$CONFIG_FILE" ] || die "--keep-network: конфигурация $CONFIG_FILE не найдена — укажите сеть аргументом"
+    log "Чтение сети из $CONFIG_FILE..."
+    SUBNET="$(python3 - "$CONFIG_FILE" <<'PY'
+import ipaddress
+import re
+import sys
+
+try:
+    text = open(sys.argv[1], encoding="utf-8").read()
+except OSError as exc:
+    sys.stderr.write(f"Не удалось прочитать конфиг: {exc}\n")
+    sys.exit(2)
+match = re.search(r'^\s*subnet\s*=\s*"([^"]+)"', text, re.M)
+if not match:
+    sys.stderr.write("В конфигурации не найден параметр subnet (секция [scan])\n")
+    sys.exit(2)
+try:
+    net = ipaddress.ip_network(match.group(1), strict=False)
+except ValueError as exc:
+    sys.stderr.write(f"Некорректный subnet: {exc}\n")
+    sys.exit(2)
+print(net.with_prefixlen)
+PY
+)" || die "--keep-network: не удалось прочитать scan.subnet из $CONFIG_FILE"
+    log "Сеть взята из конфигурации: $SUBNET"
+else
+    log "Проверка сети/маски: $NETWORK ${MASK}"
+    SUBNET="$(python3 - "$NETWORK" ${MASK:+"$MASK"} <<'PY'
 import ipaddress
 import sys
 
@@ -150,8 +193,9 @@ except ValueError as exc:
 print(net.with_prefixlen)
 PY
 )" || die "Не удалось разобрать сеть. Примеры: 192.168.12.0/24, 192.168.12.0 24, 192.168.12.0 255.255.255.0"
-if [ "$SUBNET" != "$NETWORK" ]; then
-    warn "Сеть нормализована: $NETWORK -> $SUBNET"
+    if [ "$SUBNET" != "$NETWORK" ]; then
+        warn "Сеть нормализована: $NETWORK -> $SUBNET"
+    fi
 fi
 
 log "Создание пользователя и каталогов..."
