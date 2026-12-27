@@ -204,6 +204,28 @@ def create_app(db_path=None, stale_after_seconds=None,
                 return role
         return "viewer"
 
+    def _require_role(required):
+        """Проверка роли для маршрутов, где мало viewer (ack событий).
+
+        При ``auth_required = false`` пропускает всех (старая модель).
+        Возвращает ответ с ошибкой или None.
+        """
+        if not auth_required:
+            return None
+        key_row = getattr(g, "api_key", None)
+        if key_row is None or not auth.role_at_least(key_row["role"],
+                                                     required):
+            _audit(
+                actor=(key_row["label"] if key_row is not None else "") or "?",
+                action="access_denied",
+                details=f"{request.method} {request.path} needs {required}",
+                ip=request.remote_addr or "",
+            )
+            return _error(
+                f"Недостаточно прав: для запроса нужна роль {required}", 403
+            )
+        return None
+
     @app.before_request
     def require_api_key():
         """Аутентификация /api/* API-ключами RBAC (этап 4.1, R26).
@@ -305,6 +327,28 @@ def create_app(db_path=None, stale_after_seconds=None,
         finally:
             conn.close()
 
+    @app.get("/api/stats")
+    def stats():
+        """Данные вкладки «Аналитика»: динамика сканов, распределения,
+        активность событий."""
+        conn = connect()
+        try:
+            return jsonify(store.build_stats(conn))
+        finally:
+            conn.close()
+
+    @app.get("/api/devices/<int:device_id>")
+    def device_detail(device_id):
+        """Карточка устройства: данные, история сканов, изменения, события."""
+        conn = connect()
+        try:
+            data = store.device_detail(conn, device_id)
+        finally:
+            conn.close()
+        if data is None:
+            return _error(f"Устройство {device_id} не найдено", 404)
+        return jsonify(data)
+
     @app.get("/api/agents")
     def agents():
         conn = connect()
@@ -392,6 +436,7 @@ def create_app(db_path=None, stale_after_seconds=None,
             items, total = store.query_events(
                 conn,
                 event_type=request.args.get("event_type") or None,
+                state=request.args.get("state") or None,
                 limit=limit,
                 offset=offset,
             )
@@ -399,6 +444,42 @@ def create_app(db_path=None, stale_after_seconds=None,
                             "limit": limit, "offset": offset})
         finally:
             conn.close()
+
+    @app.post("/api/events/<int:event_id>/state")
+    def set_event_state(event_id):
+        """Workflow ack/resolve для событий (вкладка «События» дашборда).
+
+        Тело запроса: ``{"state": "open" | "ack" | "resolved"}``.
+        Роль — operator и выше; действие попадает в журнал аудита.
+        """
+        denied = _require_role("operator")
+        if denied is not None:
+            return denied
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            return _error('Ожидается JSON-тело запроса: {"state": ...}', 400)
+        state = str(body.get("state") or "").strip()
+        if state not in store.EVENT_STATES:
+            return _error(
+                "state должен быть одним из: " + ", ".join(store.EVENT_STATES),
+                400,
+            )
+        conn = connect()
+        try:
+            key_row = getattr(g, "api_key", None)
+            actor = (key_row["label"] if key_row is not None else "") or "local"
+            try:
+                result = store.set_event_state(conn, event_id, state,
+                                               actor=actor)
+            except ValueError as exc:
+                return _error(str(exc), 400)
+        finally:
+            conn.close()
+        if result is None:
+            return _error(f"Событие {event_id} не найдено", 404)
+        _audit(actor=actor, action="event_state_changed",
+               details=f"event {event_id} -> {state}")
+        return jsonify(result)
 
     def _export_response(items, columns, base_name):
         """Общий ответ выгрузки: format=csv|json|xlsx + имя файла (3.4)."""

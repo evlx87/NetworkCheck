@@ -8,7 +8,8 @@
 
 Поверхность API:
 
-- **Чтение** (`/api/overview`, `/api/devices`, `/api/agents`, `/api/scans`, `/api/events`, `/api/audit`) — защищена API-ключами RBAC;
+- **Чтение** (`/api/overview`, `/api/stats`, `/api/devices`, `/api/devices/<id>`, `/api/agents`, `/api/scans`, `/api/events`, `/api/audit`) — защищена API-ключами RBAC;
+- **Workflow событий** (`POST /api/events/<id>/state`) — ack/resolve, роль **operator**;
 - **Экспорт** (`/api/export/devices`, `/api/export/events`) — CSV/JSON/XLSX, роль **operator**;
 - **Агенты** (`/api/v1/agents/enroll`, `/api/v1/agents/report`) — отдельный контур токенов `enr_`/`agnt_`, ключи RBAC к ним не относятся;
 - **Здоровье** (`/api/health`) — публичный, без аутентификации и без rate limiting;
@@ -59,6 +60,7 @@ ncheck-server serve --cert server.pem --key server.key  # встроенный H
   |---|---|
   | всё остальное `/api/*` | `viewer` |
   | `/api/export/` | `operator` |
+  | `POST /api/events/<id>/state` | `operator` (проверка внутри маршрута) |
   | `/api/audit` | `admin` |
 
 - Ключ может быть **истёкшим** (`--expires-days`) или **отозванным** (`ncheck-server key revoke <id>`) — такие ключи отклоняются так же, как неизвестные.
@@ -86,13 +88,16 @@ ncheck-server serve --cert server.pem --key server.key  # встроенный H
 | GET | `/favicon.ico` | не требуется | Пустой ответ **204** |
 | GET | `/api/health` | не требуется (публичный) | Проверка работоспособности |
 | GET | `/api/overview` | ключ, **viewer** | Сводка KPI: устройства, агенты, сканы |
+| GET | `/api/stats` | ключ, **viewer** | Аналитика: динамика сканов, распределения активов, активность событий |
 | GET | `/api/agents` | ключ, **viewer** | Агенты: статусы и последний инвентарь |
 | GET | `/api/devices` | ключ, **viewer** | Устройства и активы |
+| GET | `/api/devices/<id>` | ключ, **viewer** | Карточка устройства: данные, история сканов, изменения, события |
 | GET | `/api/scans` | ключ, **viewer** | История сканирований |
 | GET | `/api/events` | ключ, **viewer** | Сетевые события (конфликты, новые/offline-устройства) |
 | GET | `/api/audit` | ключ, **admin** | Журнал аудита действий |
 | GET | `/api/export/devices` | ключ, **operator** | Выгрузка устройств/активов: CSV/JSON/XLSX |
 | GET | `/api/export/events` | ключ, **operator** | Выгрузка событий: CSV/JSON/XLSX |
+| POST | `/api/events/<id>/state` | ключ, **operator** | Состояние события: `open`/`ack`/`resolved` (журнал аудита) |
 | POST | `/api/v1/agents/enroll` | токен регистрации `enr_` в теле | Регистрация агента, выдача постоянного токена |
 | POST | `/api/v1/agents/report` | токен агента `agnt_` (Bearer) | Приём отчёта агента (инвентарь) |
 
@@ -130,7 +135,17 @@ ncheck-server serve --cert server.pem --key server.key  # встроенный H
 | `/api/agents` | `status` | `online`, `offline`, `pending`, `revoked` (вычисляется; `online` — отчёт свежее `server.agent_stale_after_seconds`, по умолчанию 900 с) |
 | `/api/scans` | — | только `limit`/`offset` |
 | `/api/events` | `event_type` | точное совпадение: `IP_CONFLICT`, `DEVICE_NEW`, `DEVICE_OFFLINE`, `DEVICE_ONLINE` |
+| `/api/events` | `state` | `open` (включая события без записи в `event_states`), `ack`, `resolved` |
 | `/api/audit` | — | только `limit`/`offset` |
+
+### Состояния событий (ack/resolve)
+
+Каждый элемент `/api/events` содержит поля `ack_state` (по умолчанию `open`,
+далее `ack`/`resolved`), `ack_actor` и `ack_updated_at`. Состояние задаётся
+`POST /api/events/<id>/state` с телом `{"state": "open"|"ack"|"resolved"}`
+(роль operator и выше; действие пишется в журнал аудита). Фильтр `state`
+принимает те же значения; `state=open` включает и события без записи в
+`event_states`.
 
 ### Сортировка устройств (`sort`)
 

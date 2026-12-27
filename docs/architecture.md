@@ -75,7 +75,7 @@ Version пакета `ncheck`: **2.1.2** (`ncheck/__init__.py`). Три точк
 | `ncheck/assets.py` | Активы устройств: организационные поля (инвентарный номер, кабинет, ответственный…), поиск устройства по id/IP/MAC/имени, CRUD |
 | `ncheck/admin_cli.py` | Административные команды `ncheck db init/upgrade/status/migrate/fix-time` и `ncheck assets list/show/edit/export` |
 | `ncheck/cli.py` | Интерфейс командной строки: argparse, маршрутизация (`db`/`assets` → admin_cli), диагностика, предупреждения, режим инспекции, полный скан, формирование отчётов |
-| `ncheck/web/dashboard.html` | Единый шаблон дашборда: живой режим (данные из `/api/*`) и статический снимок (данные встроены в `window.NCHECK_EMBEDDED`) |
+| `ncheck/web/dashboard.html` | Единый шаблон дашборда: живой режим (данные из `/api/*`) и статический снимок (данные встроены в `window.NCHECK_EMBEDDED`). Вкладки: Активы (сортировка/группировка, карточка устройства), История сканов, События/алерты (workflow ack/resolve), Агенты, Аналитика (SVG-графики без внешних библиотек) |
 
 ### Сервер (`ncheck/server/`)
 

@@ -199,7 +199,7 @@ def test_build_dashboard_payload_shape():
     payload = reports.build_dashboard_payload(snapshot, [], known_count=0)
     assert set(payload) == {
         "time", "version", "overview",
-        "devices", "agents", "scans", "events",
+        "devices", "agents", "scans", "events", "stats",
     }
     for tab in ("devices", "agents", "scans", "events"):
         assert set(payload[tab]) == {"items", "total"}, tab

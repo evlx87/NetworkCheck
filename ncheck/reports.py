@@ -564,6 +564,78 @@ def _device_to_dashboard_row(dev, row_id):
     }
 
 
+def _top_name_counts(values, limit=8):
+    """Топ значений: итерируемое -> [{"name", "count"}], пустое -> 'Неизвестно'."""
+    counts = {}
+    for value in values:
+        name = str(value or "").strip() or "Неизвестно"
+        counts[name] = counts.get(name, 0) + 1
+    top = sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:limit]
+    return [{"name": name, "count": count} for name, count in top]
+
+
+def _build_stats_payload(snapshot, scans, events):
+    """Вкладка «Аналитика» статического снимка из текущих данных.
+
+    Формат совпадает с живым /api/stats насколько возможно: timeline —
+    сканы в хронологическом порядке, daily — события по дням.
+    """
+    devices = snapshot.get("devices", [])
+    by_status = {}
+    for dev in devices:
+        status = str(dev.get("status") or "").strip() or "неизвестно"
+        by_status[status] = by_status.get(status, 0) + 1
+
+    daily_counts = {}
+    type_counts = {}
+    for event in events:
+        day = str(event.get("created_at", ""))[:10]
+        if day:
+            daily_counts[day] = daily_counts.get(day, 0) + 1
+        event_type = str(event.get("event_type") or "?")
+        type_counts[event_type] = type_counts.get(event_type, 0) + 1
+
+    return {
+        "generated_at": snapshot.get("timestamp", ""),
+        "timeline": [
+            {
+                "started_at": scan.get("started_at", ""),
+                "total_hosts": scan.get("total_hosts", 0),
+                "online_count": scan.get("online_count", 0),
+                "offline_count": scan.get("offline_count", 0),
+                "conflict_count": scan.get("conflict_count", 0),
+            }
+            for scan in scans
+        ],
+        "devices": {
+            "by_status": by_status,
+            "by_os": _top_name_counts(dev.get("os") for dev in devices),
+            "by_manufacturer": _top_name_counts(
+                dev.get("manufacturer") for dev in devices
+            ),
+            "by_type": _top_name_counts(
+                dev.get("device_type") for dev in devices
+            ),
+        },
+        "agents": {"by_os": []},
+        "events": {
+            "by_type": [
+                {"type": event_type, "count": count, "open": count}
+                for event_type, count in sorted(
+                    type_counts.items(), key=lambda item: (-item[1], item[0])
+                )
+            ],
+            "daily": [
+                {"day": day, "count": count}
+                for day, count in sorted(daily_counts.items())
+            ],
+            "open": len(events),
+            "acked": 0,
+            "resolved": 0,
+        },
+    }
+
+
 def build_dashboard_payload(snapshot, history=None, known_count=0):
     """Payload дашборда (все 4 вкладки) из снимка сканирования.
 
@@ -656,6 +728,7 @@ def build_dashboard_payload(snapshot, history=None, known_count=0):
         "agents": {"items": [], "total": 0},
         "scans": {"items": scans, "total": len(scans)},
         "events": {"items": events, "total": len(events)},
+        "stats": _build_stats_payload(snapshot, scans, events),
     }
 
 

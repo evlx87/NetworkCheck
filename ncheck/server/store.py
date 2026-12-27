@@ -104,11 +104,25 @@ CREATE TABLE IF NOT EXISTS scheduler_leases (
 );
 """
 
+# Развитие дашборда: состояния событий (ack/resolve). Таблица вспомогательная:
+# строка на событие, прошедшее через workflow; события без строки считаются
+# открытыми. Отдельная таблица, а не колонка в events: клиентская схема
+# events не меняется и не требует миграции.
+EVENT_STATE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS event_states (
+    event_id INTEGER PRIMARY KEY REFERENCES events(id) ON DELETE CASCADE,
+    state TEXT NOT NULL DEFAULT 'open',
+    actor TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
+);
+"""
+
 SERVER_MIGRATIONS = (
     (1, SERVER_SCHEMA),
     (2, auth.AUTH_SCHEMA),
     (3, TOKEN_LIFETIME_SCHEMA),
     (4, SCHEDULER_LEASE_SCHEMA),
+    (5, EVENT_STATE_SCHEMA),
 )
 
 # Актуальная версия серверной схемы.
@@ -971,12 +985,19 @@ def query_scan_runs(conn, limit=20, offset=0):
 
 # --- События (этап 3.2: вкладка «События/алерты»; R24) ----------------------
 
-def query_events(conn, event_type=None, limit=DEFAULT_PAGE_LIMIT, offset=0):
-    """События из таблицы events с фильтром по типу и пагинацией.
+# Допустимые состояния ack/resolve workflow (вкладка «События» дашборда).
+EVENT_STATES = ("open", "ack", "resolved")
+
+
+def query_events(conn, event_type=None, limit=DEFAULT_PAGE_LIMIT, offset=0,
+                 state=None, device_id=None):
+    """События из таблицы events с фильтрами и пагинацией.
 
     Возвращает (items, total). К событиям присоединяются hostname и
-    friendly_name устройства (events.device_id -> devices), чтобы UI
-    показывал, к чему относится событие. Фильтр event_type точный.
+    friendly_name устройства (events.device_id -> devices) и состояние
+    ack/resolve из event_states (событие без строки считается 'open').
+    Фильтры event_type и state точные; state='open' включает и события
+    без строки в event_states; device_id — события конкретного устройства.
     ``limit=None`` — выгрузка всех строк без пагинации (экспорт, 3.4).
     """
     if limit is not None:
@@ -986,16 +1007,31 @@ def query_events(conn, event_type=None, limit=DEFAULT_PAGE_LIMIT, offset=0):
     if event_type:
         conditions.append("e.event_type = ?")
         params.append(str(event_type))
+    if device_id is not None:
+        conditions.append("e.device_id = ?")
+        params.append(int(device_id))
+    if state:
+        if state == "open":
+            conditions.append("(es.event_id IS NULL OR es.state = 'open')")
+        else:
+            conditions.append("es.state = ?")
+            params.append(str(state))
     where_sql = " WHERE " + " AND ".join(conditions) if conditions else ""
 
     total = conn.execute(
-        f"SELECT COUNT(*) AS n FROM events e{where_sql}", params
+        "SELECT COUNT(*) AS n FROM events e"
+        " LEFT JOIN event_states es ON es.event_id = e.id"
+        f"{where_sql}",
+        params,
     ).fetchone()["n"]
     select_sql = f"""
         SELECT e.id, e.created_at, e.event_type, e.device_id, e.ip,
-               e.details, d.hostname, d.friendly_name
+               e.details, d.hostname, d.friendly_name,
+               COALESCE(es.state, 'open') AS ack_state,
+               es.actor AS ack_actor, es.updated_at AS ack_updated_at
         FROM events e
         LEFT JOIN devices d ON d.id = e.device_id
+        LEFT JOIN event_states es ON es.event_id = e.id
         {where_sql}
         ORDER BY e.id DESC
     """
@@ -1010,6 +1046,7 @@ def query_events(conn, event_type=None, limit=DEFAULT_PAGE_LIMIT, offset=0):
         item = dict(row)
         item["hostname"] = item.get("hostname") or ""
         item["friendly_name"] = item.get("friendly_name") or ""
+        item["ack_state"] = item.get("ack_state") or "open"
         items.append(item)
     return items, int(total)
 
@@ -1051,4 +1088,266 @@ def build_overview(conn, stale_after_seconds=900, now=None):
             "total": scan_total,
             "last": last_scan,
         },
+    }
+
+
+# --- Развитие дашборда: аналитика, карточка устройства, ack событий ---------
+
+def _top_device_groups(conn, column, limit=8):
+    """Топ значений колонки devices (пустое значение -> 'Неизвестно')."""
+    rows = conn.execute(
+        f"""
+        SELECT COALESCE(NULLIF(TRIM({column}), ''), 'Неизвестно') AS name,
+               COUNT(*) AS cnt
+        FROM devices
+        GROUP BY name
+        ORDER BY cnt DESC, name
+        LIMIT ?
+        """,
+        (int(limit),),
+    ).fetchall()
+    return [{"name": row["name"], "count": row["cnt"]} for row in rows]
+
+
+def _daily_event_counts(conn, now_dt, days):
+    """Число событий по дням за последние ``days`` дней (пустые дни включены)."""
+    since = (now_dt - timedelta(days=days - 1)).date()
+    rows = conn.execute(
+        """
+        SELECT substr(created_at, 1, 10) AS day, COUNT(*) AS cnt
+        FROM events
+        WHERE substr(created_at, 1, 10) >= ?
+        GROUP BY day
+        """,
+        (since.isoformat(),),
+    ).fetchall()
+    counts = {row["day"]: row["cnt"] for row in rows}
+    result = []
+    day = since
+    while day <= now_dt.date():
+        key = day.isoformat()
+        result.append({"day": key, "count": counts.get(key, 0)})
+        day += timedelta(days=1)
+    return result
+
+
+def build_stats(conn, scans_limit=30, events_days=14, now=None):
+    """Данные вкладки «Аналитика» дашборда.
+
+    timeline — последние ``scans_limit`` сканов в хронологическом порядке;
+    by_status/by_os/by_manufacturer/by_type — распределение активов;
+    events — активность событий: по типам (с числом открытых), по дням
+    за последние ``events_days`` дней и итоговые состояния ack/resolve.
+    """
+    now_dt = parse_time(now) if now is not None else utc_now()
+    scans_limit = max(1, min(int(scans_limit), 200))
+    events_days = max(1, min(int(events_days), 90))
+
+    rows = conn.execute(
+        """
+        SELECT id, started_at, finished_at, subnet, total_hosts,
+               online_count, offline_count, conflict_count
+        FROM scan_runs
+        ORDER BY id DESC
+        LIMIT ?
+        """,
+        (scans_limit,),
+    ).fetchall()
+    timeline = [dict(row) for row in reversed(rows)]
+
+    status_rows = conn.execute(
+        """
+        SELECT COALESCE(NULLIF(TRIM(status), ''), 'неизвестно') AS status,
+               COUNT(*) AS cnt
+        FROM devices GROUP BY status ORDER BY cnt DESC, status
+        """
+    ).fetchall()
+    by_status = {row["status"]: row["cnt"] for row in status_rows}
+
+    type_rows = conn.execute(
+        """
+        SELECT e.event_type AS type, COUNT(*) AS cnt,
+               SUM(CASE WHEN es.event_id IS NULL OR es.state = 'open'
+                        THEN 1 ELSE 0 END) AS open_cnt
+        FROM events e
+        LEFT JOIN event_states es ON es.event_id = e.id
+        GROUP BY e.event_type
+        ORDER BY cnt DESC, type
+        """
+    ).fetchall()
+    by_type = [
+        {"type": row["type"], "count": row["cnt"], "open": row["open_cnt"]}
+        for row in type_rows
+    ]
+
+    state_rows = conn.execute(
+        """
+        SELECT COALESCE(es.state, 'open') AS state, COUNT(*) AS cnt
+        FROM events e
+        LEFT JOIN event_states es ON es.event_id = e.id
+        GROUP BY state
+        """
+    ).fetchall()
+    state_totals = {row["state"]: row["cnt"] for row in state_rows}
+
+    agent_os = {}
+    for row in conn.execute("SELECT latest_inventory_json FROM agents"):
+        try:
+            inventory = json.loads(row["latest_inventory_json"] or "{}")
+        except (TypeError, ValueError):
+            continue
+        name = str(inventory.get("os_name") or "").strip() or "Неизвестно"
+        agent_os[name] = agent_os.get(name, 0) + 1
+    agents_by_os = [
+        {"name": name, "count": count}
+        for name, count in sorted(agent_os.items(),
+                                  key=lambda kv: (-kv[1], kv[0]))[:8]
+    ]
+
+    return {
+        "generated_at": iso_utc(now_dt),
+        "timeline": timeline,
+        "devices": {
+            "by_status": by_status,
+            "by_os": _top_device_groups(conn, "os"),
+            "by_manufacturer": _top_device_groups(conn, "manufacturer"),
+            "by_type": _top_device_groups(conn, "device_type"),
+        },
+        "agents": {"by_os": agents_by_os},
+        "events": {
+            "by_type": by_type,
+            "daily": _daily_event_counts(conn, now_dt, events_days),
+            "open": state_totals.get("open", 0),
+            "acked": state_totals.get("ack", 0),
+            "resolved": state_totals.get("resolved", 0),
+        },
+    }
+
+
+_DEVICE_DETAIL_COLUMNS = (
+    "d.id, d.uid, d.current_ip AS ip, d.primary_mac AS mac, d.hostname,"
+    " d.friendly_name, d.manufacturer, d.device_type, d.model, d.os,"
+    " d.confidence, d.status, d.first_seen, d.last_seen, d.notes,"
+    " a.inventory_number, a.location, a.responsible_person"
+)
+
+# Поля сравнения снимков скана для карточки устройства:
+# (ключ, метка для UI, геттер из raw_json, колонка devices).
+_DEVICE_CHANGE_FIELDS = (
+    ("ip", "IP", lambda raw: str(raw.get("ip") or ""), "ip"),
+    ("status", "Статус", lambda raw: str(raw.get("status") or ""), "status"),
+    ("hostname", "Имя хоста",
+     lambda raw: str(raw.get("hostname") or ""), "hostname"),
+    ("mac", "MAC",
+     lambda raw: ", ".join(raw.get("macs") or []), "mac"),
+    ("os", "ОС", lambda raw: str(raw.get("os") or ""), "os"),
+)
+
+
+def device_detail(conn, device_id):
+    """Карточка устройства: текущие данные, история сканов, изменения
+    между двумя последними сканами и события устройства.
+
+    Возвращает None, если устройство не найдено.
+    """
+    device_id = int(device_id)
+    row = conn.execute(
+        f"SELECT {_DEVICE_DETAIL_COLUMNS} {_DEVICE_FROM} WHERE d.id = ?",
+        (device_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    device = dict(row)
+
+    history_rows = conn.execute(
+        """
+        SELECT sd.id, sd.run_id, sr.started_at, sr.finished_at,
+               sd.ip, sd.status, sd.raw_json
+        FROM scan_devices sd
+        JOIN scan_runs sr ON sr.id = sd.run_id
+        WHERE sd.device_id = ?
+        ORDER BY sd.id DESC
+        LIMIT 50
+        """,
+        (device_id,),
+    ).fetchall()
+    history = []
+    latest_raw = {}
+    previous_raw = {}
+    for index, history_row in enumerate(history_rows):
+        item = dict(history_row)
+        raw = item.pop("raw_json", None)
+        try:
+            parsed = json.loads(raw) if raw else {}
+        except (TypeError, ValueError):
+            parsed = {}
+        if not isinstance(parsed, dict):
+            parsed = {}
+        if index == 0:
+            latest_raw = parsed
+        elif index == 1:
+            previous_raw = parsed
+        history.append(item)
+
+    # Изменения — между двумя последними сканами, в которых было устройство.
+    changes = []
+    if latest_raw and previous_raw:
+        for key, label, getter, _column in _DEVICE_CHANGE_FIELDS:
+            old = getter(previous_raw)
+            new = getter(latest_raw)
+            if old != new:
+                changes.append(
+                    {"field": key, "label": label, "old": old, "new": new}
+                )
+
+    appearances = conn.execute(
+        "SELECT COUNT(*) AS n FROM scan_devices WHERE device_id = ?",
+        (device_id,),
+    ).fetchone()["n"]
+
+    events, _total = query_events(conn, device_id=device_id, limit=20)
+
+    return {
+        "device": device,
+        "history": history,
+        "appearances": int(appearances),
+        "changes": changes,
+        "events": events,
+    }
+
+
+def set_event_state(conn, event_id, state, actor="", now=None):
+    """Устанавливает состояние ack/resolve события (workflow дашборда).
+
+    ``state`` — одно из EVENT_STATES ('open' возвращает событие в открытые).
+    Если событие не найдено — возвращает None. Коммитит транзакцию.
+    """
+    state = str(state or "").strip()
+    if state not in EVENT_STATES:
+        raise ValueError("state должен быть одним из: " + ", ".join(EVENT_STATES))
+    event_id = int(event_id)
+    exists = conn.execute(
+        "SELECT id FROM events WHERE id = ?", (event_id,)
+    ).fetchone()
+    if exists is None:
+        return None
+    now_dt = parse_time(now) if now is not None else utc_now()
+    updated_at = iso_utc(now_dt)
+    conn.execute(
+        """
+        INSERT INTO event_states (event_id, state, actor, updated_at)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(event_id) DO UPDATE SET
+            state = excluded.state,
+            actor = excluded.actor,
+            updated_at = excluded.updated_at
+        """,
+        (event_id, state, str(actor or "")[:200], updated_at),
+    )
+    conn.commit()
+    return {
+        "event_id": event_id,
+        "state": state,
+        "actor": str(actor or ""),
+        "updated_at": updated_at,
     }
