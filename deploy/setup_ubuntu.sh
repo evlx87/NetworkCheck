@@ -259,7 +259,7 @@ cat <<EOF
   несколько минут); затем — каждые ${INTERVAL} с.
 
   Токен регистрации агента (показвится один раз):
-    sudo NCHECK_CONFIG=${CONFIG_FILE} ${INSTALL_DIR}/.venv/bin/ncheck-server token --label "метка"
+    sudo NCHECK_CONFIG=${CONFIG_FILE} ${INSTALL_DIR}/.venv/bin/ncheck-server token create --label "метка"
 
   Регистрация и запуск агента на целевой машине:
     ncheck-agent enroll --server-url http://${SERVER_IP}:${PORT} --token <ТОКЕН>
