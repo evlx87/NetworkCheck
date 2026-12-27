@@ -8,9 +8,11 @@
 
 ### Changed
 
-- **Рост покрытия:** тесты `ncheck/agent/collector.py` — 68 тестов с моками
-  OS-вызовов (subprocess/PowerShell, `/proc`, `/sys`, `ifaddr`, socket,
-  ctypes): покрытие модуля 11% → 99%.
+- **Рост покрытия (цель ≥70% достигнута):** 176 → 329 тестов, coverage
+  `ncheck/` 58.1% → 70.6%. Новые наборы с моками OS-вызовов и сети:
+  `agent/collector` (99.1%), `diagnose` (100%), `utils` (74.5%),
+  `assets` (96.9%), `classifier` (100%), `server/scheduler` (100%),
+  `agent/cli` (97.4%).
 
 ### Fixed
 
