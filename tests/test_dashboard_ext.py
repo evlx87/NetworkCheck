@@ -265,3 +265,24 @@ def test_dashboard_audit_tab_and_export_controls():
     assert text.count('data-export="events"') == 3
     assert "'/api/audit?'" in text
     assert "'/api/export/'" in text
+def test_dashboard_tokens_tab():
+    """Вкладка «Токены регистрации» — часть живого шаблона дашборда.
+
+    Токены регистрации выпускает CLI (``ncheck-server token``); тест
+    фиксирует, что UI использует новый ``/api/tokens``: кнопка вкладки,
+    секция tab-tokens с формой выпуска и таблицей, вызовы API и скрытие
+    в статическом снимке.
+    """
+    text = TEMPLATE_PATH.read_text(encoding="utf-8")
+    assert 'data-tab="tokens"' in text
+    assert 'id="tab-tokens"' in text
+    assert 'id="tokens-body"' in text
+    assert 'id="token-create-btn"' in text
+    assert "'/api/tokens'" in text
+    assert "deleteJSON('/api/tokens/' + tokenId)" in text
+    # Порядок вкладок в switchTab зафиксирован явно.
+    assert ("['devices', 'scans', 'events', 'agents', 'tokens', "
+            "'stats', 'audit']") in text
+    # В статическом снимке вкладка скрывается вместе с вкладкой аудита.
+    static_part = text.split("function initStaticMode")[1]
+    assert '[data-tab="tokens"]' in static_part

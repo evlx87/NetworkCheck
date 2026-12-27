@@ -304,11 +304,12 @@ def create_enrollment_token(conn, label="", ttl_minutes=60, max_uses=1,
     return raw_token, iso_utc(expires_dt)
 
 
-def revoke_enrollment_token(conn, token_id, now=None):
+def revoke_enrollment_token(conn, token_id, now=None, actor="cli"):
     """Отзывает токен регистрации по id.
 
     True, если токен найден и не был отозван ранее. Повторный отзыв — False,
-    запись аудита не дублируется.
+    запись аудита не дублируется. ``actor`` — кто выполняет отзыв (метка
+    API-ключа или ``"cli"``); попадает в журнал аудита.
     """
     now_dt = parse_time(now) if now is not None else utc_now()
     cur = conn.execute(
@@ -321,7 +322,7 @@ def revoke_enrollment_token(conn, token_id, now=None):
     conn.commit()
     if cur.rowcount == 1:
         logger.info("Отозван токен регистрации: id=%s", int(token_id))
-        auth.record_audit(conn, actor="cli", action="enroll_token_revoked",
+        auth.record_audit(conn, actor=actor, action="enroll_token_revoked",
                           details=f"id={int(token_id)}")
         return True
     logger.warning("Отзыв токена регистрации: id=%s не найден или уже "

@@ -75,13 +75,13 @@ Version пакета `ncheck`: **2.1.2** (`ncheck/__init__.py`). Три точк
 | `ncheck/assets.py` | Активы устройств: организационные поля (инвентарный номер, кабинет, ответственный…), поиск устройства по id/IP/MAC/имени, CRUD |
 | `ncheck/admin_cli.py` | Административные команды `ncheck db init/upgrade/status/migrate/fix-time` и `ncheck assets list/show/edit/export` |
 | `ncheck/cli.py` | Интерфейс командной строки: argparse, маршрутизация (`db`/`assets` → admin_cli), диагностика, предупреждения, режим инспекции, полный скан, формирование отчётов |
-| `ncheck/web/dashboard.html` | Единый шаблон дашборда: живой режим (данные из `/api/*`) и статический снимок (данные встроены в `window.NCHECK_EMBEDDED`). Вкладки: Активы (сортировка/группировка, карточка устройства, экспорт CSV/XLSX/JSON), История сканов, События/алерты (workflow ack/resolve, экспорт), Агенты, Аналитика (SVG-графики без внешних библиотек), Аудит (журнал действий API, роль admin) |
+| `ncheck/web/dashboard.html` | Единый шаблон дашборда: живой режим (данные из `/api/*`) и статический снимок (данные встроены в `window.NCHECK_EMBEDDED`). Вкладки: Активы (сортировка/группировка, карточка устройства, экспорт CSV/XLSX/JSON), История сканов, События/алерты (workflow ack/resolve, экспорт), Агенты, Токены регистрации (выпуск/отзыв, роль admin), Аналитика (SVG-графики без внешних библиотек), Аудит (журнал действий API, роль admin) |
 
 ### Сервер (`ncheck/server/`)
 
 | Модуль | Зона ответственности |
 |---|---|
-| `app.py` | Flask-приложение `create_app()`: маршруты `/api/*` (health, overview, devices, scans, agents, events, audit, export, enroll/report агентов), RBAC-фильтр `before_request`, rate limiting, CSP-заголовки с nonce, отдача шаблона дашборда |
+| `app.py` | Flask-приложение `create_app()`: маршруты `/api/*` (health, overview, devices, scans, agents, events, audit, tokens, export, enroll/report агентов), RBAC-фильтр `before_request`, rate limiting, CSP-заголовки с nonce, отдача шаблона дашборда |
 | `auth.py` | API-ключи RBAC: роли `viewer < operator < admin`, хранение только SHA-256-хешей (`nk_`-префикс), выпуск/отзыв ключей, журнал аудита `audit_log`, `prune_audit` по retention |
 | `ratelimit.py` | `SlidingWindowLimiter`: внутрипроцессный лимит скользящего окна по IP; при превышении — 429 с заголовком `Retry-After` |
 | `store.py` | Серверная схема (`schema_meta`): агенты, токены регистрации, отчёты агентов; регистрация агента (`enr_`-токен → постоянный `agnt_`-токен), ротация/отзыв, TTL токенов; приём отчётов с обогащением `devices`; запросы с фильтрами/сортировкой/пагинацией; сводка KPI |
@@ -121,7 +121,7 @@ Version пакета `ncheck`: **2.1.2** (`ncheck/__init__.py`). Три точк
 ### Flask-приложение (`server/app.py`)
 
 - `create_app()` инициализирует базу (`store.init_server_db()`), чистит журнал аудита по `server.audit_retention_days` и ставит два лимитера: общий `SlidingWindowLimiter(api_rate_limit_per_minute, 60)` для `/api/*` и усиленный `SlidingWindowLimiter(enroll_attempts, enroll_window_minutes*60)` для регистрации.
-- Аутентификация (`before_request`): `/api/health` публичный; пути агентов `/api/v1/agents/*` аутентифицируются собственными токенами; остальные `/api/*` требуют `Authorization: Bearer <API-ключ>` с ролью не ниже требуемой (`/api/audit` → admin, `/api/export/` → operator, иначе viewer). Неудачи пишутся в `audit_log`.
+- Аутентификация (`before_request`): `/api/health` публичный; пути агентов `/api/v1/agents/*` аутентифицируются собственными токенами; остальные `/api/*` требуют `Authorization: Bearer <API-ключ>` с ролью не ниже требуемой (`/api/audit`, `/api/tokens` → admin, `/api/export/` → operator, иначе viewer). Неудачи пишутся в `audit_log`.
 - Безопасность ответов: `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, строгий CSP без `unsafe-inline` (инлайн-стиль/скрипт дашборда — одноразовый nonce), `Cache-Control`. Лимит тела запроса — 1 МБ (413 на большем отчёте агента).
 - Дашборд (`/`) отдаёт тот же файл `ncheck/web/dashboard.html`, подменяя `__CSP_NONCE__`.
 

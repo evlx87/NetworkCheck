@@ -30,10 +30,12 @@ _SLOW_REQUEST_SECONDS = 1.0
 PUBLIC_API_PATHS = frozenset({"/api/health"})
 AGENT_API_PREFIX = "/api/v1/agents/"
 
-# Минимальная роль для префиксов путей (иначе — viewer). Экспорт и
-# журнал аудита — самые «тяжёлые/чувствительные» чтения.
+# Минимальная роль для префиксов путей (иначе — viewer). Экспорт,
+# журнал аудита и управление токенами регистрации — самые
+# «чувствительные» операции.
 ROLE_BY_PATH_PREFIX = (
     ("/api/audit", "admin"),
+    ("/api/tokens", "admin"),
     ("/api/export/", "operator"),
 )
 
@@ -225,6 +227,13 @@ def create_app(db_path=None, stale_after_seconds=None,
                 f"Недостаточно прав: для запроса нужна роль {required}", 403
             )
         return None
+
+    def _actor_name():
+        """Метка текущего API-ключа; без аутентификации — ``local``."""
+        key_row = getattr(g, "api_key", None)
+        if key_row is not None:
+            return key_row["label"] or key_row["role"]
+        return "local"
 
     @app.before_request
     def require_api_key():
@@ -571,6 +580,79 @@ def create_app(db_path=None, stale_after_seconds=None,
                             "limit": limit, "offset": offset})
         finally:
             conn.close()
+
+    @app.get("/api/tokens")
+    def list_tokens():
+        """Токены регистрации агентов (роль admin, этап 4.2).
+
+        Хеши токенов не отдаются: только метка, сроки, счётчик
+        использований и вычисленное состояние active/expired/revoked.
+        """
+        conn = connect()
+        try:
+            items = store.list_enrollment_tokens(conn)
+            return jsonify({"items": items, "total": len(items)})
+        finally:
+            conn.close()
+
+    @app.post("/api/tokens")
+    def create_token():
+        """Выпуск нового токена регистрации (роль admin).
+
+        Тело: ``{"label", "expires_minutes", "max_uses"}`` — всё
+        необязательно, значения по умолчанию как у ``ncheck-server token
+        create``. Сырой токен показывается один раз и в журнал аудита
+        не пишется.
+        """
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            return _error('Ожидается JSON-тело запроса: {"label": ...}', 400)
+        raw_ttl = body.get("expires_minutes")
+        raw_uses = body.get("max_uses")
+        try:
+            ttl_minutes = 60 if raw_ttl is None else int(raw_ttl)
+            max_uses = 1 if raw_uses is None else int(raw_uses)
+        except (TypeError, ValueError):
+            return _error(
+                "expires_minutes и max_uses должны быть целыми числами", 400
+            )
+        label = str(body.get("label") or "")[:128]
+        conn = connect()
+        try:
+            try:
+                raw_token, expires_at = store.create_enrollment_token(
+                    conn, label=label, ttl_minutes=ttl_minutes,
+                    max_uses=max_uses,
+                )
+            except ValueError as exc:
+                return _error(str(exc), 400)
+        finally:
+            conn.close()
+        _audit(actor=_actor_name(), action="enroll_token_created",
+               details=f"label={label or '—'}, ttl={ttl_minutes} мин, "
+                       f"лимит {max_uses}",
+               ip=request.remote_addr or "")
+        return jsonify({
+            "ok": True,
+            "token": raw_token,
+            "expires_at": expires_at,
+            "hint": "Токен показан один раз: на компьютере выполните "
+                    "ncheck-agent enroll --server-url <сервер> --token <токен>",
+        }), 201
+
+    @app.delete("/api/tokens/<int:token_id>")
+    def revoke_token(token_id):
+        """Отзыв токена регистрации по id (роль admin)."""
+        conn = connect()
+        try:
+            revoked = store.revoke_enrollment_token(
+                conn, token_id, actor=_actor_name()
+            )
+        finally:
+            conn.close()
+        if not revoked:
+            return _error(f"Токен {token_id} не найден или уже отозван", 404)
+        return jsonify({"ok": True, "id": token_id})
 
     @app.post("/api/v1/agents/enroll")
     def enroll():
