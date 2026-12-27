@@ -101,7 +101,9 @@ async def _hl_identify_many(ips, mode, max_concurrent):
         async with semaphore:
             try:
                 results[ip] = await client.identify(ip, mode=mode)
-            except Exception:
+            except Exception as exc:
+                logger.debug("hostlens: identify(%s) не удался: %s",
+                             ip, exc)
                 results[ip] = None
 
     await asyncio.gather(*(_one(ip) for ip in ips))
@@ -175,8 +177,10 @@ def _apply_dns_fallback(profile, ip):
         socket.setdefaulttimeout(settings.get("limits.hostname_timeout"))
         hostname, _, _ = socket.gethostbyaddr(ip)
         profile["hostname"] = hostname or ""
-    except Exception:
-        pass
+        if hostname:
+            logger.debug("reverse DNS %s -> %s", ip, hostname)
+    except Exception as e:
+        logger.debug("reverse DNS %s не сработал: %s", ip, e)
     finally:
         # Не оставляем процессу изменённый глобальный таймаут сокетов.
         socket.setdefaulttimeout(previous_timeout)
@@ -184,14 +188,20 @@ def _apply_dns_fallback(profile, ip):
 
 def _apply_oui_fallback(profile, macs):
     """mac-vendor-lookup — fallback для производителя, если hostlens не дал."""
-    if profile["manufacturer"] or not macs or not HAS_MAC_VENDOR:
+    if profile["manufacturer"] or not macs:
+        return
+    if not HAS_MAC_VENDOR:
+        logger.debug("mac-vendor-lookup недоступен — OUI для %s пропущен", macs[0])
         return
     try:
         org = _mac_lookup.lookup(macs[0])
         if org:
             profile["manufacturer"] = org
-    except Exception:
-        pass
+            logger.debug("OUI %s -> %s", macs[0], org)
+        else:
+            logger.debug("OUI %s: производитель не найден", macs[0])
+    except Exception as e:
+        logger.debug("OUI-поиск по %s не удался: %s", macs[0], e)
 
 
 def enrich_device(ip, macs, mode="fast"):
@@ -214,8 +224,14 @@ def enrich_device(ip, macs, mode="fast"):
     if HAS_HOSTLENS:
         try:
             _apply_hostlens(profile, _hl_identify(ip, mode=mode))
-        except Exception:
-            pass
+            logger.debug("%s: hostlens применил профиль (hostname=%r, тип=%r)",
+                         ip, profile["hostname"],
+                         profile["device_type"])
+        except Exception as e:
+            logger.debug("hostlens identify(%s) не удался: %s",
+                         ip, e)
+    else:
+        logger.debug("hostlens не установлен — обогащение %s через DNS/OUI", ip)
     _apply_dns_fallback(profile, ip)
     _apply_oui_fallback(profile, macs)
     return profile
@@ -244,14 +260,19 @@ def enrich_devices(ips, macs_by_ip=None, mode="fast", max_concurrent=None):
             hl_results = _hl_identify_batch(
                 ips, mode=mode, max_concurrent=max_concurrent
             )
-        except Exception:
+        except Exception as e:
+            logger.warning("hostlens batch-обогащение не удалось: %s", e)
             hl_results = {}
         for ip in ips:
             _apply_hostlens(profiles[ip], hl_results.get(ip))
+    elif ips:
+        logger.debug("hostlens не установлен — батч-обогащение через DNS/OUI")
 
     for ip in ips:
         _apply_dns_fallback(profiles[ip], ip)
         _apply_oui_fallback(profiles[ip], macs_by_ip.get(ip))
+    logger.debug("Обогащение профилей завершено: хостов %d (hostlens=%s)",
+                 len(ips), HAS_HOSTLENS)
     return profiles
 
 
@@ -268,8 +289,8 @@ def _find_powershell():
             found = shutil.which(name)
             if found:
                 return found
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("Поиск %s в PATH не удался: %s", name, e)
     for path in (
         "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe",
         "/mnt/c/Program Files/PowerShell/7/pwsh.exe",
@@ -322,10 +343,15 @@ def resolve_hostnames_via_windows(ips, timeout=120):
             stderr=subprocess.DEVNULL, timeout=timeout, text=True,
         ).strip()
         if not out or out == "{}":
+            logger.debug("Windows DNS: PTR-записи не получены")
             return {}
         import json
         data = json.loads(out)
-        return data if isinstance(data, dict) else {}
+        if isinstance(data, dict):
+            logger.debug("Windows DNS: разрешено имён %d", len(data))
+            return data
+        logger.debug("Windows DNS: неожиданный формат ответа")
+        return {}
     except subprocess.TimeoutExpired:
         logger.warning("Windows-резолвер: таймаут (%s с)", timeout)
         return {}
@@ -342,7 +368,10 @@ def resolve_hostnames_via_netbios(ips, timeout=2, max_workers=None):
 
     Возвращает {ip: hostname}. Требует пакет `samba-common-bin`.
     """
-    if not shutil.which("nmblookup") or not ips:
+    if not shutil.which("nmblookup"):
+        logger.debug("nmblookup не найден — NetBIOS-резолвинг пропущен")
+        return {}
+    if not ips:
         return {}
 
     if max_workers is None:
@@ -367,8 +396,10 @@ def resolve_hostnames_via_netbios(ips, timeout=2, max_workers=None):
                 if parts[1] == "<00>" and "<GROUP>" not in parts:
                     name = parts[0].strip()
                     if name and name != ip and "<" not in name:
+                        logger.debug("NetBIOS %s -> %s", ip, name)
                         return ip, name
-        except Exception:
+        except Exception as e:
+            logger.debug("NetBIOS-опрос %s не удался: %s", ip, e)
             return ip, None
         return ip, None
 
@@ -381,6 +412,8 @@ def resolve_hostnames_via_netbios(ips, timeout=2, max_workers=None):
                     result[ip] = name
     except Exception as e:
         logger.warning("Параллельный NetBIOS: %s", e)
+    logger.debug("NetBIOS-резолвинг: разрешено %d из %d",
+                 len(result), len(ips))
     return result
 
 
@@ -393,7 +426,9 @@ def llmnr_probe(ip, timeout=2):
     try:
         from scapy.all import IP, UDP, DNS, DNSQR, send, sniff
         from threading import Thread
-    except Exception:
+    except Exception as e:
+        logger.debug("scapy недоступен — LLMNR-проба %s пропущена: %s",
+                     ip, e)
         return ""
 
     rev = ".".join(reversed(ip.split("."))) + ".in-addr.arpa"
@@ -413,10 +448,12 @@ def llmnr_probe(ip, timeout=2):
                         if ans.type == 12 and hasattr(ans, "rdata"):
                             found["name"] = str(ans.rdata).rstrip(".")
                             return
-                except Exception:
+                except Exception as e:
+                    logger.debug("LLMNR: разбор пакета не удался: %s", e)
                     continue
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("LLMNR-слушатель для %s не сработал: %s",
+                         ip, e)
 
     listener = Thread(target=_listener, daemon=True)
     listener.start()
@@ -429,8 +466,12 @@ def llmnr_probe(ip, timeout=2):
         )
         send(pkt, verbose=False)
         listener.join(timeout + 1)
-    except Exception:
-        pass
+    except Exception as e:
+        logger.debug("LLMNR-запрос к %s не отправлен: %s", ip, e)
+    if found["name"]:
+        logger.debug("LLMNR %s -> %s", ip, found["name"])
+    else:
+        logger.debug("LLMNR %s: имени не получено", ip)
     return found["name"]
 
 
@@ -465,8 +506,8 @@ def grab_http_info(ip, port, timeout=2):
                       re.IGNORECASE | re.DOTALL)
         if m:
             info["title"] = re.sub(r"\s+", " ", m.group(1).strip())[:200]
-    except Exception:
-        pass
+    except Exception as e:
+        logger.debug("HTTP-баннер %s:%s не получен: %s", ip, port, e)
     return info
 
 
@@ -496,15 +537,17 @@ def grab_tls_info(ip, port, timeout=3):
                 attrs = cert.subject.get_attributes_for_oid(NameOID.COMMON_NAME)
                 if attrs:
                     info["subject"] = attrs[0].value
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("TLS %s:%s: subject не разобран: %s",
+                             ip, port, e)
 
             try:
                 attrs = cert.issuer.get_attributes_for_oid(NameOID.COMMON_NAME)
                 if attrs:
                     info["issuer"] = attrs[0].value
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("TLS %s:%s: issuer не разобран: %s",
+                             ip, port, e)
 
             try:
                 not_after = getattr(cert, "not_valid_after_utc", None)
@@ -514,22 +557,25 @@ def grab_tls_info(ip, port, timeout=3):
 
                 if not_after:
                     info["not_after"] = not_after.strftime("%Y-%m-%d %H:%M:%S")
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("TLS %s:%s: срок действия не разобран: %s",
+                             ip, port, e)
 
             try:
                 ext = cert.extensions.get_extension_for_class(
                     x509.SubjectAlternativeName
                 )
                 info["san"] = ext.value.get_values_for_type(x509.DNSName)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("TLS %s:%s: SAN не разобран: %s",
+                             ip, port, e)
 
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("cryptography недоступен — сертификат %s:%s не разобран: %s", ip, port, e)
 
-    except Exception:
-        pass
+    except Exception as e:
+        logger.debug("TLS %s:%s: соединение/рукопожатие не удалось: %s",
+                     ip, port, e)
 
     return info
 
@@ -540,7 +586,8 @@ def grab_banner_simple(ip, port, timeout=2):
         with socket.create_connection((ip, port), timeout=timeout) as s:
             data = s.recv(1024)
         return data.decode("utf-8", errors="replace").strip()[:200]
-    except Exception:
+    except Exception as e:
+        logger.debug("Баннер %s:%s не прочитан: %s", ip, port, e)
         return ""
 
 
@@ -578,7 +625,8 @@ def grab_ssdp(ip, timeout=2):
                 result["location"] = line.split(":", 1)[1].strip()
             elif low.startswith("st:"):
                 result["st"] = line.split(":", 1)[1].strip()
-    except Exception:
+    except Exception as e:
+        logger.debug("SSDP-запрос к %s без ответа: %s", ip, e)
         return result
 
     if result["location"]:
@@ -605,8 +653,11 @@ def grab_ssdp(ip, timeout=2):
                               re.IGNORECASE | re.DOTALL)
                 if m:
                     result[key] = m.group(1).strip()[:200]
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("SSDP Location %s не разобран: %s",
+                         result["location"], e)
+    logger.debug("SSDP %s: server=%r, st=%r, модель=%r", ip,
+                 result["server"], result["st"], result["model"])
     return result
 
 
@@ -616,9 +667,10 @@ def ping_ttl(ip, timeout=1.0):
         from scapy.all import IP, ICMP, sr1
         reply = sr1(IP(dst=ip) / ICMP(), timeout=timeout, verbose=False)
         if reply and reply.haslayer(IP):
+            logger.debug("ICMP-эхо %s: TTL=%d", ip, reply[IP].ttl)
             return reply[IP].ttl
-    except Exception:
-        pass
+    except Exception as e:
+        logger.debug("ICMP TTL для %s не получен: %s", ip, e)
     return None
 
 
@@ -682,17 +734,22 @@ def gather_banners(ip, open_ports, timeout=2):
         ssdp = grab_ssdp(ip, timeout)
         if any(v for v in ssdp.values()):
             banners["ssdp"] = ssdp
-    except Exception:
-        pass
+    except Exception as e:
+        logger.debug("SSDP для %s не сработал: %s", ip, e)
 
     # TTL (ICMP)
     try:
         ttl = ping_ttl(ip, timeout)
         banners["ttl"] = ttl
         banners["os_guess"] = ttl_to_os(ttl)
-    except Exception:
-        pass
+    except Exception as e:
+        logger.debug("TTL для %s не определён: %s", ip, e)
 
+    logger.debug("Баннеры %s: http=%d, tls=%d, simple=%d, ssdp=%s, ttl=%s, ос=%r",
+                 ip, len(banners["http"]), len(banners["tls"]),
+                 len(banners["simple"]),
+                 "да" if banners["ssdp"] else "нет",
+                 banners["ttl"], banners["os_guess"])
     return banners
 
 
@@ -778,6 +835,7 @@ def snmp_probe(ip, communities=("public", "private", ""), timeout=2):
     или None, если snmpget недоступен / устройство не отвечает.
     """
     if not HAS_SNMPGET:
+        logger.debug("snmpget не найден — SNMP-проба %s пропущена", ip)
         return None
 
     oids = [oid for oid, _ in _SNMP_OIDS]
@@ -794,10 +852,13 @@ def snmp_probe(ip, communities=("public", "private", ""), timeout=2):
                 capture_output=True, text=True, timeout=timeout + 3,
                 errors="replace",
             )
-        except (subprocess.TimeoutExpired, Exception):
+        except (subprocess.TimeoutExpired, Exception) as e:
+            logger.debug("snmpget для %s не отработал: %s", ip, e)
             return None
 
         if proc.returncode != 0 or not proc.stdout:
+            logger.debug("snmpget %s: пустой ответ (rc=%s)", ip,
+                         proc.returncode)
             continue
 
         result = {}
@@ -825,8 +886,11 @@ def snmp_probe(ip, communities=("public", "private", ""), timeout=2):
 
         if result:
             result["community"] = community
+            logger.debug("SNMP %s: получены данные (ключей %d)", ip,
+                         len(result))
             return result
 
+    logger.debug("SNMP %s: данных не получено ни по одной community", ip)
     return None
 
 
@@ -858,6 +922,7 @@ def smb_probe(ip, timeout=3):
     или None, если подключиться не удалось.
     """
     if not HAS_IMPACKET:
+        logger.debug("impacket не установлен — SMB-проба %s пропущена", ip)
         return None
 
     result = {}
@@ -874,8 +939,9 @@ def smb_probe(ip, timeout=3):
                 v = getattr(conn, getter)() or ""
                 if v:
                     result[key] = str(v).strip()
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("SMB %s: свойство %s не получено: %s",
+                             ip, getter, e)
 
         # Список шар — часто access denied на анонимных подключениях
         try:
@@ -895,21 +961,29 @@ def smb_probe(ip, timeout=3):
                         share_list.append(
                             f"{name}" + (f" ({remark})" if remark else "")
                         )
-                except Exception:
+                except Exception as e:
+                    logger.debug("SMB %s: запись о шаре пропущена: %s",
+                                 ip, e)
                     continue
             if share_list:
                 result["shares"] = share_list[:15]
-        except Exception:
-            pass
-    except Exception:
+        except Exception as e:
+            logger.debug("SMB %s: список шар недоступен: %s", ip, e)
+    except Exception as e:
+        logger.debug("SMB %s: подключение не удалось: %s", ip, e)
         return None
     finally:
         if conn is not None:
             try:
                 conn.logoff()
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("SMB %s: logoff не выполнен: %s", ip, e)
 
+    if result:
+        logger.debug("SMB %s: сервер=%r, домен=%r, ОС=%r, шар %d", ip,
+                     result.get("server_name"),
+                     result.get("domain"), result.get("os"),
+                     len(result.get("shares", [])))
     return result if result else None
 
 

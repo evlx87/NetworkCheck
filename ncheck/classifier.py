@@ -11,6 +11,10 @@ NetworkCheck — классификация устройств.
   • classify_device(open_ports, manufacturer="") -> (тип, уверенность)
 """
 
+import logging
+
+logger = logging.getLogger(__name__)
+
 
 # ---------- Правила классификации ----------
 # (тип, обязательные порты, запрещённые порты, уверенность)
@@ -66,14 +70,25 @@ def classify_device(open_ports, manufacturer=""):
     Если сработало и правило по портам, и правило по OUI — побеждает
     порт-правило (оно точнее).
     """
-    port_set = {p["port"] for p in open_ports
-                if isinstance(p, dict) and "port" in p}
+    valid_ports = [p for p in open_ports
+                   if isinstance(p, dict) and "port" in p]
+    invalid_count = len(open_ports) - len(valid_ports)
+    if invalid_count:
+        logger.debug("классификация: пропущено записей без поля port: %d", invalid_count)
+    port_set = {p["port"] for p in valid_ports}
     mfr_lower = (manufacturer or "").lower()
+    logger.debug("классификация: порты %s, производитель %r",
+                 sorted(port_set), manufacturer)
 
     # 1) Правила по портам (по порядку — первое совпадение)
     if port_set:
         for dtype, required, forbidden, conf in DEVICE_TYPE_RULES:
             if required.issubset(port_set) and not (forbidden & port_set):
+                logger.debug(
+                    "порт-правило сработало: тип=%s, уверенность=%.2f, "
+                    "требовались порты %s",
+                    dtype, conf, sorted(required),
+                )
                 return dtype, conf
 
     # 2) Правила по OUI (производитель)
@@ -82,24 +97,31 @@ def classify_device(open_ports, manufacturer=""):
         if any(k in mfr_lower for k in
                ("zyxel", "routerboard", "mikrotik", "tp-link",
                 "ubiquiti", "cisco systems", "aruba", "netgear", "d-link")):
+            logger.debug("OUI-признак «сетевое оборудование» (%r): network_device, 0.65", mfr_lower)
             return "network_device", 0.65
 
         # IP-телефоны
         if any(k in mfr_lower for k in
                ("yealink", "polycom", "grandstream", "avaya", "snom")):
+            logger.debug("OUI-признак «IP-телефония» (%r): ip_phone, 0.70", mfr_lower)
             return "ip_phone", 0.70
 
         # Принтеры (без HP — HP делают и ПК)
         if any(k in mfr_lower for k in
                ("canon", "pantum", "epson", "brother", "xerox",
                 "kyocera", "sharp", "ricoh")):
+            logger.debug("OUI-признак «принтер» (%r): printer, 0.60", mfr_lower)
             return "printer", 0.60
 
         # HP — только если есть явные порты принтера
         if "hp" in mfr_lower or "hewlett" in mfr_lower:
             if 631 in port_set or 9100 in port_set or 515 in port_set:
+                logger.debug("OUI «HP» и принтер-порты: printer, 0.70")
                 return "printer", 0.70
+            logger.debug("OUI «HP» без портов 631/9100/515 — тип не присваиваю (у HP бывают и ПК)")
 
+    logger.debug("классификация без результата: порты=%s, OUI=%r",
+                 sorted(port_set), manufacturer)
     return "", 0.0
 
 
