@@ -10,11 +10,19 @@
 """
 
 import logging
+import logging.handlers
 import sys
 
 ROOT_LOGGER_NAME = "ncheck"
 CONSOLE_FORMAT = "%(message)s"
 FILE_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
+# Дефолты ротации файла лога: 5 МБ на файл и три резервные копии
+# (scan.log.1 … scan.log.3). Логи дописываются между запусками и не
+# затираются — это важно для диагностики повторных запусков.
+DEFAULT_MAX_BYTES = 5 * 1024 * 1024
+DEFAULT_BACKUP_COUNT = 3
+
+logger = logging.getLogger(__name__)
 
 
 class _DynamicStderrHandler(logging.StreamHandler):
@@ -29,18 +37,30 @@ class _DynamicStderrHandler(logging.StreamHandler):
         super().emit(record)
 
 
-def configure_logging(level=logging.INFO, log_file=None):
+def configure_logging(level=logging.INFO, log_file=None,
+                      max_bytes=DEFAULT_MAX_BYTES,
+                      backup_count=DEFAULT_BACKUP_COUNT):
     """Настраивает логгер ``ncheck``: консоль (stderr) и опционально файл.
 
     Повторный вызов заменяет прежние обработчики (старые закрываются).
     Возвращает логгер ``ncheck``. Если не удалось открыть ``log_file``,
     выбрасывает OSError, не меняя текущую конфигурацию.
+
+    Файловый обработчик — :class:`~logging.handlers.RotatingFileHandler`:
+    запись идёт в конец файла (mode="a"), при достижении ``max_bytes``
+    байт файл ротируется с хранением ``backup_count`` резервных копий.
+    Ранее использовался FileHandler(mode="w"), и логи затирались при
+    каждом запуске. Сигнатура совместима: ``max_bytes`` и ``backup_count``
+    — необязательные параметры с дефолтами.
     """
     handlers = []
 
     # Сначала открываем файл: при ошибке прежняя конфигурация остаётся целой.
     if log_file:
-        file_handler = logging.FileHandler(log_file, mode="w", encoding="utf-8")
+        file_handler = logging.handlers.RotatingFileHandler(
+            log_file, mode="a", encoding="utf-8",
+            maxBytes=max_bytes, backupCount=backup_count,
+        )
         file_handler.setLevel(level)
         file_handler.setFormatter(logging.Formatter(FILE_FORMAT))
         handlers.append(file_handler)
@@ -50,28 +70,32 @@ def configure_logging(level=logging.INFO, log_file=None):
     console.setFormatter(logging.Formatter(CONSOLE_FORMAT))
     handlers.append(console)
 
-    logger = logging.getLogger(ROOT_LOGGER_NAME)
-    for old in list(logger.handlers):
-        logger.removeHandler(old)
+    root = logging.getLogger(ROOT_LOGGER_NAME)
+    for old in list(root.handlers):
+        root.removeHandler(old)
         try:
             old.close()
         except Exception:
             pass
-    logger.setLevel(level)
-    logger.propagate = False
+    root.setLevel(level)
+    root.propagate = False
     for handler in handlers:
-        logger.addHandler(handler)
-    return logger
+        root.addHandler(handler)
+    logger.debug(
+        "Логирование настроено: уровень %s, файл %s",
+        logging.getLevelName(level), log_file or "только консоль",
+    )
+    return root
 
 
 def reset_logging():
     """Снимает обработчики с логгера ``ncheck`` (для тестов)."""
-    logger = logging.getLogger(ROOT_LOGGER_NAME)
-    for old in list(logger.handlers):
-        logger.removeHandler(old)
+    root = logging.getLogger(ROOT_LOGGER_NAME)
+    for old in list(root.handlers):
+        root.removeHandler(old)
         try:
             old.close()
         except Exception:
             pass
-    logger.setLevel(logging.NOTSET)
-    logger.propagate = True
+    root.setLevel(logging.NOTSET)
+    root.propagate = True
