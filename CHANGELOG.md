@@ -8,11 +8,14 @@
 
 ### Changed
 
-- **Рост покрытия (цель ≥70% достигнута):** 176 → 329 тестов, coverage
-  `ncheck/` 58.1% → 70.6%. Новые наборы с моками OS-вызовов и сети:
-  `agent/collector` (99.1%), `diagnose` (100%), `utils` (74.5%),
-  `assets` (96.9%), `classifier` (100%), `server/scheduler` (100%),
-  `agent/cli` (97.4%).
+- **Рост покрытия (цель ≥70% достигнута и перевыполнена):** 176 → 547
+  тестов, coverage `ncheck/` 58.1% → 87.9%. Раунд 1 (PR #20): наборы с
+  моками OS-вызовов и сети (`agent/collector` 99.1%, `diagnose` 100%,
+  `utils` 74.5%, `assets` 96.9%, `classifier` 100%, `server/scheduler`
+  100%, `agent/cli` 97.4%) + фикс бага `_linux_cpu_model`. Раунд 2 закрыл
+  оставшиеся пробелы: `enrichment.py` 92.8%, `agent/client.py` 99.2%,
+  `inspect.py` 99.4%, `server/cli.py` 91.1%, `admin_cli.py` 97.9%,
+  `discovery.py` 83.3%.
 
 ### Fixed
 
