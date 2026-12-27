@@ -9,6 +9,7 @@
 
 import csv
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -353,3 +354,41 @@ def test_assets_export_json_explicit_output(db_path, tmp_path, capsys):
     rows = json.loads(target.read_text(encoding="utf-8"))
     assert len(rows) == 1
     assert rows[0]["primary_mac"] == "AA:BB:CC:DD:EE:FF"
+
+
+# ================= РАУНД 4: ХВОСТЫ ПОКРЫТИЯ =================
+# ===== ROUND-4 COV-TAILS =====
+# Запасная ветка main() (строки 486–487): argparse с required=True не
+# пропускает неизвестные команды, поэтому парсер подменяется заглушкой.
+
+
+class _StubParser:
+    """Заглушка парсера: заготовленная Namespace и протокол справки."""
+
+    def __init__(self, **namespace):
+        self._namespace = SimpleNamespace(**namespace)
+        self.help_printed = False
+
+    def parse_args(self, argv=None):
+        return self._namespace
+
+    def print_help(self):
+        self.help_printed = True
+
+
+def test_main_unknown_command_prints_help_and_returns_one(monkeypatch):
+    """Команда вне db/assets — справка и код возврата 1."""
+    stub = _StubParser(command="нет-такой")
+    monkeypatch.setattr(admin_cli, "build_parser", lambda: stub)
+
+    assert admin_cli.main(["что-то"]) == 1
+    assert stub.help_printed
+
+
+def test_main_unknown_assets_command_falls_back(monkeypatch):
+    """Ветка assets с чужим assets_command доходит до того же хвоста."""
+    stub = _StubParser(command="assets", assets_command="purge")
+    monkeypatch.setattr(admin_cli, "build_parser", lambda: stub)
+
+    assert admin_cli.main(["assets", "purge"]) == 1
+    assert stub.help_printed
