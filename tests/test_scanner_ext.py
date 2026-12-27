@@ -437,3 +437,20 @@ def test_build_snapshot_reads_settings_defaults(scan_env):
 
     assert snapshot["subnet"] == "10.0.0.0/24"
     assert online == []
+
+
+def test_ipv6_direct_build_reads_settings_defaults(scan_env):
+    # _build_snapshot_ipv6 вызывается напрямую: None -> settings.get.
+    # (build_snapshot разрешает значения раньше — здесь проверяем саму ветку.)
+    scan_env["ndp"] = {"2001:db8::1": "aa:bb:cc:dd:ee:ff"}
+    scan_env["ports"] = {"2001:db8::1": [{"port": 80, "service": "http"}]}
+
+    snapshot, online = scanner._build_snapshot_ipv6(
+        scanner.IPv6Network("2001:db8::/64"), {},
+        timestamp="2026-01-01T00:00:00",
+        passive_timeout=None, enable_ports=True,
+        ports_range=None, nmap_args=None,
+    )
+
+    assert online[0]["open_ports"] == [{"port": 80, "service": "http"}]
+    assert "args: -T4 -6" in _log_text(scanner.logger)

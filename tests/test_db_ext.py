@@ -462,3 +462,24 @@ def test_migrate_timestamps_missing_table_is_skipped(tmp_path):
     # Старая/неполная БД: отсутствующая таблица пропускается без ошибки.
     assert counts["assets"] == 0
     assert counts["total"] == 0
+
+
+def test_init_db_logs_data_migration_counts(tmp_path):
+    db_file = tmp_path / "ncheck.db"
+    _snapshot_file(tmp_path, "known_devices.json",
+                   {"10.0.0.1": {"macs": ["aa"], "hostname": "r"}})
+    _snapshot_file(tmp_path, "scan_history.json", [
+        {"timestamp": "2026-01-01T00:00:00", "subnet": "10.0.0.0/24",
+         "total_hosts": 254, "online_count": 1, "offline_count": 0,
+         "conflict_count": 0, "duration_sec": None},
+    ])
+
+    applied = db.init_db(str(db_file))
+
+    assert applied == [1, 2]
+    conn = db.get_connection(str(db_file))
+    try:
+        runs = conn.execute("SELECT COUNT(*) FROM scan_runs").fetchone()[0]
+    finally:
+        conn.close()
+    assert runs == 1
