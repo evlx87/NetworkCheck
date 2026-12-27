@@ -149,6 +149,10 @@
   .compare-box h3 { margin: 0; font-size: 13.5px; }
   .notif-summary { padding: 0 22px 12px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; color: var(--muted); font-size: 13px; }
   .notif-error { color: var(--danger); }
+  .report-block { padding: 6px 22px 14px; }
+  .report-block h3 { margin: 0 0 8px; font-size: 14px; }
+  .report-toolbar { padding: 0 0 4px; }
+  .report-hint { margin: 8px 0 0; color: var(--muted); max-width: 760px; }
   .table-wrap { overflow-x: auto; }
   table { border-collapse: collapse; width: 100%; font-size: 13px; }
   th {
@@ -270,6 +274,7 @@
     <button class="tab-btn" type="button" data-tab="agents">Агенты<span class="count" id="tab-count-agents"></span></button>
     <button class="tab-btn" type="button" data-tab="tokens">Токены регистрации</button>
     <button class="tab-btn" type="button" data-tab="notifications">Уведомления</button>
+    <button class="tab-btn" type="button" data-tab="reports">Отчёты</button>
     <button class="tab-btn" type="button" data-tab="stats">Аналитика</button>
     <button class="tab-btn" type="button" data-tab="audit">Аудит</button>
   </nav>
@@ -468,6 +473,43 @@
     </div>
   </section>
 
+  <section class="panel hidden" id="tab-reports">
+    <div class="panel-head">
+      <div>
+        <h2>Формирование отчётов</h2>
+        <p>Отчёты по сканированиям и выгрузки текущей базы. Файлы формируются сервером и скачиваются через браузер; каждая генерация пишется в журнал аудита.</p>
+      </div>
+    </div>
+    <div class="report-block">
+      <h3>Отчёт по сканированию</h3>
+      <div class="toolbar report-toolbar">
+        <label class="small" for="report-scan">Скан:&nbsp;<select id="report-scan" class="select" aria-label="Скан для отчёта"></select></label>
+        <span class="export-group" role="group" aria-label="Форматы отчёта по скану">
+          <button class="btn btn-export" type="button" data-report-format="html" title="Статический HTML-дашборд по скану — открывается в браузере">HTML</button>
+          <button class="btn btn-export" type="button" data-report-format="xlsx" title="Excel: сводка, устройства, сравнение с предыдущим сканом, статистика">XLSX</button>
+          <button class="btn btn-export" type="button" data-report-format="json" title="JSON: сводка, устройства, изменения">JSON</button>
+        </span>
+      </div>
+      <p class="small report-hint">HTML повторяет живой дашборд (данные встроены в файл, работает офлайн). XLSX/JSON включают сравнение с предыдущим сканом, если он есть.</p>
+    </div>
+    <div class="report-block">
+      <h3>Текущая база</h3>
+      <div class="toolbar report-toolbar">
+        <span class="export-group" role="group" aria-label="Выгрузка активов">
+          <button class="btn btn-export" type="button" data-export="devices" data-format="csv" title="Выгрузить активы с текущими фильтрами (CSV)">Активы CSV</button>
+          <button class="btn btn-export" type="button" data-export="devices" data-format="xlsx" title="Выгрузить активы с текущими фильтрами (XLSX)">Активы XLSX</button>
+          <button class="btn btn-export" type="button" data-export="devices" data-format="json" title="Выгрузить активы с текущими фильтрами (JSON)">Активы JSON</button>
+        </span>
+        <span class="export-group" role="group" aria-label="Выгрузка событий">
+          <button class="btn btn-export" type="button" data-export="events" data-format="csv" title="Выгрузить события с текущим фильтром (CSV)">События CSV</button>
+          <button class="btn btn-export" type="button" data-export="events" data-format="xlsx" title="Выгрузить события с текущим фильтром (XLSX)">События XLSX</button>
+          <button class="btn btn-export" type="button" data-export="events" data-format="json" title="Выгрузить события с текущим фильтром (JSON)">События JSON</button>
+        </span>
+      </div>
+      <p class="small report-hint">Выгрузки используют те же эндпоинты /api/export/*, что и кнопки на вкладках «Активы» и «События», — с учётом их текущих фильтров.</p>
+    </div>
+  </section>
+
   <section class="panel hidden" id="tab-stats">
     <div class="panel-head">
       <div>
@@ -596,6 +638,7 @@ const state = {
   tokens: { items: [], error: '' },
   compare: { result: null, error: '' },
   notifications: { data: null, error: '' },
+  reports: { scans: [], error: '' },
 };
 
 const $ = (id) => document.getElementById(id);
@@ -908,6 +951,23 @@ async function loadTab(tabKey) {
       }
     }
     renderNotifications();
+    return;
+  }
+  if (tabKey === 'reports') {
+    if (STATIC_MODE) {
+      state.reports.scans = [];
+      state.reports.error = '';
+    } else {
+      try {
+        const data = await getJSON('/api/scans?limit=50');
+        state.reports.scans = data.items || [];
+        state.reports.error = '';
+      } catch (error) {
+        state.reports.scans = [];
+        state.reports.error = error.message || String(error);
+      }
+    }
+    renderReports();
     return;
   }
   if (tabKey === 'audit') {
@@ -1278,6 +1338,73 @@ async function testNotificationChannel(channelName, button) {
   }
 }
 
+// --- Отчёты (генерация файлов на сервере) -------------------------------------
+function triggerDownload(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const anchor = el('a');
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
+function populateReportScanSelects() {
+  const sel = $('report-scan');
+  clear(sel);
+  state.reports.scans.forEach((scan) => {
+    const label = '#' + scan.id + ' · '
+      + formatTime(scan.finished_at || scan.started_at)
+      + (scan.subnet ? ' · ' + scan.subnet : '');
+    const option = el('option', '', label);
+    option.value = String(scan.id);
+    sel.appendChild(option);
+  });
+  if (state.reports.scans.length) {
+    sel.value = String(state.reports.scans[0].id);
+  }
+}
+
+function renderReports() {
+  const sel = $('report-scan');
+  if (state.reports.error) {
+    clear(sel);
+    sel.appendChild(el('option', '', 'Ошибка: ' + state.reports.error));
+    return;
+  }
+  populateReportScanSelects();
+}
+
+async function downloadReport(format) {
+  const scanId = $('report-scan').value;
+  if (!scanId) {
+    showError('Отчёт: выберите скан в списке.');
+    return;
+  }
+  const params = new URLSearchParams();
+  params.set('scan_id', scanId);
+  params.set('format', format);
+  const headers = { 'Accept': '*/*' };
+  const apiKey = getApiKey();
+  if (apiKey) headers['Authorization'] = 'Bearer ' + apiKey;
+  try {
+    const response = await fetch('/api/reports/download?' + params.toString(), { cache: 'no-store', headers });
+    if (!response.ok) {
+      let detail = 'HTTP ' + response.status;
+      try { const data = await response.json(); detail = data.error || detail; } catch (_) {}
+      throw new Error(detail);
+    }
+    const blob = await response.blob();
+    const disposition = response.headers.get('Content-Disposition') || '';
+    const match = disposition.match(/filename="?([^";]+)"?/);
+    const filename = match ? match[1] : 'report.' + format;
+    triggerDownload(blob, filename);
+  } catch (error) {
+    showError('Отчёт: ' + (error.message || String(error)));
+  }
+}
+
 function renderEvents() {
   const body = $('events-body');
   clear(body);
@@ -1514,14 +1641,7 @@ async function exportData(kind, format) {
     const disposition = response.headers.get('Content-Disposition') || '';
     const match = disposition.match(/filename="?([^";]+)"?/);
     const filename = match ? match[1] : kind + '.' + format;
-    const url = URL.createObjectURL(blob);
-    const anchor = el('a');
-    anchor.href = url;
-    anchor.download = filename;
-    document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    triggerDownload(blob, filename);
   } catch (error) {
     showError('Экспорт: ' + (error.message || String(error)));
   }
@@ -1852,7 +1972,7 @@ function switchTab(tabKey) {
   document.querySelectorAll('.tab-btn').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.tab === tabKey);
   });
-  ['devices', 'scans', 'events', 'agents', 'tokens', 'notifications', 'stats', 'audit'].forEach((key) => {
+  ['devices', 'scans', 'events', 'agents', 'tokens', 'notifications', 'reports', 'stats', 'audit'].forEach((key) => {
     $('tab-' + key).classList.toggle('hidden', key !== tabKey);
   });
 }
@@ -1924,6 +2044,9 @@ function bindControls() {
   });
   document.querySelectorAll('[data-export]').forEach((button) => {
     button.addEventListener('click', () => exportData(button.dataset.export, button.dataset.format));
+  });
+  document.querySelectorAll('[data-report-format]').forEach((button) => {
+    button.addEventListener('click', () => downloadReport(button.dataset.reportFormat));
   });
   $('compare-btn').addEventListener('click', compareScans);
   $('token-create-btn').addEventListener('click', createEnrollmentToken);
@@ -2002,6 +2125,8 @@ function initStaticMode() {
   if (tokensTab) tokensTab.classList.add('hidden');
   const notifTab = document.querySelector('[data-tab="notifications"]');
   if (notifTab) notifTab.classList.add('hidden');
+  const reportsTab = document.querySelector('[data-tab="reports"]');
+  if (reportsTab) reportsTab.classList.add('hidden');
   const intervalSelect = $('refresh-interval');
   if (intervalSelect) intervalSelect.classList.add('hidden');
   document.querySelectorAll('.export-group').forEach((node) => node.classList.add('hidden'));

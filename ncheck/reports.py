@@ -376,9 +376,8 @@ def write_stats_sheet(wb, snapshot):
                  len(type_counts), len(mfr_counts), len(status_counts))
 
 
-def write_excel_report(snapshot, previous, filename, known_count):
-    """Главный сборщик Excel-файла: Сводка + Все IP + [Сравнение] + Статистика."""
-    logger.info("Формирование Excel-отчёта: %s", filename)
+def build_excel_report_bytes(snapshot, previous=None, known_count=0):
+    """Excel-отчёт как bytes: Сводка + Все IP + [Сравнение] + Статистика."""
     wb = Workbook()
     wb.remove(wb.active)
     write_summary_sheet(wb, snapshot, known_count)
@@ -386,18 +385,26 @@ def write_excel_report(snapshot, previous, filename, known_count):
     if previous:
         write_comparison_sheet(wb, previous, snapshot)
     write_stats_sheet(wb, snapshot)
+    buffer = io.BytesIO()
+    wb.save(buffer)
+    return buffer.getvalue()
+
+
+def write_excel_report(snapshot, previous, filename, known_count):
+    """Главный сборщик Excel-файла: Сводка + Все IP + [Сравнение] + Статистика."""
+    logger.info("Формирование Excel-отчёта: %s", filename)
+    body = build_excel_report_bytes(snapshot, previous, known_count)
     try:
-        wb.save(filename)
+        with open(filename, "wb") as f:
+            f.write(body)
     except Exception:
         logger.exception("Не удалось сохранить Excel-отчёт: %s", filename)
         raise
-    logger.info("Excel-отчёт сохранён: %s (%d байт)", filename,
-                Path(filename).stat().st_size)
+    logger.info("Excel-отчёт сохранён: %s (%d байт)", filename, len(body))
 
 
-def write_json_report(snapshot, previous, filename, known_count):
-    """Экспорт в JSON: summary + devices + changes."""
-    logger.info("Формирование JSON-отчёта: %s", filename)
+def build_json_report_bytes(snapshot, previous=None, known_count=0):
+    """JSON-отчёт как bytes: summary + devices + changes."""
     total = snapshot.get("total_hosts")
     data = {
         "timestamp": snapshot["timestamp"],
@@ -422,14 +429,20 @@ def write_json_report(snapshot, previous, filename, known_count):
                                       if previous else [])
         ],
     }
+    return json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8")
+
+
+def write_json_report(snapshot, previous, filename, known_count):
+    """Экспорт в JSON: summary + devices + changes."""
+    logger.info("Формирование JSON-отчёта: %s", filename)
+    body = build_json_report_bytes(snapshot, previous, known_count)
     try:
-        with open(filename, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
+        with open(filename, "wb") as f:
+            f.write(body)
     except Exception:
         logger.exception("Не удалось сохранить JSON-отчёт: %s", filename)
         raise
-    logger.info("JSON-отчёт сохранён: %s (%d байт)", filename,
-                Path(filename).stat().st_size)
+    logger.info("JSON-отчёт сохранён: %s (%d байт)", filename, len(body))
 
 
 # ---------- HTML-дашборд ----------
@@ -732,15 +745,16 @@ def build_dashboard_payload(snapshot, history=None, known_count=0):
     }
 
 
-def write_html_dashboard(snapshot, history, filename, known_count=0):
-    """Статический HTML-дашборд из живого шаблона ncheck/web/dashboard.html.
+def build_html_report_bytes(snapshot, history=None, known_count=0):
+    """Статический HTML-дашборд со встроенными данными как bytes.
 
     Единый набор компонентов/стилей (этап 3.2): снимок — тот же файл,
     что и живой дашборд, с встроенным payload build_dashboard_payload.
     JS шаблона видит window.NCHECK_EMBEDDED и рендерит без обращения
     к API (фильтры в статическом режиме выполняются на клиенте).
+    Используют и запись в файл (write_html_dashboard), и API отчётов
+    (/api/reports/download).
     """
-    logger.info("Формирование HTML-дашборда: %s", filename)
     try:
         template_text = _DASHBOARD_TEMPLATE_PATH.read_text(
             encoding="utf-8")
@@ -759,14 +773,20 @@ def write_html_dashboard(snapshot, history, filename, known_count=0):
     html = template_text.replace(
         _EMBEDDED_MARKER, _script_safe_json(payload), 1
     )
+    return html.encode("utf-8")
+
+
+def write_html_dashboard(snapshot, history, filename, known_count=0):
+    """Сохраняет статический HTML-дашборд из живого шаблона в файл."""
+    logger.info("Формирование HTML-дашборда: %s", filename)
+    body = build_html_report_bytes(snapshot, history, known_count)
     try:
-        with open(filename, "w", encoding="utf-8") as f:
-            f.write(html)
+        with open(filename, "wb") as f:
+            f.write(body)
     except Exception:
         logger.exception("Не удалось сохранить HTML-дашборд: %s", filename)
         raise
-    logger.info("HTML-дашборд сохранён: %s (%d байт)", filename,
-                Path(filename).stat().st_size)
+    logger.info("HTML-дашборд сохранён: %s (%d байт)", filename, len(body))
 
 # ---------- Экспорт из API (этап 3.4) ----------
 # Колонки выгрузки: (ключ строки, заголовок). Устройства несут в себе и

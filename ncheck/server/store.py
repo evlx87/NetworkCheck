@@ -1086,6 +1086,62 @@ def compare_scans(conn, run_a, run_b):
     }
 
 
+def get_scan_snapshot(conn, run_id):
+    """Снимок скана по id (scan_runs + scan_devices.raw_json) или None.
+
+    Формат снимка совпадает с восстановлением ``db._run_to_snapshot``:
+    используется отчётами API (/api/reports/download) и тестами.
+    """
+    row = _run_summary_row(conn, run_id)
+    if row is None:
+        return None
+    devices = []
+    for drow in conn.execute(
+        "SELECT raw_json FROM scan_devices WHERE run_id = ? ORDER BY id",
+        (run_id,),
+    ).fetchall():
+        try:
+            devices.append(json.loads(drow["raw_json"]))
+        except (TypeError, ValueError):
+            continue
+    return {
+        "timestamp": row["started_at"],
+        "subnet": row["subnet"],
+        "mode": row["mode"],
+        "total_hosts": row["total_hosts"],
+        "online_count": row["online_count"],
+        "offline_count": row["offline_count"],
+        "conflict_count": row["conflict_count"],
+        "duration_sec": row["duration_sec"],
+        "devices": devices,
+    }
+
+
+def list_scan_snapshots_upto(conn, run_id, limit=30):
+    """Снимки сканов до и включая run_id: старые → новые (timeline)."""
+    rows = conn.execute(
+        "SELECT id FROM scan_runs WHERE id <= ? ORDER BY id DESC LIMIT ?",
+        (int(run_id), int(limit)),
+    ).fetchall()
+    snapshots = []
+    for rrow in reversed(rows):
+        snap = get_scan_snapshot(conn, rrow["id"])
+        if snap is not None:
+            snapshots.append(snap)
+    return snapshots
+
+
+def previous_scan_snapshot(conn, run_id):
+    """Снимок скана, непосредственно предшествующего run_id, или None."""
+    row = conn.execute(
+        "SELECT id FROM scan_runs WHERE id < ? ORDER BY id DESC LIMIT 1",
+        (int(run_id),),
+    ).fetchone()
+    if row is None:
+        return None
+    return get_scan_snapshot(conn, row["id"])
+
+
 # --- События (этап 3.2: вкладка «События/алерты»; R24) ----------------------
 
 # Допустимые состояния ack/resolve workflow (вкладка «События» дашборда).

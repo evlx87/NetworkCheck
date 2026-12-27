@@ -261,8 +261,9 @@ def test_dashboard_audit_tab_and_export_controls():
     assert 'data-tab="audit"' in text
     assert 'id="tab-audit"' in text
     assert 'id="audit-body"' in text
-    assert text.count('data-export="devices"') == 3
-    assert text.count('data-export="events"') == 3
+    # По 3 кнопки на исходных вкладках + по 3 во вкладке «Отчёты».
+    assert text.count('data-export="devices"') == 6
+    assert text.count('data-export="events"') == 6
     assert "'/api/audit?'" in text
     assert "'/api/export/'" in text
 def test_dashboard_tokens_tab():
@@ -282,7 +283,7 @@ def test_dashboard_tokens_tab():
     assert "deleteJSON('/api/tokens/' + tokenId)" in text
     # Порядок вкладок в switchTab зафиксирован явно.
     assert ("['devices', 'scans', 'events', 'agents', 'tokens', "
-            "'notifications', 'stats', 'audit']") in text
+            "'notifications', 'reports', 'stats', 'audit']") in text
     # В статическом снимке вкладка скрывается вместе с вкладкой аудита.
     static_part = text.split("function initStaticMode")[1]
     assert '[data-tab="tokens"]' in static_part
@@ -326,3 +327,18 @@ def test_dashboard_refresh_interval_control():
     assert "ncheck_refresh_interval_ms" in text
     assert "scheduleRefresh" in text
     assert "setInterval(() => loadAll(true), 30000)" not in text
+def test_dashboard_reports_tab():
+    """Вкладка «Отчёты» — часть живого шаблона дашборда.
+
+    Тест фиксирует использование ``/api/reports/download``: кнопка
+    вкладки, секция, селектор сканов и три формата отчёта; быстрый
+    выгрузки текущей базы переиспользуют data-export кнопки.
+    """
+    text = TEMPLATE_PATH.read_text(encoding="utf-8")
+    assert 'data-tab="reports"' in text
+    assert 'id="tab-reports"' in text
+    assert 'id="report-scan"' in text
+    assert "'/api/reports/download?'" in text
+    assert text.count('data-report-format=') == 3
+    static_part = text.split("function initStaticMode")[1]
+    assert '[data-tab="reports"]' in static_part

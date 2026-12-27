@@ -38,6 +38,7 @@ ROLE_BY_PATH_PREFIX = (
     ("/api/audit", "admin"),
     ("/api/tokens", "admin"),
     ("/api/notifications", "operator"),
+    ("/api/reports/", "operator"),
     ("/api/export/", "operator"),
 )
 
@@ -813,6 +814,62 @@ def create_app(db_path=None, stale_after_seconds=None,
                details=channel, ip=request.remote_addr or "")
         logger.info("Тест канала %s выполнен успешно", channel)
         return jsonify({"ok": True, "channel": channel})
+
+    @app.get("/api/reports/download")
+    def reports_download():
+        """Отчёт по скану: html-снимок, Excel или JSON (роль operator).
+
+        Параметры: ``scan_id`` (обязательный) и ``format`` —
+        html|xlsx|json. HTML повторяет живой дашборд статическим
+        снимком; Excel/JSON включают сравнение с предыдущим сканом,
+        если он есть. Каждая генерация пишется в журнал аудита.
+        """
+        fmt = (request.args.get("format") or "").strip().lower()
+        if fmt not in ("html", "xlsx", "json"):
+            return _error("format должен быть html, xlsx или json", 400)
+        try:
+            scan_id = int(request.args.get("scan_id") or 0)
+        except ValueError:
+            return _error("scan_id должен быть целым id скана", 400)
+        if scan_id <= 0:
+            return _error("Укажите скан: ?scan_id=<id>&format=<fmt>", 400)
+        conn = connect()
+        try:
+            snapshot = store.get_scan_snapshot(conn, scan_id)
+            if snapshot is None:
+                return _error(f"Скан {scan_id} не найден", 404)
+            previous = store.previous_scan_snapshot(conn, scan_id)
+            if fmt == "html":
+                history = store.list_scan_snapshots_upto(conn, scan_id)
+                body = reports.build_html_report_bytes(
+                    snapshot, history[:-1] if history else None
+                )
+                mimetype = "text/html; charset=utf-8"
+                suffix = "html"
+            elif fmt == "xlsx":
+                body = reports.build_excel_report_bytes(snapshot, previous)
+                mimetype = (
+                    "application/vnd.openxmlformats-officedocument."
+                    "spreadsheetml.sheet"
+                )
+                suffix = "xlsx"
+            else:
+                body = reports.build_json_report_bytes(snapshot, previous)
+                mimetype = "application/json; charset=utf-8"
+                suffix = "json"
+        finally:
+            conn.close()
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+        filename = f"report-scan-{scan_id}-{stamp}.{suffix}"
+        response = Response(body, mimetype=mimetype)
+        response.headers["Content-Disposition"] = (
+            f'attachment; filename="{filename}"'
+        )
+        _audit(actor=_actor_name(), action=f"report_{suffix}_scan",
+               details=f"scan_id={scan_id}", ip=request.remote_addr or "")
+        logger.info("Отчёт %s по скану %s сформирован (%d байт)",
+                    suffix, scan_id, len(body))
+        return response
 
     @app.post("/api/v1/agents/enroll")
     def enroll():
