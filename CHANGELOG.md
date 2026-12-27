@@ -8,6 +8,21 @@
 
 ### Changed
 
+- **Рост покрытия (цель ≥70% достигнута):** 176 → 329 тестов, coverage
+  `ncheck/` 58.1% → 70.6%. Новые наборы с моками OS-вызовов и сети:
+  `agent/collector` (99.1%), `diagnose` (100%), `utils` (74.5%),
+  `assets` (96.9%), `classifier` (100%), `server/scheduler` (100%),
+  `agent/cli` (97.4%).
+
+### Fixed
+
+- **Агент (collector):** `_linux_cpu_model` на x86-Linux возвращал
+  `processor : 0` вместо модели CPU — однопроходный поиск по
+  `/proc/cpuinfo` попадал на строку «processor» первой. Теперь приоритет
+  у `model name`/`hardware`, `processor` — крайний резерв.
+
+### Changed (R10)
+
 - **R10 (конфигурация):** единственный источник дефолтов —
   `settings.DEFAULT_CONFIG`. `config.toml.example` и сниппет README
   генерируются скриптом `scripts/gen_config_example.py` (режим

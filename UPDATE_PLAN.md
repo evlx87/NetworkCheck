@@ -1,8 +1,8 @@
 # NetworkCheck — план развития
 
-> Составлено по состоянию репозитория на 2026-12-19; **актуализировано 2026-12-26** после слияния PR #1–#15 в `main`.
+> Составлено по состоянию репозитория на 2026-12-19; **актуализировано 2026-12-27** после слияния PR #1–#18 в `main` и закрытия цели по покрытию.
 > **Все этапы 0–4 выполнены.** Версия в коде: `ncheck/__init__.py` → `2.1.0`.
-> Прогон тестов: `.venv/bin/python -m pytest` → **176 passed** (~13 с), coverage `ncheck/` → **58.1%**; `ruff check .` → **0 замечаний** (полный набор PEP8 `E/W/F`, длина строки 100).
+> Прогон тестов: `.venv/bin/python -m pytest` → **329 passed** (~13 с), coverage `ncheck/` → **70.6%**; `ruff check .` → **0 замечаний** (полный набор PEP8 `E/W/F`, длина строки 100).
 > Git-репозиторий (`origin` → `git@github.com:evlx87/NetworkCheck.git`, ветка `main`). CI-пайплайн: `.github/workflows/ci.yml` (Linux 3.11–3.13 + Windows 3.12, pytest + coverage + ruff); `.github/workflows/release.yml` (по тегу `v*`: тесты, wheel/sdist, smoke, GitHub Release). Изменения идут через pull request.
 
 ---
@@ -33,22 +33,26 @@
 
 Закрытые ранее: R1–R9, R11, R13–R26 (включая R15 CSP — 4.3, R18 тесты — pytest+coverage, R19/R20 зависимости — 4.5, R22 упаковка/релизы — 4.5, R26 auth/RBAC/аудит/rate limiting — 4.1/4.2); R10 — единый источник дефолтов конфигурации (`scripts/gen_config_example.py` + тест `tests/test_config_sync.py`).
 
-### 2.2. Рост покрытия (58.1% → цель ≥70%)
+### 2.2. Покрытие тестов (цель ≥70% достигнута — 70.6%)
 
-Приоритеты по пробелам (coverage-отчёт `pytest --cov=ncheck`):
+Цель «58.1% → ≥70%» закрыта 2026-12-27: **176 → 329 тестов**, coverage
+`ncheck/` → **70.6%**. Добавлены наборы с моками OS-вызовов и сети:
+`agent/collector` (99.1%), `diagnose` (100%), `utils` (74.5%), `assets`
+(96.9%), `classifier` (100%), `server/scheduler` (100%), `agent/cli`
+(97.4%); попутно исправлен баг `_linux_cpu_model` (возвращал
+`processor : 0` вместо модели CPU на x86).
+
+Оставшиеся пробелы — фоновые, без жёсткого срока (coverage-отчёт
+`pytest --cov=ncheck`):
 
 | Модуль | Покрытие | Комментарий |
 |---|---:|---|
-| `ncheck/agent/collector.py` | 11.2% | **главный пробел** (329 строк; моки OS-вызовов, PowerShell-ветки) |
-| `ncheck/diagnose.py` | 11.3% | подтянуть |
-| `ncheck/assets.py` | 15.4% | подтянуть |
-| `ncheck/utils.py` | 17.7% | подтянуть |
-| `ncheck/server/scheduler.py` | 24.2% | подтянуть |
 | `ncheck/enrichment.py` | 26.9% | крупный модуль (554 строки): батч-режим, ошибки отдельных хостов |
-| `ncheck/classifier.py` | 40.0% | подтянуть |
-| `ncheck/inspect.py` | 41.1% | подтянуть |
+| `ncheck/agent/client.py` | 49.6% | HTTP-клиент агента: ошибки транспорта, повторы |
 | `ncheck/discovery.py` | 47.1% | ARP/NDP-пути с моками scapy |
-| `ncheck/agent/cli.py`, `client.py` | 0–50% | CLI-цикл агента с инъекцией `stream` |
+| `ncheck/inspect.py` | 41.1% | режим инспекции `--ip` |
+| `ncheck/server/cli.py` | 54.3% | команды серверного CLI |
+| `ncheck/admin_cli.py` | 56.0% | административные команды |
 
 Хорошее покрытие (не трогать): `timeutil`/`excel_styles` — 100%, `server/auth` — 92.9%, `server/ratelimit` — 91.7%, `logging_config` — 90.5%, `server/app` — 89.9%, `server/scan_service` — 89.8%, `server/store` — 88.3%, `settings` — 80.0%, `db` — 79.8%, `cli` — 76.4%, `reports` — 75.5%.
 
@@ -66,8 +70,8 @@
 
 | Метрика | Значение |
 |---|---|
-| Тесты | **176 passed** (pytest + coverage в CI, матрица Linux 3.11–3.13 + Windows 3.12) |
-| Покрытие `ncheck/` | **58.1%** (цель ≥70% — фоновая задача, §2.2) |
+| Тесты | **329 passed** (pytest + coverage в CI, матрица Linux 3.11–3.13 + Windows 3.12) |
+| Покрытие `ncheck/` | **70.6%** (цель ≥70% достигнута; оставшиеся пробелы — §2.2) |
 | Риск P0 (R1–R6) | **0 открытых** |
 | Скан `/20` (4094 адреса) | ARP **3.9×**, обогащение 200 хостов **27.5×** (этап 2, бенчмарк `scripts/bench.py`) |
 | Аутентификация API | API-ключи + RBAC + аудит (4.1); 401/403 покрыты тестами |
