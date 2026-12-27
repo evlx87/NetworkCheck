@@ -158,6 +158,14 @@ MIGRATIONS = (
 SCHEMA_VERSION = MIGRATIONS[-1][0]
 
 
+# Защита от рекурсии: migrate_known_devices_to_db вызывает init_db, который
+# (видя пустые таблицы) пытается заново запустить миграцию данных. Без щита
+# получается бесконечная рекурсия migrate_data_to_db ->
+# migrate_known_devices_to_db -> init_db -> migrate_data_to_db.
+# Вложенный вызов просто пропускается: внешняя миграция уже выполняется.
+_data_migration_active = False
+
+
 def migrate_data_to_db(db_path=None):
     """Мигрирует данные из JSON-файлов (known_devices.json, scan_history.json)
     в SQLite, если таблицы пусты, а JSON-файлы существуют.
@@ -168,6 +176,17 @@ def migrate_data_to_db(db_path=None):
 
     Возвращает словарь {источник: число перенесённых записей}.
     """
+    global _data_migration_active
+    if _data_migration_active:
+        return {}
+    _data_migration_active = True
+    try:
+        return _migrate_data_to_db(db_path)
+    finally:
+        _data_migration_active = False
+
+
+def _migrate_data_to_db(db_path):
     from ncheck.state import load_known_devices, load_full_history
 
     path = get_db_path(db_path)
@@ -207,6 +226,16 @@ def migrate_data_to_db(db_path=None):
                         subnet = snap.get("subnet") or ""
                         if not ts or not subnet:
                             continue
+                        # В scan_runs нет UNIQUE(subnet, started_at), поэтому
+                        # дубликаты отсеиваются явной проверкой: ON CONFLICT
+                        # на такой таблице падает с OperationalError.
+                        dup = conn.execute(
+                            "SELECT 1 FROM scan_runs"
+                            " WHERE subnet = ? AND started_at = ? LIMIT 1",
+                            (subnet, ts),
+                        ).fetchone()
+                        if dup is not None:
+                            continue
                         conn.execute(
                             """
                             INSERT INTO scan_runs (
@@ -214,7 +243,6 @@ def migrate_data_to_db(db_path=None):
                                 total_hosts, online_count, offline_count,
                                 conflict_count, duration_sec
                             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                            ON CONFLICT(subnet, started_at) DO NOTHING
                             """,
                             (
                                 ts, ts, subnet, "migrate",
