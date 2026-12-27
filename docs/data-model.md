@@ -1,0 +1,205 @@
+# Модель данных NetworkCheck
+
+Единый источник истины — SQLite-база (`storage.database`, по умолчанию `ncheck.db` относительно текущего каталога; переменная окружения `NCHECK_DB`). В одном файле живут **клиентская** схема (версионируется через `PRAGMA user_version`, модуль `ncheck/db.py`) и **серверная** схема (версионируется через таблицу `schema_meta`, модуль `ncheck/server/store.py`). Все метки времени — UTC в ISO 8601 с явным смещением `+00:00` (модуль `ncheck/timeutil.py`).
+
+## Клиентская база ncheck.db
+
+Схема объявлена в `db.BASE_SCHEMA` (миграция v1) и `db.NOTIFICATION_SCHEMA` (миграция v2). Подключение всегда включает `PRAGMA foreign_keys = ON` (`db.get_connection()`), `row_factory = sqlite3.Row`.
+
+### devices — устройства (реестр)
+
+Основная таблица идентификации устройств. Один аппаратный экземпляр = одна строка, даже если IP менялся.
+
+| Колонка | Тип/значение | Назначение |
+|---|---|---|
+| `id` | INTEGER PK AUTOINCREMENT | Внутренний идентификатор |
+| `uid` | TEXT NOT NULL UNIQUE | Стабильный ключ устройства: `mac:<PRIMARY_MAC>` или `ip:<IP>` |
+| `primary_mac` | TEXT | Основной MAC (нормализация: верхний регистр, `-` → `:`) |
+| `current_ip` | TEXT | Текущий IP устройства |
+| `hostname`, `friendly_name` | TEXT DEFAULT '' | Системное имя и понятное имя |
+| `manufacturer`, `device_type`, `model`, `os` | TEXT DEFAULT '' | Профиль устройства |
+| `confidence` | REAL | Уверенность классификации |
+| `first_seen`, `last_seen` | TEXT | Первый и последний observation (UTC +00:00) |
+| `status` | TEXT DEFAULT '' | Код статуса: `occupied` / `conflict` / `offline` (подписи — только в UI) |
+| `notes` | TEXT DEFAULT '' | Пользовательские заметки |
+
+Индексы: `idx_devices_current_ip` по `current_ip`, `idx_devices_primary_mac` по `primary_mac`.
+
+### mac_addresses — все MAC-адреса устройства
+
+| Колонка | Назначение |
+|---|---|
+| `id` | PK |
+| `device_id` | FK → `devices(id)` ON DELETE CASCADE |
+| `mac` | MAC-адрес |
+| `first_seen`, `last_seen` | Время наблюдения |
+
+Ограничение `UNIQUE(device_id, mac)`; индекс `idx_mac_addresses_mac` по `mac` (по нему устройство ищется при upsert). Обновление выполняется через `ON CONFLICT(device_id, mac) DO UPDATE SET last_seen = excluded.last_seen`.
+
+### assets — карточки активов
+
+Организационная информация об устройстве; связь 1:1.
+
+| Колонка | Назначение |
+|---|---|
+| `device_id` | PK, FK → `devices(id)` ON DELETE CASCADE |
+| `inventory_number`, `location`, `room`, `department`, `responsible_person` | Инвентарный номер, расположение, кабинет, отдел, ответственный |
+| `device_category`, `usage_status`, `purchase_date`, `writeoff_date` | Категория, статус эксплуатации, даты покупки/списания |
+| `notes`, `updated_at` | Заметки и время изменения |
+
+При миграции из `known_devices.json` для каждого устройства создаётся пустая карточка актива (`INSERT ... ON CONFLICT(device_id) DO UPDATE SET updated_at`).
+
+### labels — метки key/value
+
+`device_id` (FK CASCADE) + `key` + `value`, ограничение `UNIQUE(device_id, key)`. Расширяемые пользовательские теги устройства.
+
+### events — события сети
+
+| Колонка | Назначение |
+|---|---|
+| `id` | PK |
+| `created_at` | TEXT DEFAULT `(datetime('now'))` — по умолчанию UTC без пояса (учтено в `fix-time`) |
+| `event_type` | `IP_CONFLICT`, `DEVICE_NEW`, `DEVICE_OFFLINE`, `DEVICE_ONLINE` |
+| `device_id`, `ip` | К чему относится событие |
+| `details` | JSON-строка с деталями (MAC, hostname, last_seen) |
+
+Запись идёт через `db.record_event()` с окном дедупликации (`notifications.dedup_window_hours`, по умолчанию 24 ч): повторяющееся то же состояние (тот же тип для того же IP/device_id) внутри окна не пишется повторно.
+
+### scan_runs — запуски сканирования
+
+| Колонка | Назначение |
+|---|---|
+| `id` | PK |
+| `started_at`, `finished_at` | Метки времени запуска |
+| `subnet` | CIDR подсети (мультиподсети: каждая — отдельная строка) |
+| `mode` | Режим записи: `scan` (CLI), `server_scan` (сервер), `migrate` (перенос из JSON) |
+| `total_hosts`, `online_count`, `offline_count`, `conflict_count`, `duration_sec` | Счётчики запуска |
+
+Уникальности по `(subnet, started_at)` нет — это учитывает миграция и чтение истории.
+
+### scan_devices — привязка устройств к запуску
+
+| Колонка | Назначение |
+|---|---|
+| `id` | PK |
+| `run_id` | FK → `scan_runs(id)` ON DELETE CASCADE |
+| `device_id` | FK → `devices(id)` ON DELETE SET NULL |
+| `ip`, `status` | IP и статус в момент скана |
+| `raw_json` | Полный снимок устройства в JSON (профиль, порты, баннеры, SNMP, SMB) |
+
+Индексы: `idx_scan_devices_run` по `run_id`, `idx_scan_devices_ip` по `ip`. Последний `raw_json` по device_id — источник «последнего профиля» для реестра (`load_known_devices_from_db`).
+
+### notification_log — журнал доставки уведомлений
+
+Серверная миграция v2 клиентской схемы.
+
+| Колонка | Назначение |
+|---|---|
+| `id` | PK |
+| `event_id` | FK → `events(id)` ON DELETE CASCADE |
+| `channel` | `webhook` / `email` / `telegram` |
+| `sent_at` | Время доставки (UTC +00:00) |
+
+Ограничение `UNIQUE(event_id, channel)`: одно событие не доставляется в один канал дважды. Индекс `idx_notification_log_event` по `event_id`.
+
+## Идентификация устройств (db.upsert_device)
+
+Порядок поиска существующего устройства:
+
+```text
+1. Есть MAC? → SELECT devices JOIN mac_addresses WHERE m.mac = <primary_mac>
+               ORDER BY d.last_seen DESC LIMIT 1
+2. Не нашли   → SELECT devices WHERE current_ip = <ip>
+               ORDER BY d.last_seen DESC LIMIT 1
+3. Не нашли   → INSERT нового устройства:
+               uid = "mac:<MAC>" если MAC есть, иначе "ip:<IP>"
+```
+
+Детали синхронизации:
+
+- **UID при смене MAC**: если у найденного устройства появился основной MAC, `uid` пересчитывается в `mac:<primary_mac>` (раньше UID оставался `mac:` старого адреса, когда IP переходил другому устройству).
+- Поля профиля обновляются через `COALESCE(NULLIF(?, ''), …)` — пустое значение не затирает ранее сохранённое; `confidence` — через `COALESCE(?, confidence)`.
+- `last_seen` всегда обновляется; `status` пишется как передан.
+- Все MAC устройства добавляются в `mac_addresses` (upsert по `last_seen`).
+- Статусы: онлайн-хост — `occupied` (или `conflict` при нескольких MAC на одном IP); из реестра — `offline`; свободный адрес — `free` (только представление, в БД не пишется).
+
+## Серверная база (ncheck/server/store.py)
+
+Серверные таблицы версионируются отдельно: версия хранится в таблице `schema_meta` (ключ `'server'`), а не в `PRAGMA user_version` (он один на файл базы). Актуальная версия — `SERVER_SCHEMA_VERSION = 3`.
+
+| Таблица | Назначение и ключевые поля |
+|---|---|
+| `schema_meta` | `key TEXT PRIMARY KEY`, `version INTEGER` — версия серверной схемы ('server') |
+| `agents` | Агенты: `agent_id` UNIQUE (`agt_…`), `token_hash` UNIQUE (SHA-256 постоянного токена `agnt_…`), `hostname`, `device_id` FK → `devices(id)` SET NULL, `agent_version`, `created_at`, `last_seen`, `last_ip`, `latest_collected_at`, `latest_inventory_json`; миграция v3 добавила `revoked_at`, `token_expires_at`, `rotated_at`. Индексы: по `device_id`, по `last_seen` |
+| `agent_enrollment_tokens` | Токены регистрации: `token_hash` UNIQUE (SHA-256 `enr_…`), `label`, `created_at`, `expires_at`, `max_uses`, `used_count`; миграция v3 добавила `revoked_at` |
+| `agent_reports` | Отчёты агентов: `agent_pk` FK → `agents(id)` CASCADE, `received_at`, `collected_at`, `schema_version`, `payload_json`. Индекс `(agent_pk, id DESC)`; старшие отчёты обрезываются до `server.report_history_limit` |
+| `api_keys` | API-ключи RBAC (миграция v2, `auth.AUTH_SCHEMA`): `key_hash` UNIQUE (SHA-256 `nk_…`), `label`, `role` (`viewer`/`operator`/`admin`), `created_at`, `expires_at`, `revoked_at`, `last_used_at` |
+| `audit_log` | Журнал аудита (v2): `created_at`, `actor`, `action`, `details`, `ip`; индекс по `created_at DESC`; очистка `prune_audit()` по `server.audit_retention_days` |
+
+Хранятся только хеши: сырые токены и ключи не сохраняются и показываются администратору один раз. Приём отчёта (`record_agent_report`) обогащает общую таблицу `devices` через тот же `db.upsert_device` (по MAC, затем по IP).
+
+Инициализация — `store.init_server_db()`: сначала клиентские миграции (`db.init_db`), затем серверные (`migrate_server_schema`), с `PRAGMA journal_mode = WAL` и `busy_timeout = 10000` на серверных соединениях.
+
+## Версионирование схемы и миграции
+
+### Клиент: PRAGMA user_version
+
+- `MIGRATIONS = ((1, BASE_SCHEMA), (2, NOTIFICATION_SCHEMA))`; `SCHEMA_VERSION` = версия последней миграции (**2**).
+- Версия читается `PRAGMA user_version` (`current_schema_version`); `pending_migrations()` возвращает недостающие пары (версия, SQL). Операторы миграций идемпотентны (`IF NOT EXISTS`), поэтому база, созданная до появления `user_version`, обновляется без потери данных.
+- Каждая миграция применяется в своей транзакции `BEGIN IMMEDIATE; <SQL>; PRAGMA user_version = N; COMMIT` — прерванное обновление не оставляет базу в промежуточном состоянии.
+- Перед первой миграцией существующей базы создается резервная копия через SQLite backup API: `<имя>.v<текущая версия>.bak` рядом с файлом (`backup_database`).
+- Если база новее программы (`user_version > SCHEMA_VERSION`) — `SchemaVersionError` с просьбой обновить NetworkCheck.
+
+Команды (`ncheck/admin_cli.py`):
+
+```bash
+ncheck db init      # создать схему или обновить до актуальной (+ миграция данных)
+ncheck db upgrade   # применить недостающие миграции схемы
+ncheck db status    # версии клиентской и серверной схем, счётчики таблиц
+```
+
+### Сервер: schema_meta
+
+Аналогичный механизм для серверных таблиц: `SERVER_MIGRATIONS = ((1, SERVER_SCHEMA), (2, auth.AUTH_SCHEMA), (3, TOKEN_LIFETIME_SCHEMA))`, версия пишется в `schema_meta` Upsert'ом (`ON CONFLICT(key) DO UPDATE`). Резервная копия (`server-v<N>.bak`) создаётся только если серверные таблицы уже были в базе. Клиентский `PRAGMA user_version` серверные миграции не трогают.
+
+## Миграция legacy JSON
+
+`db.migrate_data_to_db()` — единоразовый перенос (этап 1, R3) при пустых таблицах и существующих файлах:
+
+| Источник | Цель | Особленности |
+|---|---|---|
+| `known_devices.json` | `devices` + `mac_addresses` + пустые карточки `assets` | `migrate_known_devices_to_db()`; статус записей — `offline` |
+| `scan_history.json` | `scan_runs` | Только если таблица пуста; mode = `migrate`; дубликаты отсеиваются явной проверкой `(subnet, started_at)`, т.к. UNIQUE на `scan_runs` нет |
+
+Защита:
+
+- **Щит рекурсии**: `_data_migration_active` — вложенный вызов пропускается. Без щита получалась бы бесконечная цепочка `migrate_data_to_db → migrate_known_devices_to_db → init_db → migrate_data_to_db`.
+- Перенос выполняется только если таблица `devices` пуста (повторный запуск ничего не переносит); ошибка одного источника логируется и не срывает весь перенос.
+- Вызывается автоматически из `init_db()` (т.е. при `db init` и первом скане); вручную — `ncheck db migrate --known-file known_devices.json`.
+
+Файлы `known_devices.json` и `scan_history.json` после перехода — legacy: скан-путь их не читает и не пишет (функции `state.load_*`/`save_*` оставлены для миграции и обратной совместимости).
+
+## Политика времени
+
+- Все новые метки пишет `timeutil`: `now_iso()` / `iso_utc()` — ISO 8601 в UTC с офсетом `+00:00` (секунды, без микросекунд). `parse_time(value, naive=…)` приводит любую метку к aware-UTC: суффикс `Z` и явное смещение нормализуются; значения **без пояса** трактуются как UTC при `naive="utc"` (новые записи, сервер) и как **локальное время** при `naive="local"` (старые записи JSON-реестра и БД до перехода на UTC).
+- Соответствие колонок и трактовки зафиксировано в `db.TIMESTAMP_COLUMNS`: `devices.first_seen/last_seen`, `mac_addresses.first_seen/last_seen`, `assets.updated_at`, `scan_runs.started_at/finished_at` — `local`; `events.created_at` — `utc` (её писала SQLite `datetime('now')`).
+- `ncheck db fix-time` (`db.migrate_timestamps_to_utc`) переводит старые метки в UTC по этой карте: значения без пояса в перечисленных колонках считаются локальным временем, в `events` — UTC; NULL/пустые/нечитаемые значения пропускаются; неизменившиеся не перезаписываются (идемпотентно); отсутствующий файл базы не создаётся. Возвращает счётчики по таблицам.
+
+## Retention
+
+- `retention.known_retention_days` (по умолчанию **90** дней) — срок жизни записи об устройстве в реестре.
+- Отсев происходит **при чтении реестра**: `state.cleanup_known_devices()` удаляет записи, чей `last_seen` старше cutoff; naive-метки трактуются как локальное время (`parse_time(last, naive="local")`), нечитаемые — консервативно не трогаются; удалённые записи перечисляются в логе (INFO).
+- Вызывается CLI-сканером (если не задан `--no-save`) и серверным `run_network_scan()` перед сканом.
+- Аналог для серверного журнала аудита — `server.audit_retention_days` (0 — не удалять), очистки `auth.prune_audit()` при старте приложения.
+
+## Быстрая карта связей
+
+```text
+scan_runs ──1:N──► scan_devices ──N:1──► devices ──1:N──► mac_addresses
+   │                    │                  │  ▲
+   │ (raw_json          │ device_id        │  └── events.device_id (N:1)
+   │  последний профиль)   │                  ├──1:1──► assets
+   │                    │                  └──1:N──► labels
+   └────────────────────┴──► agents.device_id (SET NULL)
+                            events ──1:N──► notification_log (CASCADE)
+```

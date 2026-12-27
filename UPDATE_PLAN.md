@@ -1,8 +1,8 @@
 # NetworkCheck — план развития
 
-> Составлено по состоянию репозитория на 2026-12-19; **актуализировано 2026-12-27** после слияния PR #1–#18 в `main` и закрытия цели по покрытию.
+> Составлено по состоянию репозитория на 2026-12-19; **актуализировано 2026-12-27** после слияния PR #1–#24 в `main`, закрытия цели по покрытию и создания документации `docs/`.
 > **Все этапы 0–4 выполнены.** Версия в коде: `ncheck/__init__.py` → `2.1.0`.
-> Прогон тестов: `.venv/bin/python -m pytest` → **329 passed** (~13 с), coverage `ncheck/` → **70.6%**; `ruff check .` → **0 замечаний** (полный набор PEP8 `E/W/F`, длина строки 100).
+> Прогон тестов: `.venv/bin/python -m pytest` → **806 passed**, coverage `ncheck/` → **99.1%**; `ruff check .` → **0 замечаний** (полный набор PEP8 `E/W/F`, длина строки 100).
 > Git-репозиторий (`origin` → `git@github.com:evlx87/NetworkCheck.git`, ветка `main`). CI-пайплайн: `.github/workflows/ci.yml` (Linux 3.11–3.13 + Windows 3.12, pytest + coverage + ruff); `.github/workflows/release.yml` (по тегу `v*`: тесты, wheel/sdist, smoke, GitHub Release). Изменения идут через pull request.
 
 ---
@@ -17,7 +17,7 @@
 | **3. Продукт: API, UI, уведомления, сеть** | пагинация/фильтры/сортировка API (`{items,total,limit,offset}`), единый веб-UI (живой дашборд + статический снимок из одного шаблона, вкладки Активы/История/События/Агенты), уведомления (webhook/SMTP/Telegram, дедупликация), экспорт CSV/JSON/XLSX из API, мультиподсети (`scan.subnets`), IPv6 (пассивное NDP/mDNS-обнаружение, отчёты) | #9–#11, #13 |
 | **4. Безопасность и эксплуатация** | 4.1 — аутентификация API ключами + RBAC (viewer/operator/admin) + журнал аудита; 4.2 — жизненный цикл токенов агентов (TTL, ротация, revoke, отзыв токенов регистрации) + rate limiting (429 + Retry-After); 4.3 — строгий CSP без `unsafe-inline` (одноразовый nonce); 4.4 — WSGI через waitress, graceful-планировщик; 4.5 — зависимости по ролям, Dockerfile + docker-compose, служба Windows (WinSW), скрипт установки агента, release-workflow, LICENSE (MIT), CHANGELOG | #14, #15 |
 
-Тесты: переход с unittest на **pytest + coverage** (`tests/` по подсистемам: регрессии, API, auth, токены, web-UI, уведомления, экспорт, мультиподсети, IPv6, discovery, enrichment — 176 тестов); CI гоняет `pytest --cov` на всей матрице.
+Тесты: переход с unittest на **pytest + coverage** (`tests/` по подсистемам: регрессии, API, auth, токены, web-UI, уведомления, экспорт, мультиподсети, IPv6, discovery, enrichment — 806 тестов); CI гоняет `pytest --cov` на всей матрице.
 
 ---
 
@@ -93,6 +93,9 @@ subprocess, nmap, impacket, cryptography, hostlens; SQLite — во
 `agent/collector.py`, `discovery.py` и `server/cli.py` (хвостовые строки,
 закрыты дописанными тестами раунда 4).
 
+Фикс R27 (ретрай уведомлений при частичном сбое каналов, PR #24)
+добавил ещё 2 теста: **804 → 806**, покрытие не просело.
+
 Остаточные пробелы (не критично, оставлены осознанно): `enrichment.py`
 94.0% — ветки реального железа/сети (устройства hostlens, WSL-резолвинг
 на живой машине); `settings.py` 96.5% — строки 25–29, import-цепочка
@@ -125,6 +128,7 @@ subprocess, nmap, impacket, cryptography, hostlens; SQLite — во
 | Время в БД | 0 naive-меток: библиотека пишет UTC `+00:00`, старые БД — `db fix-time` |
 | Хранилище | 1 источник истины — SQLite (JSON — только миграция) |
 | Миграции схемы | `PRAGMA user_version` (клиент, v2) + `schema_meta` (сервер), `db upgrade`/`db status` |
+| Документация | `docs/` — справочники по подсистемам (индекс `docs/index.md`); правила контрибуции в доках — `docs/development.md` |
 
 ---
 

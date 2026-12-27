@@ -1,0 +1,289 @@
+# REST API сервера NetworkCheck
+
+Справочник HTTP-API центрального сервера **NetworkCheck 2.1.0**. Источник истины — код: `ncheck/server/app.py` (маршруты Flask), `ncheck/server/auth.py` (аутентификация и RBAC), `ncheck/server/ratelimit.py` (ограничение частоты), `ncheck/server/store.py` (контракт данных). Контракт подтверждён тестами `tests/test_api.py`, `tests/test_auth.py`, `tests/test_tokens.py`, `tests/test_export.py`.
+
+## Обзор
+
+Сервер — Flask-приложение (`create_app()` в `ncheck/server/app.py`), работающее с базой SQLite (путь — `storage.database`, по умолчанию `ncheck.db`). В одном файле базы живут клиентские таблицы (`devices`, `assets`, `events`, `scan_runs`, …) и серверные (`agents`, `agent_enrollment_tokens`, `agent_reports`, `api_keys`, `audit_log`; версия хранится в `schema_meta`).
+
+Поверхность API:
+
+- **Чтение** (`/api/overview`, `/api/devices`, `/api/agents`, `/api/scans`, `/api/events`, `/api/audit`) — защищена API-ключами RBAC;
+- **Экспорт** (`/api/export/devices`, `/api/export/events`) — CSV/JSON/XLSX, роль **operator**;
+- **Агенты** (`/api/v1/agents/enroll`, `/api/v1/agents/report`) — отдельный контур токенов `enr_`/`agnt_`, ключи RBAC к ним не относятся;
+- **Здоровье** (`/api/health`) — публичный, без аутентификации и без rate limiting;
+- **Веб-дашборд** (`/`) — публичная HTML-оболочка; данные она берёт из защищённых `/api/*`.
+
+Все ответы об ошибках — JSON вида `{"ok": false, "error": "<сообщение>"}`. Успешные JSON-ответы списков — контракт `{items, total, limit, offset}`.
+
+## Как запустить сервер
+
+Продакшен-вариант (WSGI через **waitress**, extras `[server]`):
+
+```bash
+pip install -e ".[server]"
+ncheck-server init-db            # создать/обновить схему SQLite
+ncheck-server serve              # API + дашборд
+```
+
+Полезные опции `serve`:
+
+```bash
+ncheck-server serve --host 0.0.0.0 --port 8080   # принимать запросы из сети
+ncheck-server serve --no-scheduler               # без фонового сетевого скана
+ncheck-server serve --cert server.pem --key server.key  # встроенный HTTPS
+```
+
+- Адрес и порт по умолчанию берутся из конфигурации: `server.host` = `127.0.0.1`, `server.port` = `8080` (`settings.DEFAULT_CONFIG`).
+- `--cert` и `--key` нужно указывать **вместе** (иначе ошибка парсинга).
+- Если `server.auto_scan = true` (по умолчанию), при старте запускается фоновый планировщик (`--no-scheduler` его отключает); период — `server.scan_interval_seconds` (600 с).
+- При старте приложения применяются миграции схемы и чистится журнал аудита старше `server.audit_retention_days` (90 дней; 0 — не удалять).
+- Эквивалент запуска модулем: `python -m ncheck.server serve`.
+
+Без waitress используется встроенный сервер Flask (только для локальной отладки).
+
+## Аутентификация и модель доступа
+
+### API-ключи (контур RBAC)
+
+- Ключи выпускает администратор: `ncheck-server key create --role <роль> [--label <метка>] [--expires-days N]`. Сырой ключ имеет префикс **`nk_`**, показывается **один раз**; в БД хранится только SHA-256-хеш.
+- Каждый защищённый запрос обязан нести заголовок:
+
+  ```http
+  Authorization: Bearer nk_<ключ>
+  ```
+
+- Роли упорядочены: **`viewer` (1) < `operator` (2) < `admin` (3)** (`auth.ROLE_LEVELS`). Минимальная роль определяется префиксом пути:
+
+  | Префикс пути | Минимальная роль |
+  |---|---|
+  | всё остальное `/api/*` | `viewer` |
+  | `/api/export/` | `operator` |
+  | `/api/audit` | `admin` |
+
+- Ключ может быть **истёкшим** (`--expires-days`) или **отозванным** (`ncheck-server key revoke <id>`) — такие ключи отклоняются так же, как неизвестные.
+- Неудачная аутентификация (`auth_failed`) и отказ в доступе (`access_denied`) пишутся в журнал аудита.
+- Успешная проверка обновляет `last_used_at` ключа.
+
+### Открытый режим
+
+`server.auth_required = false` (в `config.toml` или `NCHECK_SERVER_AUTH_REQUIRED`) отключает проверку ключей для `/api/*` — прежняя модель «доверенной сети». Rate limiting и контур токенов агентов при этом продолжают работать. По умолчанию `auth_required = true`.
+
+### Токены агентов (отдельный контур)
+
+Пути `/api/v1/agents/*` аутентифицируются **не** RBAC-ключами:
+
+- регистрация — одноразовым/многоразовым токеном регистрации **`enr_`** в теле запроса;
+- отчёты — постоянным токеном агента **`agnt_`** в заголовке `Authorization: Bearer`.
+
+Идентификатор агента имеет вид `agt_<hex>`. Все токены в БД хранятся только хешами.
+
+## Таблица всех эндпоинтов
+
+| Метод | Путь | Аутентификация / роль | Описание |
+|---|---|---|---|
+| GET | `/` | не требуется | Веб-дашборд (публичная HTML-оболочка, данные из `/api/*`) |
+| GET | `/favicon.ico` | не требуется | Пустой ответ **204** |
+| GET | `/api/health` | не требуется (публичный) | Проверка работоспособности |
+| GET | `/api/overview` | ключ, **viewer** | Сводка KPI: устройства, агенты, сканы |
+| GET | `/api/agents` | ключ, **viewer** | Агенты: статусы и последний инвентарь |
+| GET | `/api/devices` | ключ, **viewer** | Устройства и активы |
+| GET | `/api/scans` | ключ, **viewer** | История сканирований |
+| GET | `/api/events` | ключ, **viewer** | Сетевые события (конфликты, новые/offline-устройства) |
+| GET | `/api/audit` | ключ, **admin** | Журнал аудита действий |
+| GET | `/api/export/devices` | ключ, **operator** | Выгрузка устройств/активов: CSV/JSON/XLSX |
+| GET | `/api/export/events` | ключ, **operator** | Выгрузка событий: CSV/JSON/XLSX |
+| POST | `/api/v1/agents/enroll` | токен регистрации `enr_` в теле | Регистрация агента, выдача постоянного токена |
+| POST | `/api/v1/agents/report` | токен агента `agnt_` (Bearer) | Приём отчёта агента (инвентарь) |
+
+При `server.auth_required = true` все эндпоинты, кроме `/api/health` и `/api/v1/agents/*`, требуют API-ключ: запрос без ключа получает **401**, с ключом недостаточной роли — **403** (см. «Коды ошибок»).
+
+## Контракт данных: пагинация, фильтры, сортировка
+
+### Единая форма ответов-списков
+
+`/api/agents`, `/api/devices`, `/api/scans`, `/api/events`, `/api/audit` отвечают объектом:
+
+```json
+{
+  "items": [ ... ],
+  "total": 42,
+  "limit": 100,
+  "offset": 0
+}
+```
+
+- **`total`** — полное число записей, попавших под фильтр (независимо от страницы);
+- **`limit`** — размер страницы: по умолчанию **100** (`store.DEFAULT_PAGE_LIMIT`) для `/api/agents`, `/api/devices`, `/api/events`, `/api/audit` и **20** для `/api/scans`;
+- **`offset`** — смещение, по умолчанию `0`;
+- **`limit` ограничен сверху 1000** (`store.MAX_PAGE_LIMIT`): значение больше 1000 молча урезается, ошибкой не считается;
+- `limit < 1`, `offset < 0` или нецелые значения → **400** (например, `limit=abc`, `limit=0`, `limit=-5`, `limit=1.5`, `offset=-1`);
+- сортировка детерминирована: к результату добавляется тай-брейк по `id`.
+
+### Фильтры и сортировка по эндпоинтам
+
+| Эндпоинт | Параметры | Значения |
+|---|---|---|
+| `/api/devices` | `status` | `occupied`, `conflict`, `offline` (точные значения колонки `devices.status`) |
+| `/api/devices` | `q` | подстрочный поиск (≤ 200 символов, регистронезависимый) по IP, MAC, hostname, friendly name, производителю, типу, модели, ОС, инвентарному номеру, расположению, ответственному |
+| `/api/devices` | `sort` | см. ниже |
+| `/api/agents` | `status` | `online`, `offline`, `pending`, `revoked` (вычисляется; `online` — отчёт свежее `server.agent_stale_after_seconds`, по умолчанию 900 с) |
+| `/api/scans` | — | только `limit`/`offset` |
+| `/api/events` | `event_type` | точное совпадение: `IP_CONFLICT`, `DEVICE_NEW`, `DEVICE_OFFLINE`, `DEVICE_ONLINE` |
+| `/api/audit` | — | только `limit`/`offset` |
+
+### Сортировка устройств (`sort`)
+
+Разрешённые поля (белый список `store.DEVICE_SORT_FIELDS`): `ip`, `mac`, `hostname`, `friendly_name`, `manufacturer`, `device_type`, `model`, `os`, `status`, `confidence`, `first_seen`, `last_seen`.
+
+- Префикс `-` — сортировка по убыванию (`sort=-last_seen`);
+- можно несколько полей через запятую (`sort=status,ip`);
+- неизвестное поле → **400** (`Недопустимое поле сортировки`);
+- без `sort` — порядок дашборда: сначала `occupied`/`conflict`, затем по `last_seen` убыв., затем `id`.
+
+### Поля элементов (контракт `store.py`)
+
+- **device** (`/api/devices`): `id`, `ip`, `mac`, `hostname`, `friendly_name`, `manufacturer`, `device_type`, `model`, `os`, `confidence`, `status`, `first_seen`, `last_seen`, `inventory_number`, `location`, `responsible_person` (последние три — из JOIN с `assets`, могут быть `null`).
+- **agent** (`/api/agents`): `agent_id`, `hostname`, `device_id`, `agent_version`, `created_at`, `last_seen`, `last_ip`, `latest_collected_at`, `status`, `token_expires_at`, `revoked_at`, `rotated_at`, `inventory` (объект последнего инвентаря).
+- **scan** (`/api/scans`): `id`, `started_at`, `finished_at`, `subnet`, `mode`, `total_hosts`, `online_count`, `offline_count`, `conflict_count`, `duration_sec`. Новые сканы сверху (`ORDER BY id DESC`).
+- **event** (`/api/events`): `id`, `created_at`, `event_type`, `device_id`, `ip`, `details`, `hostname`, `friendly_name` (имена подтягиваются из `devices`).
+- **audit** (`/api/audit`): `id`, `created_at`, `actor`, `action`, `details`, `ip`. Сверху новые.
+
+### `/api/overview`
+
+Без пагинации; ответ `store.build_overview()`:
+
+```json
+{
+  "time": "2026-12-27T12:00:00+00:00",
+  "version": "2.1.0",
+  "devices": {"total": 12, "online": 10, "offline": 2, "conflict": 1},
+  "agents": {"total": 3, "online": 2, "offline": 1, "pending": 0},
+  "scans": {"total": 5, "last": { "...запись scan_runs...": null }}
+}
+```
+
+`devices.online` — сумма `occupied` + `conflict`; в `agents` добавляется счётчик `revoked`, если есть отозванные; `scans.last` — последняя запись `scan_runs` или `null`.
+
+## Коды ошибок
+
+| Код | Когда возникает |
+|---|---|
+| **400** | некорректные `limit`/`offset`; неизвестное поле `sort`; неизвестный `format` экспорта; тело запроса не JSON-объект (enroll/report); пустой `token` у enroll; `name` не строка; отчёт не прошёл валидацию схемы (`agent_schema.ReportValidationError`) |
+| **401** | нет заголовка `Authorization: Bearer`, ключ неизвестен/истёк/отозван (при `auth_required = true`); enroll с недействительным/истёкшим/использованным токеном регистрации; report без Bearer-токена или с неизвестным/отозванным/истёкшим токеном агента |
+| **403** | ключ аутентифицирован, но роль ниже требуемой (`Недостаточно прав: для запроса нужна роль <роль>`) |
+| **404** | неизвестный путь `/api/*` (JSON-ответ); для не-API путей — обычный текст |
+| **405** | метод не поддерживается для пути |
+| **413** | тело запроса больше **1 МБ** (`MAX_CONTENT_LENGTH`): `Отчёт слишком большой (лимит 1 МБ)` |
+| **429** | превышен лимит частоты; ответ содержит заголовок **`Retry-After`** (целое число секунд до освобождения окна) |
+
+### 429 и rate limiting (подробнее)
+
+Внутрипроцессный лимитер скользящего окна (`server/ratelimit.py`), ключ — IP клиента (`request.remote_addr`). Событие фиксируется **только при разрешении** — отклонённые попытки не расширяют окно. Включается `server.rate_limit_enabled` (по умолчанию `true`).
+
+| Лимитер | Поверхность | Настройки по умолчанию |
+|---|---|---|
+| API | все `/api/*` **кроме `/api/health`**, до аутентификации | `server.api_rate_limit_per_minute` = **300** запросов/мин |
+| Регистрация | только `POST /api/v1/agents/enroll` (после валидации тела) | `server.enroll_attempts` = **10** попыток за `server.enroll_window_minutes` = **15** мин |
+
+`/api/health` не ограничивается (его нельзя заблокировать флудом). При нескольких воркерах waitress каждый процесс считает лимит сам (консервативно).
+
+### Журнал аудита
+
+Значимые действия пишутся в `audit_log` (читается только ролью **admin** через `/api/audit`): `auth_failed`, `access_denied`, `api_key_created`, `api_key_revoked`, `agent_enrolled`, `agent_enroll_denied`, `agent_token_rotated`, `agent_revoked`, `enroll_token_revoked`, `export_devices`, `export_events`. Хранение — `server.audit_retention_days` (очистка при старте приложения).
+
+## Экспорт CSV/JSON/XLSX
+
+Эндпоинты `GET /api/export/devices` и `GET /api/export/events` (роль **operator**):
+
+- `format` — `csv` (по умолчанию), `json` или `xlsx`; любое другое значение → **400**;
+- фильтры — те же, что у соответствующего read-эндпоинта: у устройств `status`, `q`, `sort` (неизвестное поле `sort` → 400), у событий `event_type`;
+- **пагинации нет** — выгружаются все строки под фильтром (`limit=None`);
+- имя файла: `<devices|events>-<ГГММДД-ЧЧММСС>.<расширение>`, заголовок `Content-Disposition: attachment; filename="..."`;
+- каждая успешная выгрузка фиксируется в журнале аудита (`export_devices`/`export_events` с `details=format=...`).
+
+Форматы (`ncheck/reports.py`):
+
+| Формат | MIME-тип | Особенности |
+|---|---|---|
+| CSV | `text/csv; charset=utf-8` | UTF-8 **с BOM** (кириллица в Excel), заголовки на русском |
+| JSON | `application/json; charset=utf-8` | объект `{"columns": [...], "total": N, "items": [...]}`; ключи элементов — русские заголовки колонок |
+| XLSX | `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` | лист «Экспорт»: жирная шапка с оформлением, закреплённая строка, автоширина |
+
+Колонки выгрузки устройств (`EXPORT_DEVICE_COLUMNS`): `ID`, `IP-адрес`, `MAC-адрес`, `Имя хоста`, `Понятное имя`, `Производитель`, `Тип устройства`, `Модель`, `ОС`, `Статус`, `Уверенность`, `Первый раз`, `Последний раз`, `Инвентарный номер`, `Расположение`, `Ответственный`.
+
+Колонки выгрузки событий (`EXPORT_EVENT_COLUMNS`): `ID`, `Время`, `Тип`, `IP`, `ID устройства`, `Имя хоста`, `Понятное имя`, `Детали`.
+
+## Эндпоинты агентов `/api/v1/agents/*`
+
+Контур токенов регистрации и отчётов; к ключам RBAC не относится. Токены выдаются CLI сервера: `ncheck-server token create` (регистрационный `enr_`) и `ncheck-server agent rotate` (постоянный `agnt_`).
+
+### `POST /api/v1/agents/enroll`
+
+Обмен токена регистрации на постоянный токен агента.
+
+```bash
+curl -s -X POST http://127.0.0.1:8080/api/v1/agents/enroll \
+  -H 'Content-Type: application/json' \
+  -d '{"token": "enr_<токен_регистрации>", "name": "host-01"}'
+```
+
+- Тело: `token` (строка, обязательна), `name` (строка, необязательна — имя компьютера).
+- **201**: `{"agent_id": "agt_...", "agent_token": "agnt_...", "enrolled_at": "...", "ok": true}` — токен агента показывается **один раз**.
+- **400**: тело не JSON-объект, пустой `token`, `name` не строка.
+- **401**: токен регистрации не найден, истёк, отозван или израсходован (`used_count >= max_uses`) — единое сообщение `Токен регистрации недействителен или истёк`; событие `agent_enroll_denied` в аудите.
+- **429**: превышен лимит попыток регистрации по IP (см. выше).
+- Срок жизни постоянного токена задаётся `server.agent_token_ttl_days` (0/не задано — бессрочно).
+
+### `POST /api/v1/agents/report`
+
+Приём инвентарного отчёта агента.
+
+```bash
+curl -s -X POST http://127.0.0.1:8080/api/v1/agents/report \
+  -H "Authorization: Bearer agnt_<токен_агента>" \
+  -H 'Content-Type: application/json' \
+  -d @report.json
+```
+
+- Аутентификация: только `Authorization: Bearer agnt_...` (API-ключи RBAC здесь не работают).
+- Тело — отчёт схемы **`schema_version = 1`** (`ncheck/agent_schema.py`): обязательны `collected_at` (ISO-дата/время) и `inventory` (объект); внутри `inventory` обязателен `hostname`; опционально `fqdn`, `domain`, `os_family`, `os_name`, `os_version`, `kernel`, `architecture`, `manufacturer`, `model`, `os`, `hardware_id`, `cpu_model`, `primary_ip` (IPv4), `part_of_domain`, `cpu_logical_count`, `memory_total_bytes`, `uptime_seconds`, `macs[]`, `network_interfaces[]`, `disks[]`. Дополнительные поля допускаются.
+- **200**: `{"accepted": true, "agent_id": "...", "device_id": <id|null>, "received_at": "...", "ok": true}`. Отчёт валидируется, устройство ищется/создаётся через `db.upsert_device` (сначала по MAC, затем по IP, статус `occupied`), в `agent_reports` хранится история не дольше `server.report_history_limit` (по умолчанию 100) на агента.
+- **400**: тело не JSON-объект или отчёт не прошёл валидацию схемы.
+- **401**: нет Bearer-токена; неизвестный токен (`Неизвестный токен агента`); отозванный/истёкший токен — с инструкцией: выпустить новый токен регистрации (`ncheck-server token create`) и выполнить `ncheck-agent enroll --force`.
+- **413**: отчёт больше 1 МБ.
+
+## Примеры curl
+
+```bash
+# Здоровье (без ключа)
+curl -s http://127.0.0.1:8080/api/health
+
+# Устройства с пагинацией и фильтром
+curl -s 'http://127.0.0.1:8080/api/devices?status=occupied&limit=50&offset=0' \
+  -H 'Authorization: Bearer nk_<ключ>'
+
+# Поиск и сортировка
+curl -s 'http://127.0.0.1:8080/api/devices?q=web&sort=-last_seen' \
+  -H 'Authorization: Bearer nk_<ключ>'
+
+# Агенты (фильтр по статусу)
+curl -s 'http://127.0.0.1:8080/api/agents?status=online' \
+  -H 'Authorization: Bearer nk_<ключ>'
+
+# События по типу
+curl -s 'http://127.0.0.1:8080/api/events?event_type=IP_CONFLICT&limit=20' \
+  -H 'Authorization: Bearer nk_<ключ>'
+
+# Журнал аудита (только admin)
+curl -s 'http://127.0.0.1:8080/api/audit?limit=100' \
+  -H 'Authorization: Bearer nk_<ключ_админа>'
+
+# Экспорт XLSX (роль operator)
+curl -s -OJ 'http://127.0.0.1:8080/api/export/devices?format=xlsx&status=occupied' \
+  -H 'Authorization: Bearer nk_<ключ>'
+```
+
+## Служебные заголовки
+
+На все ответы (`@app.after_request` в `app.py`) ставятся: `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store` для `/api/*` (`no-cache` для остального) и строгий **Content-Security-Policy** без `unsafe-inline` (инлайн-стили/скрипты дашборда разрешены одноразовым nonce; у API-ответов nonce нет).
