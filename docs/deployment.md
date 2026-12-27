@@ -307,15 +307,16 @@ Workflow `.github/workflows/release.yml` срабатывает на теги `v
 Начиная с релиза **v2.1.2** workflow `Release` собирает на Windows-ранере
 портативный агент `ncheck-agent-win64-<версия>.zip` (PyInstaller onedir:
 `ncheck-agent.exe` + `_internal/` + `enroll.bat`, `run-agent.bat`,
-`install-task.ps1`, README) и прикрепляет его к GitHub Release. Python на
+`install-task.cmd`, `install-task.ps1`, README) и прикрепляет его к GitHub Release. Python на
 целевой машине устанавливать не нужно.
 
 1. Скачайте zip из [релизов](https://github.com/evlx87/NetworkCheck/releases)
    и распакуйте каталог `ncheck-agent` (например, в `C:\ncheck-agent`).
 2. Выпустите токен регистрации на сервере и запустите `enroll.bat`, указав
    URL сервера и токен `enr_...`.
-3. Для постоянной работы — PowerShell от администратора: `.\install-task.ps1`
-   (задача «NetworkCheck agent» от SYSTEM при каждом включении компьютера);
+3. Для постоянной работы — `install-task.cmd` от администратора (UAC
+   запрашивается автоматически; внутри запуск с `-ExecutionPolicy Bypass`,
+   поэтому запрет выполнения PowerShell-скриптов политикой не мешает);
    для быстрой проверки — `run-agent.bat`.
 
 Состав архива и команды — в README внутри каталога `ncheck-agent`.

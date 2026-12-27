@@ -4,6 +4,21 @@
 Формат — [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/),
 версионирование — [SemVer](https://semver.org/lang/ru/).
 
+## [Unreleased]
+
+### Fixed
+
+- **Установка Windows-агента не упирается в политику выполнения PowerShell**:
+  в портативную сборку `ncheck-agent-win64-*.zip` добавлена обёртка
+  `install-task.cmd` — она сама запрашивает повышение прав (UAC) и
+  регистрирует задачу планировщика через
+  `powershell -NoProfile -ExecutionPolicy Bypass -File install-task.ps1`.
+  Ранее на машинах с запрещённым политикой выполнением сценариев
+  (по умолчанию `Restricted` в Windows 10) прямой запуск
+  `.\install-task.ps1` давал ошибку «Невозможно загрузить файл, так как
+  выполнение сценариев отключено в этой системе». Обновлены README
+  дистрибутива и документация.
+
 ## [2.1.2] - 2026-12-27
 
 ### Added
