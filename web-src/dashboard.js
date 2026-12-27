@@ -1122,9 +1122,11 @@ function openAgent(agent) {
 
 // --- Графики (чистый SVG, без внешних библиотек) ----------------------------
 const SVG_NS = 'http://www.w3.org/2000/svg';
+// Палитра графиков — CSS-переменные: цвет меняется вместе с темой.
 const CHART_COLORS = {
-  online: '#34d399', offline: '#fbbf24', conflict: '#fb7185',
-  accent: '#2dd4bf', info: '#38bdf8',
+  online: 'var(--chart-online)', offline: 'var(--chart-offline)',
+  conflict: 'var(--chart-conflict)', accent: 'var(--chart-accent)',
+  info: 'var(--chart-info)',
 };
 function svgEl(tag, attrs) {
   const node = document.createElementNS(SVG_NS, tag);
@@ -1156,26 +1158,26 @@ function renderLineChart(container, timeline) {
   const svg = svgEl('svg', { viewBox: '0 0 ' + width + ' ' + height, role: 'img' });
   for (let i = 0; i <= 3; i++) {
     const y = padT + (plotH * i) / 3;
-    svg.appendChild(svgEl('line', { x1: padL, y1: y, x2: width - padR, y2: y, stroke: '#243651', 'stroke-width': 1 }));
-    const label = svgEl('text', { x: padL - 6, y: y + 4, fill: '#91a4c0', 'font-size': 10, 'text-anchor': 'end' });
+    svg.appendChild(svgEl('line', { x1: padL, y1: y, x2: width - padR, y2: y, style: 'stroke:var(--chart-grid)', 'stroke-width': 1 }));
+    const label = svgEl('text', { x: padL - 6, y: y + 4, style: 'fill:var(--chart-label)', 'font-size': 10, 'text-anchor': 'end' });
     label.textContent = String(Math.round(maxValue * (1 - i / 3)));
     svg.appendChild(label);
   }
   series.forEach((s) => {
     const points = timeline.map((point, index) => xFor(index) + ',' + yFor(point[s.key])).join(' ');
-    svg.appendChild(svgEl('polyline', { points, fill: 'none', stroke: s.color, 'stroke-width': 2 }));
+    svg.appendChild(svgEl('polyline', { points, style: 'fill:none;stroke:' + s.color, 'stroke-width': 2 }));
     timeline.forEach((point, index) => {
-      const dot = svgEl('circle', { cx: xFor(index), cy: yFor(point[s.key]), r: 2.5, fill: s.color });
+      const dot = svgEl('circle', { cx: xFor(index), cy: yFor(point[s.key]), r: 2.5, style: 'fill:' + s.color });
       const title = svgEl('title');
       title.textContent = s.label + ': ' + (point[s.key] || 0) + ' · ' + formatTime(point.started_at);
       dot.appendChild(title);
       svg.appendChild(dot);
     });
   });
-  const first = svgEl('text', { x: padL, y: height - 8, fill: '#91a4c0', 'font-size': 10 });
+  const first = svgEl('text', { x: padL, y: height - 8, style: 'fill:var(--chart-label)', 'font-size': 10 });
   first.textContent = formatTime(timeline[0].started_at).slice(0, 10);
   svg.appendChild(first);
-  const last = svgEl('text', { x: width - padR, y: height - 8, fill: '#91a4c0', 'font-size': 10, 'text-anchor': 'end' });
+  const last = svgEl('text', { x: width - padR, y: height - 8, style: 'fill:var(--chart-label)', 'font-size': 10, 'text-anchor': 'end' });
   last.textContent = formatTime(timeline[timeline.length - 1].started_at).slice(0, 10);
   svg.appendChild(last);
   container.appendChild(svg);
@@ -1215,19 +1217,19 @@ function renderDailyChart(container, daily) {
     const x = padL + slot * index + (slot - barW) / 2;
     const rect = svgEl('rect', {
       x, y: padT + plotH - barH, width: barW,
-      height: value > 0 ? Math.max(1, barH) : 0, rx: 2, fill: CHART_COLORS.accent,
+      height: value > 0 ? Math.max(1, barH) : 0, rx: 2, style: 'fill:' + CHART_COLORS.accent,
     });
     const title = svgEl('title');
     title.textContent = row.day + ': ' + value;
     rect.appendChild(title);
     svg.appendChild(rect);
     if (rows.length <= 16 || index % Math.ceil(rows.length / 8) === 0) {
-      const label = svgEl('text', { x: padL + slot * index + slot / 2, y: height - 8, fill: '#91a4c0', 'font-size': 9, 'text-anchor': 'middle' });
+      const label = svgEl('text', { x: padL + slot * index + slot / 2, y: height - 8, style: 'fill:var(--chart-label)', 'font-size': 9, 'text-anchor': 'middle' });
       label.textContent = String(row.day || '').slice(5);
       svg.appendChild(label);
     }
   });
-  svg.appendChild(svgEl('line', { x1: padL, y1: padT + plotH, x2: width - padR, y2: padT + plotH, stroke: '#243651', 'stroke-width': 1 }));
+  svg.appendChild(svgEl('line', { x1: padL, y1: padT + plotH, x2: width - padR, y2: padT + plotH, style: 'stroke:var(--chart-grid)', 'stroke-width': 1 }));
   container.appendChild(svg);
 }
 function renderStats(data) {
@@ -1377,6 +1379,47 @@ async function setEventState(eventId, newState) {
   }
 }
 
+// --- Тема оформления (светлая/тёмная) ----------------------------------------
+const THEME_STORAGE = 'ncheck_theme';
+
+function getStoredTheme() {
+  try {
+    const value = localStorage.getItem(THEME_STORAGE);
+    if (value === 'light' || value === 'dark') return value;
+  } catch (_) {}
+  return null;
+}
+
+function systemTheme() {
+  try {
+    if (window.matchMedia
+        && window.matchMedia('(prefers-color-scheme: light)').matches) {
+      return 'light';
+    }
+  } catch (_) {}
+  return 'dark';
+}
+
+function applyTheme(theme) {
+  document.documentElement.setAttribute('data-theme', theme);
+  const btn = $('theme-btn');
+  if (btn) {
+    btn.textContent = theme === 'dark' ? 'Светлая тема' : 'Тёмная тема';
+    btn.title = 'Сейчас ' + (theme === 'dark' ? 'тёмная' : 'светлая')
+      + ' тема — нажмите, чтобы переключить';
+    btn.setAttribute('aria-pressed', theme === 'light' ? 'true' : 'false');
+  }
+  // Графики перечитывают палитру из CSS-переменных.
+  if (state.stats) renderStats(state.stats);
+}
+
+function toggleTheme() {
+  const next = document.documentElement.getAttribute('data-theme') === 'light'
+    ? 'dark' : 'light';
+  try { localStorage.setItem(THEME_STORAGE, next); } catch (_) {}
+  applyTheme(next);
+}
+
 // --- Вкладки и обработчики --------------------------------------------------
 function switchTab(tabKey) {
   state.tab = tabKey;
@@ -1406,6 +1449,8 @@ function bindControls() {
     });
   });
   $('refresh-btn').addEventListener('click', () => loadAll(false));
+  const themeButton = $('theme-btn');
+  if (themeButton) themeButton.addEventListener('click', toggleTheme);
   const intervalSelect = $('refresh-interval');
   if (intervalSelect) {
     intervalSelect.value = String(getRefreshInterval());
@@ -1553,5 +1598,6 @@ function initStaticMode() {
 
 bindControls();
 if (STATIC_MODE) initStaticMode();
+applyTheme(getStoredTheme() || systemTheme());
 loadAll(false);
 scheduleRefresh();

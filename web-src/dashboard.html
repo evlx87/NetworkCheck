@@ -7,6 +7,19 @@
 <style nonce="__CSP_NONCE__">
 /*__DASHBOARD_CSS__*/
 </style>
+<script nonce="__CSP_NONCE__">
+// Тема до первой отрисовки: сохранённый выбор или системное предпочтение
+// (иначе при светлой теме системы мигнёт тёмный фон).
+try {
+  const savedTheme = localStorage.getItem('ncheck_theme');
+  const initialTheme = (savedTheme === 'light' || savedTheme === 'dark')
+    ? savedTheme
+    : (window.matchMedia
+        && window.matchMedia('(prefers-color-scheme: light)').matches
+       ? 'light' : 'dark');
+  document.documentElement.setAttribute('data-theme', initialTheme);
+} catch (_) {}
+</script>
 </head>
 <body>
 <div class="shell">
@@ -31,6 +44,8 @@
         <option value="60000">Каждые 60 секунд</option>
         <option value="300000">Каждые 5 минут</option>
       </select>
+      <button id="theme-btn" class="btn" type="button" aria-pressed="false"
+              title="Переключить светлую/тёмную тему">Светлая тема</button>
       <button id="refresh-btn" class="btn" type="button">Обновить</button>
     </div>
   </header>

@@ -125,9 +125,9 @@ def test_dashboard_csp_nonce_without_unsafe_inline(api_client):
     assert "script-src 'self' 'nonce-" in csp
     assert "style-src 'self' 'nonce-" in csp
     html = response.get_data(as_text=True)
-    # placeholder заменён; nonce в <style> и двух <script>
+    # placeholder заменён; nonce в <style> и трёх <script>
     assert "__CSP_NONCE__" not in html
-    assert html.count('nonce="') == 3
+    assert html.count('nonce="') == 4
 
 
 def test_api_csp_has_no_nonce(anon_client):
@@ -146,6 +146,26 @@ def test_live_server_serves_unified_dashboard(api_client):
     assert 'data-tab="events"' in text
     # Живой сервер отдаёт шаблон как есть: payload не подставлен.
     assert "/*__EMBEDDED_DATA__*/ null" in text
+
+
+def test_dashboard_theme_and_new_export_controls(api_client):
+    """Тема, PDF-отчёт и экспорт сравнения — часть живого дашборда."""
+    response = api_client.get("/")
+    assert response.status_code == 200
+    html = response.get_data(as_text=True)
+    # Переключатель темы, сохранение выбора и светлая палитра.
+    assert 'id="theme-btn"' in html
+    assert "ncheck_theme" in html
+    assert 'html[data-theme="light"]' in html
+    assert "--chart-online:" in html
+    light_part = html.split('html[data-theme="light"]', 1)[1]
+    assert "--chart-online:" in light_part
+    assert "--badge-ok-text:" in light_part
+    # Кнопки PDF и выгрузки сравнения.
+    assert 'data-report-format="pdf"' in html
+    assert 'data-compare-export="csv"' in html
+    assert 'data-compare-export="xlsx"' in html
+    assert 'data-compare-export="json"' in html
 
 
 def test_static_snapshot_uses_same_template(tmp_path):

@@ -331,7 +331,7 @@ def test_dashboard_reports_tab():
     """Вкладка «Отчёты» — часть живого шаблона дашборда.
 
     Тест фиксирует использование ``/api/reports/download``: кнопка
-    вкладки, секция, селектор сканов и три формата отчёта; быстрый
+    вкладки, секция, селектор сканов и четыре формата отчёта; быстрый
     выгрузки текущей базы переиспользуют data-export кнопки.
     """
     text = TEMPLATE_PATH.read_text(encoding="utf-8")
@@ -339,6 +339,6 @@ def test_dashboard_reports_tab():
     assert 'id="tab-reports"' in text
     assert 'id="report-scan"' in text
     assert "'/api/reports/download?'" in text
-    assert text.count('data-report-format=') == 3
+    assert text.count('data-report-format=') == 4
     static_part = text.split("function initStaticMode")[1]
     assert '[data-tab="reports"]' in static_part

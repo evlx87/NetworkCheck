@@ -697,7 +697,8 @@ def _svg_pie_chart(counts, size=220, max_items=12):
                     f"A {r:.1f} {r:.1f} 0 {large_arc} 1 {x2:.1f} {y2:.1f} Z")
 
         parts.append(f'<path d="{path}" fill="{color}" '
-                     f'stroke="white" stroke-width="1.5"/>')
+                     f'style="stroke:var(--panel, #ffffff)" '
+                     f'stroke-width="1.5"/>')
         start_angle = end_angle
 
     legend = []
