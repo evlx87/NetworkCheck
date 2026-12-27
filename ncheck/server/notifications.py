@@ -208,7 +208,8 @@ def send_email(cfg, subject, body):
         try:
             server.quit()
         except Exception:
-            pass
+            logger.debug("SMTP: ошибка при закрытии соединения "
+                         "(несущественно)")
 
 
 def send_telegram(cfg, text):
@@ -305,6 +306,11 @@ def notify_pending_events(db_path=None, cfg=None, limit=200):
     try:
         channels = [name for name, _ in iter_channels(settings_dict)]
         events = fetch_unnotified_events(conn, channels, limit=limit)
+        if events:
+            logger.info(
+                "Уведомления: к доставке %s событий, каналов: %s",
+                len(events), ", ".join(channels) or "—",
+            )
         for event in events:
             if event["event_type"] not in settings_dict["event_types"]:
                 continue
@@ -317,9 +323,20 @@ def notify_pending_events(db_path=None, cfg=None, limit=200):
                     (event["id"],),
                 )
             }
+            if delivered_channels:
+                logger.warning(
+                    "Повторная доставка события %s (%s): ранее успели "
+                    "каналы %s — ретрай оставшихся (R27)",
+                    event["id"], event["event_type"],
+                    ", ".join(sorted(delivered_channels)),
+                )
             for channel, sender in iter_channels(settings_dict):
                 if channel in delivered_channels:
                     continue
+                logger.debug(
+                    "Доставка события %s (%s) через канал %s",
+                    event["id"], event["event_type"], channel,
+                )
                 try:
                     sender(event, subject, text)
                 except Exception as exc:
@@ -345,4 +362,10 @@ def notify_pending_events(db_path=None, cfg=None, limit=200):
         conn.commit()
     finally:
         conn.close()
+    if stats["failed"]:
+        logger.error(
+            "Итог доставки уведомлений: событий %s, доставлено %s, "
+            "неудачных доставок %s (повтор на следующем цикле)",
+            stats["events"], stats["delivered"], stats["failed"],
+        )
     return stats

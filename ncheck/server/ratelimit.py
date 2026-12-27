@@ -8,9 +8,13 @@
 при обращении, поэтому память не растёт бесконечно.
 """
 
+import logging
 import threading
 import time
 from collections import defaultdict, deque
+
+
+logger = logging.getLogger(__name__)
 
 
 class SlidingWindowLimiter:
@@ -40,6 +44,12 @@ class SlidingWindowLimiter:
                 hits.popleft()
             if len(hits) >= self.max_attempts:
                 retry_after = window - (now - hits[0])
+                logger.warning(
+                    "Сработал лимит частоты: ключ %s — %s попыток за %s с, "
+                    "повтор через ~%s с",
+                    key, self.max_attempts, int(window),
+                    max(1, int(retry_after) + 1),
+                )
                 return False, max(1, int(retry_after) + 1)
             hits.append(now)
             return True, 0
@@ -48,3 +58,4 @@ class SlidingWindowLimiter:
         """Полностью очищает счётчики (для тестов)."""
         with self._lock:
             self._hits.clear()
+        logger.debug("Лимитер частоты сброшен: счётчики очищены")

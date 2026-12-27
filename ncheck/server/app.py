@@ -4,6 +4,7 @@
 
 import logging
 import secrets
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -18,6 +19,9 @@ from ncheck.server.ratelimit import SlidingWindowLimiter
 
 logger = logging.getLogger(__name__)
 _DASHBOARD_FILE = Path(__file__).resolve().parent.parent / "web" / "dashboard.html"
+
+# Порог «медленного» запроса: дольше — INFO вместо DEBUG (журнал аномалий).
+_SLOW_REQUEST_SECONDS = 1.0
 
 # Этап 4.1 (R26): пути API без аутентификации. Дашборд-страница (/)
 # остаётся публичной оболочкой — данные она берёт из защищённых /api/*.
@@ -81,6 +85,7 @@ def create_app(db_path=None, stale_after_seconds=None,
     app.config["JSON_AS_ASCII"] = False
 
     store_path = str(db_path or settings.get("storage.database"))
+    logger.info("Инициализация серверной базы: %s", store_path)
     store.init_server_db(store_path)
 
     # Retention журнала аудита (этап 4.1): чистим при старте приложения.
@@ -142,6 +147,46 @@ def create_app(db_path=None, stale_after_seconds=None,
         )
         return response
 
+    @app.after_request
+    def log_request(response):
+        """Журналирует каждый запрос: метод, путь, статус, длительность.
+
+        DEBUG — обычный ход; INFO — медленные запросы; WARNING — 4xx;
+        ERROR — 5xx. Аутентифицированный пользователь показывается
+        меткой/ролью API-ключа (значения ключей не логируются).
+        """
+        started = getattr(g, "request_started", None)
+        elapsed_ms = ((time.monotonic() - started) * 1000.0
+                      if started is not None else -1.0)
+        key_row = getattr(g, "api_key", None)
+        actor = (key_row["label"] or key_row["role"]) if key_row else ""
+        status = response.status_code
+        if status >= 500:
+            logger.error(
+                "Запрос %s %s завершён ошибкой %s за %.1f мс (ключ: %s)",
+                request.method, request.path, status, elapsed_ms,
+                actor or "—",
+            )
+        elif status >= 400:
+            logger.warning(
+                "Запрос %s %s отклонён (%s) за %.1f мс (ключ: %s)",
+                request.method, request.path, status, elapsed_ms,
+                actor or "—",
+            )
+        elif elapsed_ms >= _SLOW_REQUEST_SECONDS * 1000.0:
+            logger.info(
+                "Медленный запрос %s %s -> %s за %.1f мс (ключ: %s)",
+                request.method, request.path, status, elapsed_ms,
+                actor or "—",
+            )
+        else:
+            logger.debug(
+                "Запрос %s %s -> %s за %.1f мс (ключ: %s)",
+                request.method, request.path, status, elapsed_ms,
+                actor or "—",
+            )
+        return response
+
     def _audit(actor, action, details="", ip=""):
         """Запись аудита без падения основного запроса при ошибке БД."""
         conn = connect()
@@ -166,6 +211,7 @@ def create_app(db_path=None, stale_after_seconds=None,
         Без ключа или с неизвестным/истёкшим/отозванным — 401; с ключом
         недостаточной роли — 403. Неудачи пишутся в журнал аудита.
         """
+        g.request_started = time.monotonic()
         path = request.path
         # Rate limiting (4.2) — до аутентификации: дешёвая защита всей
         # поверхности /api/*, включая саму проверку ключей.
@@ -192,6 +238,10 @@ def create_app(db_path=None, stale_after_seconds=None,
         if key_row is None:
             _audit(actor=(token or "")[:16], action="auth_failed",
                    details=f"{request.method} {path}", ip=remote_ip)
+            logger.warning(
+                "Отказ доступа: %s %s с IP %s — ключ отсутствует, "
+                "неизвестен или истёк", request.method, path, remote_ip,
+            )
             return _error(
                 "Требуется аутентификация: укажите выпущенный API-ключ "
                 "в заголовке Authorization: Bearer <ключ>", 401
@@ -202,6 +252,12 @@ def create_app(db_path=None, stale_after_seconds=None,
                    action="access_denied",
                    details=f"{request.method} {path} needs {required}",
                    ip=remote_ip)
+            logger.warning(
+                "Отказ RBAC: пользователь «%s» (роль %s) попытался "
+                "%s %s с IP %s, нужна роль %s",
+                key_row["label"] or key_row["role"], key_row["role"],
+                request.method, path, remote_ip, required,
+            )
             return _error(
                 f"Недостаточно прав: для запроса нужна роль {required}", 403
             )
@@ -466,6 +522,11 @@ def create_app(db_path=None, stale_after_seconds=None,
                    action="agent_enroll_denied",
                    details=f"name={str(name)[:64]}",
                    ip=request.remote_addr or "")
+            logger.warning(
+                "Регистрация агента отклонена: токен недействителен или "
+                "истёк, IP=%s, имя=%s",
+                request.remote_addr or "?", str(name)[:64] or "—",
+            )
             return _error("Токен регистрации недействителен или истёк", 401)
         finally:
             conn.close()
@@ -473,6 +534,11 @@ def create_app(db_path=None, stale_after_seconds=None,
                action="agent_enrolled",
                details=f"agent_id={result['agent_id']}",
                ip=request.remote_addr or "")
+        logger.info(
+            "Агент зарегистрирован: agent_id=%s, имя=%s, IP=%s",
+            result["agent_id"], str(name)[:64] or "—",
+            request.remote_addr or "?",
+        )
         result["ok"] = True
         return jsonify(result), 201
 
@@ -491,8 +557,17 @@ def create_app(db_path=None, stale_after_seconds=None,
             # объясняем повторную регистрацию, неизвестному — отказ.
             status = store.agent_token_status(conn, token)
             if status == "unknown":
+                logger.warning(
+                    "Отчёт агента отклонён: неизвестный токен, IP=%s",
+                    request.remote_addr or "?",
+                )
                 return _error("Неизвестный токен агента", 401)
             if status != "ok":
+                logger.warning(
+                    "Отчёт агента отклонён: токен %s, требуется повторная "
+                    "регистрация, IP=%s", status,
+                    request.remote_addr or "?",
+                )
                 return _error(
                     "Токен агента отозван или истёк: требуется повторная "
                     "регистрация — выпустите новый токен регистрации "
@@ -511,9 +586,15 @@ def create_app(db_path=None, stale_after_seconds=None,
                 history_limit=history_limit,
             )
         except ReportValidationError as exc:
+            logger.warning("Некорректный отчёт агента: %s", exc)
             return _error(str(exc), 400)
         finally:
             conn.close()
+        logger.debug(
+            "Отчёт агента принят: agent_id=%s, collected_at=%s, IP=%s",
+            agent["agent_id"], data.get("collected_at"),
+            request.remote_addr or "?",
+        )
         result["ok"] = True
         return jsonify(result), 200
 
