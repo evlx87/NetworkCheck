@@ -22,7 +22,7 @@ from pathlib import Path
 
 from ncheck import settings
 from ncheck.config import STATUS_CONFLICT, STATUS_OFFLINE, STATUS_OCCUPIED
-from ncheck.timeutil import iso_utc, now_iso, parse_time
+from ncheck.timeutil import iso_utc, now_iso, parse_time, utc_now
 
 logger = logging.getLogger(__name__)
 
@@ -181,10 +181,39 @@ CREATE INDEX IF NOT EXISTS idx_device_changes_run
     ON device_changes(run_id);
 """
 
+# Направление 2, п. 2.3: TLS-сертификаты в карточке устройства. Каждое
+# наблюдение сертификата на HTTPS-порту устройства сохраняется строкой
+# (issuer, срок действия, SAN); ключ — (device_id, port), поэтому смена IP
+# устройства обновляет строку, а не плодит новую. Если срок действия
+# попадает в порог certificates.warn_days, пишется событие CERT_EXPIRING
+# с дедупликацией (см. save_snapshot_to_db и cert_days_left).
+TLS_CERTIFICATES_SCHEMA = """
+CREATE TABLE IF NOT EXISTS device_certificates (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    ip TEXT DEFAULT '',
+    port INTEGER NOT NULL,
+    subject TEXT DEFAULT '',
+    issuer TEXT DEFAULT '',
+    san TEXT DEFAULT '[]',
+    not_after TEXT DEFAULT '',
+    first_seen TEXT,
+    last_seen TEXT,
+    UNIQUE(device_id, port)
+);
+
+CREATE INDEX IF NOT EXISTS idx_device_certificates_device
+    ON device_certificates(device_id);
+
+CREATE INDEX IF NOT EXISTS idx_device_certificates_not_after
+    ON device_certificates(not_after);
+"""
+
 MIGRATIONS = (
     (1, BASE_SCHEMA),
     (2, NOTIFICATION_SCHEMA),
     (3, DEVICE_CHANGES_SCHEMA),
+    (4, TLS_CERTIFICATES_SCHEMA),
 )
 
 # Актуальная версия схемы. Хранится в PRAGMA user_version и равна версии
@@ -989,6 +1018,99 @@ def device_availability(conn, device_id, days=AVAILABILITY_DEFAULT_DAYS,
     }
 
 
+def cert_days_left(not_after, now=None):
+    """Сколько календарных дней осталось до истечения сертификата.
+
+    ``not_after`` — метка времени в формате grab_tls_info
+    (``%Y-%m-%d %H:%M:%S``, UTC) или ISO-строка. Пустое или неразобранное
+    значение даёт ``None``; отрицательный результат означает, что
+    сертификат уже истёк. Отсчёт — по календарным дням в UTC.
+    """
+    raw = str(not_after or "").strip()
+    if not raw:
+        return None
+    try:
+        expires = parse_time(raw)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    base = parse_time(now) if now is not None else utc_now()
+    return (expires.date() - base.date()).days
+
+
+def upsert_device_certificate(conn, device_id, ip, port, info,
+                              timestamp=None):
+    """Сохраняет/обновляет наблюдение TLS-сертификата (п. 2.3).
+
+    ``info`` — словарь grab_tls_info (subject/issuer/san/not_after).
+    Ключ строки — (device_id, port): при смене IP устройства строка
+    обновляется, ``first_seen`` сохраняется, ``last_seen`` — обновляется.
+    Возвращает id строки.
+    """
+    ts = timestamp or now_iso()
+    info = info or {}
+    san = info.get("san") or []
+    if isinstance(san, str):
+        san = [san] if san else []
+    cur = conn.execute(
+        """
+        INSERT INTO device_certificates (
+            device_id, ip, port, subject, issuer, san, not_after,
+            first_seen, last_seen
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(device_id, port) DO UPDATE SET
+            ip = excluded.ip,
+            subject = excluded.subject,
+            issuer = excluded.issuer,
+            san = excluded.san,
+            not_after = excluded.not_after,
+            last_seen = excluded.last_seen
+        """,
+        (
+            int(device_id),
+            str(ip or ""),
+            int(port),
+            str(info.get("subject") or "")[:200],
+            str(info.get("issuer") or "")[:200],
+            json.dumps(list(san), ensure_ascii=False),
+            str(info.get("not_after") or "")[:40],
+            ts,
+            ts,
+        ),
+    )
+    return cur.lastrowid
+
+
+def query_device_certificates(conn, device_id=None, limit=100):
+    """Сертификаты для карточки устройства (п. 2.3).
+
+    С ``device_id`` — сертификаты устройства (сортировка по порту);
+    без него — все строки таблицы (для отчётов/отладки). В каждой записи
+    ``san`` разобран в список, ``days_left`` вычислен на момент чтения.
+    """
+    if device_id is not None:
+        rows = conn.execute(
+            "SELECT * FROM device_certificates WHERE device_id = ?"
+            " ORDER BY port LIMIT ?",
+            (int(device_id), int(limit)),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT * FROM device_certificates ORDER BY ip, port LIMIT ?",
+            (int(limit),),
+        ).fetchall()
+    result = []
+    for row in rows:
+        item = dict(row)
+        try:
+            san = json.loads(item.get("san") or "[]")
+        except (TypeError, ValueError):
+            san = []
+        item["san"] = san if isinstance(san, list) else []
+        item["days_left"] = cert_days_left(item.get("not_after"))
+        result.append(item)
+    return result
+
+
 def save_snapshot_to_db(snapshot, db_path=None, mode="scan"):
     """Сохраняет снимок сети в базу данных.
 
@@ -997,7 +1119,8 @@ def save_snapshot_to_db(snapshot, db_path=None, mode="scan"):
     • устройства в devices;
     • привязку устройств к скану в scan_devices;
     • события в events: конфликты IP (с окном дедупликации), новые
-      устройства, уход в offline и возврат в сеть (этап 3.3, R24).
+      устройства, уход в offline и возврат в сеть (этап 3.3, R24),
+      истечение TLS-сертификатов (CERT_EXPIRING, направление 2, п. 2.3).
     """
     started = time.monotonic()
     init_db(db_path)
@@ -1008,6 +1131,21 @@ def save_snapshot_to_db(snapshot, db_path=None, mode="scan"):
         ts = snapshot.get("timestamp") or now_iso()
         devices = snapshot.get("devices", [])
         dedup_hours = settings.get("notifications.dedup_window_hours")
+
+        # Порог предупреждения об истечении TLS-сертификатов (п. 2.3).
+        try:
+            warn_days = int(settings.get("certificates.warn_days"))
+        except (TypeError, ValueError):
+            logger.warning(
+                "certificates.warn_days имеет некорректное значение %r —"
+                " используется 30",
+                settings.get("certificates.warn_days"),
+            )
+            warn_days = 30
+        try:
+            scan_now = parse_time(ts)
+        except (TypeError, ValueError, OverflowError):
+            scan_now = None
 
         # Предыдущий снимок нужен для событий жизненного цикла устройств
         # (DEVICE_NEW / DEVICE_OFFLINE / DEVICE_ONLINE, этап 3.3, R24).
@@ -1147,6 +1285,46 @@ def save_snapshot_to_db(snapshot, db_path=None, mode="scan"):
                     device_id=device_id, ip=ip, details=details,
                     dedup_hours=dedup_hours,
                 )
+
+            # TLS-сертификаты (направление 2, п. 2.3): сохраняем
+            # наблюдения issuer/срока действия/SAN по открытым HTTPS-портам
+            # и фиксируем событие CERT_EXPIRING для сертификатов, которые
+            # истекают в пределах порога. Записи offline из реестра
+            # пропускаем: их баннеры устарели.
+            if is_online:
+                tls_banners = (dev.get("banners") or {}).get("tls") or {}
+                for port_key, cert_info in tls_banners.items():
+                    if not isinstance(cert_info, dict):
+                        continue
+                    try:
+                        port = int(port_key)
+                    except (TypeError, ValueError):
+                        continue
+                    upsert_device_certificate(
+                        conn, device_id, ip, port, cert_info,
+                        timestamp=device_timestamp,
+                    )
+                    days_left = cert_days_left(
+                        cert_info.get("not_after"), now=scan_now,
+                    )
+                    if days_left is not None and days_left <= warn_days:
+                        record_event(
+                            conn, "CERT_EXPIRING",
+                            device_id=device_id, ip=ip,
+                            details=json.dumps(
+                                {
+                                    "port": port,
+                                    "issuer": cert_info.get("issuer", ""),
+                                    "not_after": cert_info.get(
+                                        "not_after", ""
+                                    ),
+                                    "days_left": days_left,
+                                },
+                                ensure_ascii=False,
+                            ),
+                            created_at=ts,
+                            dedup_hours=dedup_hours,
+                        )
 
         # Материализация изменений полей (направление 2, п. 2.1): сравнение
         # с предыдущим снимком пишется в device_changes, чтобы карточка
