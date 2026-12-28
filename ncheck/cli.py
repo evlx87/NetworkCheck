@@ -193,6 +193,10 @@ def main(argv=None):
         from ncheck.admin_cli import main as admin_main
         sys.exit(admin_main(argv))
 
+    if argv and argv[0] == "free-ips":
+        from ncheck.freeips import cli_main
+        sys.exit(cli_main(argv))
+
     # ---------- Старый режим сканирования ----------
     parser = _build_parser()
     args = parser.parse_args(argv)
