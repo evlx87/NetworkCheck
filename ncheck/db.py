@@ -895,6 +895,100 @@ def query_device_changes(conn, device_id=None, field=None, limit=50,
     return [dict(r) for r in rows], int(total)
 
 
+# Направление 2, п. 2.2: метрики доступности. Устройство считается «в сети»
+# в конкретном скане, если его статус occupied или conflict (то же правило,
+# что у жизненных событий DEVICE_ONLINE/DEVICE_OFFLINE в save_snapshot_to_db).
+# % online = сканы «в сети» / все сканы устройства внутри окна.
+AVAILABILITY_DEFAULT_DAYS = 30
+AVAILABILITY_MAX_DAYS = 365
+
+# Потолок точек графика: при частых сканах строк в окне может быть много —
+# карточке достаточно последних точек, а итоговые проценты считаются по
+# всем строкам окна (отдельный агрегатный запрос).
+AVAILABILITY_POINTS_LIMIT = 500
+
+ONLINE_STATUSES = (STATUS_OCCUPIED, STATUS_CONFLICT)
+
+
+def _availability_cutoff(days, now=None):
+    """Граница окна (now - days) и приведённое число дней.
+
+    Невалидные days заменяются значением по умолчанию; граница — ISO-строка
+    в том же формате, что и scan_runs.started_at (граница включена).
+    """
+    try:
+        days = int(days)
+    except (TypeError, ValueError):
+        days = AVAILABILITY_DEFAULT_DAYS
+    days = max(1, min(days, AVAILABILITY_MAX_DAYS))
+    base = parse_time(now) if now else parse_time(now_iso())
+    return iso_utc(base - timedelta(days=days)), days
+
+
+def device_availability(conn, device_id, days=AVAILABILITY_DEFAULT_DAYS,
+                        now=None):
+    """Доступность устройства за окно из истории scan_devices (п. 2.2).
+
+    Возвращает словарь:
+    • ``window_days`` — длина окна;
+    • ``scans_total``/``scans_online`` — все сканы и сканы «в сети»;
+    • ``online_pct`` — процент online (None, если сканов не было);
+    • ``last_online`` — время последнего скана «в сети» (None, если не было);
+    • ``points`` — точки для графика (по возрастанию времени):
+      {run_id, at, ip, status, online}; не более AVAILABILITY_POINTS_LIMIT
+      последних точек;
+    • ``points_truncated`` — True, если точек в окне больше, чем в points.
+    """
+    cutoff, days = _availability_cutoff(days, now)
+    device_id = int(device_id)
+    placeholders = ",".join("?" for _ in ONLINE_STATUSES)
+    summary = conn.execute(
+        f"""
+        SELECT COUNT(*) AS scans,
+               SUM(CASE WHEN sd.status IN ({placeholders})
+                        THEN 1 ELSE 0 END) AS online,
+               MAX(CASE WHEN sd.status IN ({placeholders})
+                        THEN sr.started_at END) AS last_online
+        FROM scan_devices sd
+        JOIN scan_runs sr ON sr.id = sd.run_id
+        WHERE sd.device_id = ? AND sr.started_at >= ?
+        """,
+        (*ONLINE_STATUSES, *ONLINE_STATUSES, device_id, cutoff),
+    ).fetchone()
+    scans = int(summary["scans"] or 0)
+    online = int(summary["online"] or 0)
+    rows = conn.execute(
+        """
+        SELECT sd.run_id, sr.started_at, sd.ip, sd.status
+        FROM scan_devices sd
+        JOIN scan_runs sr ON sr.id = sd.run_id
+        WHERE sd.device_id = ? AND sr.started_at >= ?
+        ORDER BY sd.id DESC
+        LIMIT ?
+        """,
+        (device_id, cutoff, AVAILABILITY_POINTS_LIMIT),
+    ).fetchall()
+    points = [
+        {
+            "run_id": row["run_id"],
+            "at": row["started_at"],
+            "ip": row["ip"],
+            "status": row["status"],
+            "online": row["status"] in ONLINE_STATUSES,
+        }
+        for row in reversed(rows)
+    ]
+    return {
+        "window_days": days,
+        "scans_total": scans,
+        "scans_online": online,
+        "online_pct": (round(100.0 * online / scans, 1) if scans else None),
+        "last_online": summary["last_online"],
+        "points": points,
+        "points_truncated": scans > len(points),
+    }
+
+
 def save_snapshot_to_db(snapshot, db_path=None, mode="scan"):
     """Сохраняет снимок сети в базу данных.
 

@@ -405,6 +405,12 @@ def create_app(db_path=None, stale_after_seconds=None,
                     sort=request.args.get("sort") or None,
                     limit=limit,
                     offset=offset,
+                    availability_below=(
+                        request.args.get("availability_below") or None
+                    ),
+                    availability_days=(
+                        request.args.get("availability_days") or None
+                    ),
                 )
             except ValueError as exc:
                 return _error(str(exc), 400)
@@ -637,8 +643,9 @@ def create_app(db_path=None, stale_after_seconds=None,
     def export_devices():
         """Устройства и активы с фильтрами /api/devices: CSV/JSON/XLSX.
 
-        Фильтры status/q/sort — те же, что у /api/devices; неизвестное
-        поле sort даёт 400. Выгрузка без пагинации (limit=None).
+        Фильтры status/q/sort/availability_below/availability_days — те же,
+        что у /api/devices; неизвестное поле sort или некорректная
+        доступность дают 400. Выгрузка без пагинации (limit=None).
         """
         conn = connect()
         try:
@@ -650,6 +657,12 @@ def create_app(db_path=None, stale_after_seconds=None,
                     q=query or None,
                     sort=request.args.get("sort") or None,
                     limit=None,
+                    availability_below=(
+                        request.args.get("availability_below") or None
+                    ),
+                    availability_days=(
+                        request.args.get("availability_days") or None
+                    ),
                 )
             except ValueError as exc:
                 return _error(str(exc), 400)
