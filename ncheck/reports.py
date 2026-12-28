@@ -1022,6 +1022,155 @@ EXPORT_EVENT_COLUMNS = (
 )
 
 
+# ---------- Выгрузка отчёта о свободных IP (/api/export/free-ips) ----------
+# CSV — сводка занятости по подсетям (строка на подсеть); XLSX — листы
+# «Сводка», «Свободные блоки», «Подозрительные»; JSON — полная структура
+# /api/free-ips без потерь. Колонки сводки: (ключ строки, заголовок).
+FREEIPS_SUMMARY_COLUMNS = (
+    ("subnet", "Подсеть"),
+    ("status", "Статус отчёта"),
+    ("total", "Всего адресов"),
+    ("occupied", "Занято"),
+    ("suspect", "Подозрительных"),
+    ("reserved", "Зарезервировано"),
+    ("free", "Свободно"),
+    ("busy_pct", "Занятость, %"),
+    ("latest_scan", "Последний скан"),
+)
+
+_FREEIPS_STATUS_RU = {"ok": "Построен", "skipped": "Пропущен"}
+
+
+def freeips_summary_rows(report):
+    """Отчёт /api/free-ips -> плоские строки сводки (по подсети на строку).
+
+    Подсети со статусом ``skipped`` (например IPv6) попадают в сводку с
+    пометкой и текстом причины — отчёт не молчит о неполноте данных.
+    """
+    rows = []
+    for sub in (report or {}).get("subnets", []):
+        if sub.get("status") != "ok":
+            rows.append({
+                "subnet": sub.get("subnet", ""),
+                "status": sub.get("status", ""),
+                "total": None, "occupied": None, "suspect": None,
+                "reserved": None, "free": None, "busy_pct": None,
+                "latest_scan": sub.get("note", ""),
+            })
+            continue
+        scan = sub.get("latest_scan") or {}
+        rows.append({
+            "subnet": sub.get("subnet", ""),
+            "status": sub.get("status", ""),
+            "total": sub.get("total"),
+            "occupied": sub.get("occupied"),
+            "suspect": sub.get("suspect"),
+            "reserved": sub.get("reserved"),
+            "free": sub.get("free"),
+            "busy_pct": sub.get("busy_pct"),
+            "latest_scan": (
+                f"#{scan.get('id')} · {scan.get('started_at')}"
+                if scan else "Сканов не было"
+            ),
+        })
+    return rows
+
+
+def build_freeips_csv_bytes(report):
+    """CSV-выгрузка: сводка занятости по подсетям (UTF-8 с BOM)."""
+    return rows_to_csv_bytes(
+        freeips_summary_rows(report), FREEIPS_SUMMARY_COLUMNS
+    )
+
+
+def build_freeips_json_bytes(report):
+    """JSON-выгрузка: полная структура отчёта без потерь."""
+    return json.dumps(report, ensure_ascii=False, indent=2).encode("utf-8")
+
+
+def _freeips_sheet(wb, title, headers, rows, empty_note):
+    """Лист выгрузки: шапка с оформлением, рамки, закреплённая строка."""
+    ws = wb.create_sheet(title)
+    for col, heading in enumerate(headers, 1):
+        cell = ws.cell(row=1, column=col, value=heading)
+        cell.font = Font(bold=True)
+        cell.fill = FILL_HEADER
+        cell.alignment = CENTER
+        cell.border = BORDER
+    row = 2
+    for values in rows:
+        for col, value in enumerate(values, 1):
+            cell = ws.cell(row=row, column=col, value=value)
+            cell.border = BORDER
+            cell.alignment = LEFT
+        row += 1
+    if not rows:
+        ws.cell(row=2, column=1, value=empty_note).font = Font(italic=True)
+    ws.freeze_panes = "A2"
+    autosize(ws, max_width=45)
+    return ws
+
+
+def build_freeips_xlsx_bytes(report):
+    """XLSX-выгрузка отчёта: «Сводка», «Свободные блоки», «Подозрительные»."""
+    summary_rows = []
+    block_rows = []
+    suspect_rows = []
+    for sub in (report or {}).get("subnets", []):
+        if sub.get("status") != "ok":
+            summary_rows.append([
+                sub.get("subnet", ""),
+                _FREEIPS_STATUS_RU.get(
+                    sub.get("status"), sub.get("status", "")
+                ),
+                None, None, None, None, None, None,
+                sub.get("note", ""),
+            ])
+            continue
+        scan = sub.get("latest_scan") or {}
+        summary_rows.append([
+            sub.get("subnet", ""),
+            _FREEIPS_STATUS_RU["ok"],
+            sub.get("total"), sub.get("occupied"), sub.get("suspect"),
+            sub.get("reserved"), sub.get("free"), sub.get("busy_pct"),
+            (f"#{scan.get('id')} · {scan.get('started_at')}"
+             if scan else "Сканов не было"),
+        ])
+        for block in sub.get("free_blocks") or []:
+            block_rows.append([
+                sub.get("subnet", ""), block.get("start", ""),
+                block.get("end", ""), block.get("count"),
+            ])
+        for item in sub.get("suspect_addresses") or []:
+            suspect_rows.append([
+                sub.get("subnet", ""), item.get("ip", ""),
+                item.get("device", ""),
+            ])
+
+    wb = Workbook()
+    wb.remove(wb.active)
+    _freeips_sheet(
+        wb, "Сводка",
+        [title for _, title in FREEIPS_SUMMARY_COLUMNS],
+        summary_rows, "Отчёт пуст",
+    )
+    _freeips_sheet(
+        wb, "Свободные блоки",
+        ["Подсеть", "Начало", "Конец", "Адресов"],
+        block_rows, "Свободных блоков нет",
+    )
+    _freeips_sheet(
+        wb, "Подозрительные",
+        ["Подсеть", "IP-адрес", "Устройство"],
+        suspect_rows, "Подозрительных адресов нет",
+    )
+    buffer = io.BytesIO()
+    wb.save(buffer)
+    data = buffer.getvalue()
+    logger.debug("Выгрузка free-ips XLSX: %d байт", len(data))
+    return data
+
+
 def _export_rows(rows, columns):
     return [[row.get(key) for key, _ in columns] for row in rows]
 

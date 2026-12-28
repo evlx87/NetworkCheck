@@ -18,7 +18,7 @@ import json
 
 import pytest
 
-from ncheck import cli, db, freeips, settings
+from ncheck import cli, db, freeips, reports, settings
 from ncheck.config import STATUS_CONFLICT, STATUS_OCCUPIED
 from ncheck.freeips import FreeIpError, ReservedRanges, build_report
 
@@ -338,3 +338,132 @@ def test_api_free_ips_repeated_subnet_param(api_client, tmp_db_path):
     assert resp.status_code == 200
     subnets = [item["subnet"] for item in resp.get_json()["subnets"]]
     assert subnets == ["10.0.0.0/29", "10.1.0.0/29"]
+
+
+# ----------------------------------------------------------------------
+# Выгрузка отчёта (/api/export/free-ips): билдеры и API
+# ----------------------------------------------------------------------
+
+def _sample_report():
+    """Полный отчёт из двух подсетей (IPv4 ok + пропущенная IPv6)."""
+    return {
+        "generated_at": "2026-12-28T10:00:00+00:00",
+        "subnets": [
+            {
+                "subnet": "10.0.0.0/29", "status": "ok", "total": 6,
+                "occupied": 1, "suspect": 1, "reserved": 0, "free": 4,
+                "busy_pct": 33.3,
+                "latest_scan": {
+                    "id": 7,
+                    "started_at": "2026-01-01T00:00:00+00:00",
+                },
+                "free_blocks": [
+                    {"start": "10.0.0.2", "end": "10.0.0.2", "count": 1},
+                    {"start": "10.0.0.4", "end": "10.0.0.6", "count": 3},
+                ],
+                "suspect_addresses": [
+                    {"ip": "10.0.0.3", "device": "printer-01"},
+                ],
+            },
+            {
+                "subnet": "fe80::/64", "status": "skipped",
+                "note": "IPv6: активный перебор /64 невыполним",
+            },
+        ],
+    }
+
+
+def test_freeips_summary_rows_flattens_subnets():
+    rows = reports.freeips_summary_rows(_sample_report())
+    assert len(rows) == 2
+    first, second = rows
+    assert first["subnet"] == "10.0.0.0/29"
+    assert first["busy_pct"] == 33.3
+    assert first["free"] == 4
+    assert "#7" in first["latest_scan"]
+    # Пропущенная подсеть не молчит: причина уходит в последнюю колонку.
+    assert second["status"] == "skipped"
+    assert second["free"] is None
+    assert "IPv6" in second["latest_scan"]
+
+
+def test_build_freeips_csv_bytes_has_bom_and_headers():
+    data = reports.build_freeips_csv_bytes(_sample_report())
+    assert data.startswith(b"\xef\xbb\xbf"), "CSV должен нести BOM для Excel"
+    lines = data.decode("utf-8-sig").splitlines()
+    assert lines[0].startswith("Подсеть,Статус отчёта")
+    assert "Занятость, %" in lines[0]
+    assert any("10.0.0.0/29" in line for line in lines[1:])
+
+
+def test_build_freeips_xlsx_bytes_has_three_sheets():
+    import io
+
+    from openpyxl import load_workbook
+
+    data = reports.build_freeips_xlsx_bytes(_sample_report())
+    assert data[:2] == b"PK", "ожидаем zip-контейнер XLSX"
+    workbook = load_workbook(io.BytesIO(data))
+    assert workbook.sheetnames == ["Сводка", "Свободные блоки", "Подозрительные"]
+    blocks = workbook["Свободные блоки"]
+    assert blocks.cell(row=2, column=1).value == "10.0.0.0/29"
+    assert blocks.cell(row=2, column=4).value == 1
+    assert blocks.cell(row=3, column=4).value == 3
+    suspects = workbook["Подозрительные"]
+    assert suspects.cell(row=2, column=2).value == "10.0.0.3"
+    assert suspects.cell(row=2, column=3).value == "printer-01"
+
+
+def test_build_freeips_json_bytes_roundtrip():
+    report = _sample_report()
+    data = reports.build_freeips_json_bytes(report)
+    assert json.loads(data) == report
+
+
+def test_api_export_free_ips_csv(api_client, tmp_db_path):
+    _seed_api_data(tmp_db_path)
+    resp = api_client.get("/api/export/free-ips?subnet=10.0.0.0/29&format=csv")
+    assert resp.status_code == 200
+    assert resp.mimetype.startswith("text/csv")
+    assert "free-ips-" in resp.headers["Content-Disposition"]
+    assert resp.data.startswith(b"\xef\xbb\xbf")
+    assert "10.0.0.0/29" in resp.data.decode("utf-8-sig")
+
+
+def test_api_export_free_ips_xlsx(api_client, tmp_db_path):
+    _seed_api_data(tmp_db_path)
+    resp = api_client.get("/api/export/free-ips?subnet=10.0.0.0/29&format=xlsx")
+    assert resp.status_code == 200
+    assert resp.data[:2] == b"PK"
+
+
+def test_api_export_free_ips_json(api_client, tmp_db_path):
+    _seed_api_data(tmp_db_path)
+    resp = api_client.get("/api/export/free-ips?subnet=10.0.0.0/29&format=json")
+    assert resp.status_code == 200
+    data = resp.get_json()
+    assert data["subnets"][0]["subnet"] == "10.0.0.0/29"
+    assert data["subnets"][0]["free"] == 4
+
+
+def test_api_export_free_ips_bad_format_returns_400(api_client, tmp_db_path):
+    resp = api_client.get("/api/export/free-ips?format=pdf")
+    assert resp.status_code == 400
+    assert "format" in resp.get_json()["error"]
+
+
+def test_api_export_free_ips_bad_subnet_returns_400(api_client, tmp_db_path):
+    resp = api_client.get("/api/export/free-ips?subnet=bogus")
+    assert resp.status_code == 400
+    assert "bogus" in resp.get_json()["error"]
+
+
+def test_api_export_free_ips_viewer_denied(viewer_client, tmp_db_path):
+    # Выгрузки — operator-префикс /api/export/: viewer получает 403.
+    resp = viewer_client.get("/api/export/free-ips")
+    assert resp.status_code == 403
+
+
+def test_api_export_free_ips_anonymous_denied(anon_client, tmp_db_path):
+    resp = anon_client.get("/api/export/free-ips")
+    assert resp.status_code == 401
