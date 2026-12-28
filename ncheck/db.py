@@ -157,9 +157,34 @@ CREATE INDEX IF NOT EXISTS idx_notification_log_event
     ON notification_log(event_id);
 """
 
+# Направление 2, п. 2.1: материализованная история изменений полей
+# устройств. Каждый скан сравнивается с предыдущим, и отклонения по полям
+# (IP, имя хоста, MAC, статус, ОС, порты) пишутся строками — ответ на
+# «когда устройство сменило IP/имя/MAC» без ручного сравнения снимков
+# (см. detect_device_changes и save_snapshot_to_db).
+DEVICE_CHANGES_SCHEMA = """
+CREATE TABLE IF NOT EXISTS device_changes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id INTEGER REFERENCES devices(id) ON DELETE CASCADE,
+    run_id INTEGER REFERENCES scan_runs(id) ON DELETE CASCADE,
+    ip TEXT,
+    field TEXT NOT NULL,
+    old_value TEXT,
+    new_value TEXT,
+    changed_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_device_changes_device
+    ON device_changes(device_id);
+
+CREATE INDEX IF NOT EXISTS idx_device_changes_run
+    ON device_changes(run_id);
+"""
+
 MIGRATIONS = (
     (1, BASE_SCHEMA),
     (2, NOTIFICATION_SCHEMA),
+    (3, DEVICE_CHANGES_SCHEMA),
 )
 
 # Актуальная версия схемы. Хранится в PRAGMA user_version и равна версии
@@ -712,6 +737,164 @@ def upsert_device(
     return device_id
 
 
+# ---------- История изменений полей устройств (направление 2, п. 2.1) -----
+#
+# compare-отчёты (reports.compute_changes) считают изменения «на лету» и
+# живут только в отчёте. Здесь те же сравнения материализуются в таблицу
+# device_changes в момент сохранения скана: карточка устройства и
+# /api/device-changes отвечают «когда устройство сменило IP/имя/MAC»
+# без ручного сравнения снимков.
+
+# Поля, которые сравниваются между снимками одного устройства:
+# (имя_поля, getter из словаря устройства снимка).
+_DEVICE_TRACKED_FIELDS = (
+    ("hostname", lambda d: str(d.get("hostname") or "")),
+    ("friendly_name", lambda d: str(d.get("friendly_name") or "")),
+    ("macs", lambda d: ", ".join(_normalize_macs(d.get("macs", [])))),
+    ("status", lambda d: str(d.get("status") or "")),
+    ("os", lambda d: str(d.get("os") or "")),
+    ("ports", lambda d: _fmt_ports(d.get("open_ports"))),
+)
+
+
+def _fmt_ports(open_ports):
+    """Открытые порты → отсортированная строка «80, 443» (или "")."""
+    ports = set()
+    for item in open_ports or []:
+        if isinstance(item, dict) and item.get("port") is not None:
+            ports.add(str(item["port"]))
+    return ", ".join(sorted(ports, key=lambda p: (len(p), p)))
+
+
+def detect_device_changes(prev, curr):
+    """Сравнивает два снимка и возвращает список изменений полей устройств.
+
+    Каждый элемент — словарь ``{ip, field, old, new}``, где ``ip`` — адрес
+    устройства в текущем снимке. Устройства сопоставляются между снимками
+    сначала по IP; если IP сменился — по общему MAC-адресу (тогда
+    дополнительно фиксируется изменение поля ``ip``).
+
+    Пустые значения не шумят: пара («», «») измениением не считается.
+    Первый снимок (prev=None) изменений не даёт — появления покрывают
+    события DEVICE_NEW.
+
+    Функция чистая: только читает аргументы, в БД не пишет.
+    """
+    if not prev or not curr:
+        return []
+
+    prev_devices = [d for d in prev.get("devices", []) if isinstance(d, dict)]
+    curr_devices = [d for d in curr.get("devices", []) if isinstance(d, dict)]
+
+    prev_by_ip = {d.get("ip", ""): d for d in prev_devices}
+    prev_by_mac = {}
+    for d in prev_devices:
+        for mac in _normalize_macs(d.get("macs", [])):
+            prev_by_mac.setdefault(mac, d)
+
+    changes = []
+    for c in curr_devices:
+        c_ip = c.get("ip", "")
+        p = prev_by_ip.get(c_ip)
+        if p is None:
+            # Смена IP: ищем прошлое устройство по любому общему MAC.
+            for mac in _normalize_macs(c.get("macs", [])):
+                if mac in prev_by_mac:
+                    p = prev_by_mac[mac]
+                    break
+        if p is None:
+            continue  # новенькое: его покрывает событие DEVICE_NEW
+
+        p_ip = p.get("ip", "")
+        if p_ip != c_ip:
+            changes.append({"ip": c_ip, "field": "ip",
+                            "old": p_ip, "new": c_ip})
+        for field, getter in _DEVICE_TRACKED_FIELDS:
+            old_v, new_v = getter(p), getter(c)
+            if old_v != new_v and (old_v or new_v):
+                changes.append({"ip": c_ip, "field": field,
+                                "old": old_v, "new": new_v})
+
+    changes.sort(key=lambda ch: (ch["ip"], ch["field"]))
+    return changes
+
+
+def record_device_changes(conn, run_id, changes, changed_at=None,
+                           device_ids=None):
+    """Пишет обнаруженные изменения полей в таблицу device_changes.
+
+    ``changes`` — результат detect_device_changes; ``device_ids`` —
+    словарь {ip: device_id} текущего скана (для привязки строк к
+    устройствам реестра). Возвращает число записанных строк.
+    """
+    device_ids = device_ids or {}
+    ts = changed_at or now_iso()
+    written = 0
+    for ch in changes:
+        conn.execute(
+            """
+            INSERT INTO device_changes (
+                device_id, run_id, ip, field, old_value, new_value,
+                changed_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                device_ids.get(ch.get("ip", "")),
+                run_id,
+                ch.get("ip", ""),
+                ch["field"],
+                ch.get("old", ""),
+                ch.get("new", ""),
+                ts,
+            ),
+        )
+        written += 1
+    if written:
+        logger.debug("device_changes: записано строк %d (run_id=%s)",
+                     written, run_id)
+    return written
+
+
+def query_device_changes(conn, device_id=None, field=None, limit=50,
+                         offset=0):
+    """Чтение истории изменений полей устройств: (items, total).
+
+    Фильтры: ``device_id`` (точное совпадение) и ``field`` (имя поля).
+    Сортировка — от свежих к старым (id DESC). items дополнительно
+    содержат hostname/friendly_name устройства из реестра (NULL, если
+    запись удалена).
+    """
+    where, params = [], []
+    if device_id is not None:
+        where.append("dc.device_id = ?")
+        params.append(int(device_id))
+    if field:
+        where.append("dc.field = ?")
+        params.append(str(field))
+    where_sql = (" WHERE " + " AND ".join(where)) if where else ""
+
+    total = conn.execute(
+        "SELECT COUNT(*) AS n FROM device_changes dc" + where_sql,
+        params,
+    ).fetchone()["n"]
+    rows = conn.execute(
+        """
+        SELECT dc.id, dc.device_id, dc.run_id, dc.ip, dc.field,
+               dc.old_value, dc.new_value, dc.changed_at,
+               d.hostname AS device_hostname,
+               d.friendly_name AS device_friendly_name
+        FROM device_changes dc
+        LEFT JOIN devices d ON d.id = dc.device_id
+        """ + where_sql + """
+        ORDER BY dc.id DESC
+        LIMIT ? OFFSET ?
+        """,
+        params + [int(limit), int(offset)],
+    ).fetchall()
+    return [dict(r) for r in rows], int(total)
+
+
 def save_snapshot_to_db(snapshot, db_path=None, mode="scan"):
     """Сохраняет снимок сети в базу данных.
 
@@ -779,6 +962,9 @@ def save_snapshot_to_db(snapshot, db_path=None, mode="scan"):
 
         run_id = cur.lastrowid
 
+        # ip -> device_id текущего скана: для привязки строк device_changes.
+        device_ids = {}
+
         for dev in devices:
             ip = dev.get("ip", "")
             macs = dev.get("macs", [])
@@ -794,6 +980,8 @@ def save_snapshot_to_db(snapshot, db_path=None, mode="scan"):
                 status=status,
                 timestamp=device_timestamp,
             )
+
+            device_ids[ip] = device_id
 
             raw_json = json.dumps(dev, ensure_ascii=False)
 
@@ -864,6 +1052,17 @@ def save_snapshot_to_db(snapshot, db_path=None, mode="scan"):
                     conn, "IP_CONFLICT",
                     device_id=device_id, ip=ip, details=details,
                     dedup_hours=dedup_hours,
+                )
+
+        # Материализация изменений полей (направление 2, п. 2.1): сравнение
+        # с предыдущим снимком пишется в device_changes, чтобы карточка
+        # устройства и /api/device-changes не пересчитывали это на лету.
+        if previous is not None:
+            field_changes = detect_device_changes(previous, snapshot)
+            if field_changes:
+                record_device_changes(
+                    conn, run_id, field_changes,
+                    changed_at=ts, device_ids=device_ids,
                 )
 
         conn.commit()

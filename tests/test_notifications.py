@@ -109,7 +109,7 @@ def webhook_server():
 def test_notification_log_migration_applied(tmp_path):
     path = str(tmp_path / "m.db")
     applied = db.init_db(path)
-    assert applied == [1, 2]
+    assert applied == list(range(1, db.SCHEMA_VERSION + 1))
     conn = db.get_connection(path)
     try:
         tables = {
@@ -118,7 +118,7 @@ def test_notification_log_migration_applied(tmp_path):
             )
         }
         assert "notification_log" in tables
-        assert db.current_schema_version(conn) == db.SCHEMA_VERSION == 2
+        assert db.current_schema_version(conn) == db.SCHEMA_VERSION
     finally:
         conn.close()
 

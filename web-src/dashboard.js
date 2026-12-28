@@ -1296,17 +1296,19 @@ async function openDeviceDialog(device) {
   items.forEach((item) => details.appendChild(detail(item[0], item[1], item[2])));
 
   const changesBox = $('device-changes'); clear(changesBox);
+  const changeLogBox = $('device-change-log'); clear(changeLogBox);
   const historyBox = $('device-history'); clear(historyBox);
   const eventsBox = $('device-events'); clear(eventsBox);
 
   if (STATIC_MODE) {
     const note = 'История, изменения и события доступны в живом режиме дашборда (API сервера).';
-    [changesBox, historyBox, eventsBox].forEach((box) => box.appendChild(el('div', 'small', note)));
+    [changesBox, changeLogBox, historyBox, eventsBox].forEach((box) => box.appendChild(el('div', 'small', note)));
   } else {
     changesBox.appendChild(el('div', 'small', 'Загрузка…'));
     try {
       const data = await getJSON('/api/devices/' + device.id);
       renderDeviceChanges(changesBox, data);
+      renderDeviceChangeLog(changeLogBox, data);
       renderDeviceHistory(historyBox, data);
       renderDeviceEvents(eventsBox, data);
     } catch (error) {
@@ -1334,6 +1336,35 @@ function renderDeviceChanges(box, data) {
   data.changes.forEach((change) => {
     box.appendChild(listRow(change.label + ': ', (change.old || '—') + ' → ' + (change.new || '—'), true));
   });
+}
+const CHANGE_FIELD_LABELS = {
+  ip: 'IP',
+  hostname: 'Имя хоста',
+  friendly_name: 'Понятное имя',
+  macs: 'MAC',
+  status: 'Статус',
+  os: 'ОС',
+  ports: 'Порты',
+};
+function renderDeviceChangeLog(box, data) {
+  clear(box);
+  const rows = data.change_log || [];
+  if (!rows.length) {
+    box.appendChild(el('div', 'small', 'Зафиксированных изменений полей нет: журнал накапливается после каждого скана сервера.'));
+    return;
+  }
+  rows.forEach((row) => {
+    const wrap = el('div', 'dialog-row');
+    wrap.appendChild(el('span', 'small', formatTime(row.changed_at)));
+    const label = CHANGE_FIELD_LABELS[row.field] || row.field;
+    const value = label + ': ' + (row.old_value || '—') + ' → ' + (row.new_value || '—');
+    wrap.appendChild(el('span', 'mono', value));
+    box.appendChild(wrap);
+  });
+  const total = data.change_total || rows.length;
+  if (total > rows.length) {
+    box.appendChild(el('div', 'small', 'Показаны последние ' + rows.length + ' из ' + total + '. Полная история: GET /api/device-changes?device_id=' + data.device.id + '.'));
+  }
 }
 function renderDeviceHistory(box, data) {
   clear(box);

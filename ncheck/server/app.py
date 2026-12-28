@@ -11,7 +11,7 @@ from urllib.parse import urlparse
 
 from flask import Flask, Response, g, jsonify, request
 
-from ncheck import __version__, reports
+from ncheck import __version__, db, reports
 from ncheck.agent_schema import ReportValidationError
 from ncheck import settings
 from ncheck.server import auth, notifications, store
@@ -503,6 +503,42 @@ def create_app(db_path=None, stale_after_seconds=None,
                details=f"a={run_a},b={run_b},format={fmt}",
                ip=request.remote_addr or "")
         return response
+
+    @app.get("/api/device-changes")
+    def device_changes():
+        """История изменений полей устройств (направление 2, п. 2.1).
+
+        Материализованные сравнения сканов: IP, hostname, friendly_name,
+        MAC, статус, ОС, порты. Фильтры: ``device_id``, ``field``;
+        пагинация в общем контракте ``{items,total,limit,offset}``.
+        """
+        conn = connect()
+        try:
+            try:
+                limit, offset = store.clamp_page_limit(
+                    request.args.get("limit") or store.DEFAULT_PAGE_LIMIT,
+                    request.args.get("offset") or 0,
+                )
+            except ValueError as exc:
+                return _error(str(exc), 400)
+            device_id = None
+            raw_device_id = request.args.get("device_id") or ""
+            if raw_device_id:
+                try:
+                    device_id = int(raw_device_id)
+                except ValueError:
+                    return _error("device_id должен быть целым числом", 400)
+            items, total = db.query_device_changes(
+                conn,
+                device_id=device_id,
+                field=request.args.get("field") or None,
+                limit=limit,
+                offset=offset,
+            )
+            return jsonify({"items": items, "total": total,
+                            "limit": limit, "offset": offset})
+        finally:
+            conn.close()
 
     @app.get("/api/events")
     def events():

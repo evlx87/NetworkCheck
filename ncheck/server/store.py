@@ -1466,11 +1466,20 @@ def device_detail(conn, device_id):
 
     events, _total = query_events(conn, device_id=device_id, limit=20)
 
+    # Материализованная история изменений полей (направление 2, п. 2.1):
+    # «когда устройство сменило IP/имя/MAC» — из device_changes, а не
+    # пересчёт между двумя последними сканами.
+    change_log, change_total = db.query_device_changes(
+        conn, device_id=device_id, limit=20
+    )
+
     return {
         "device": device,
         "history": history,
         "appearances": int(appearances),
         "changes": changes,
+        "change_log": change_log,
+        "change_total": int(change_total),
         "events": events,
     }
 
