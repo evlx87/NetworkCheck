@@ -91,7 +91,7 @@ ncheck-server serve --cert server.pem --key server.key  # встроенный H
 | GET | `/api/stats` | ключ, **viewer** | Аналитика: динамика сканов, распределения активов, активность событий |
 | GET | `/api/agents` | ключ, **viewer** | Агенты: статусы и последний инвентарь |
 | GET | `/api/devices` | ключ, **viewer** | Устройства и активы |
-| GET | `/api/devices/<id>` | ключ, **viewer** | Карточка устройства: данные, история сканов, изменения с прошлого скана, журнал изменений полей (`change_log`), метрики доступности (`availability`), события |
+| GET | `/api/devices/<id>` | ключ, **viewer** | Карточка устройства: данные, история сканов, изменения с прошлого скана, журнал изменений полей (`change_log`), метрики доступности (`availability`), TLS-сертификаты (`certificates`), события |
 | GET | `/api/device-changes` | ключ, **viewer** | История изменений полей устройств: материализованные сравнения сканов (фильтры `device_id`, `field`) |
 | GET | `/api/scans` | ключ, **viewer** | История сканирований |
 | GET | `/api/scans/compare` | ключ, **viewer** | Сравнение двух сканов (`?a=<id>&b=<id>`): новые, исчезнувшие и изменившиеся устройства |
@@ -145,7 +145,7 @@ ncheck-server serve --cert server.pem --key server.key  # встроенный H
 | `/api/devices` | `availability_days` | окно доступности в днях (1–365, по умолчанию 30); некорректное значение → **400** |
 | `/api/agents` | `status` | `online`, `offline`, `pending`, `revoked` (вычисляется; `online` — отчёт свежее `server.agent_stale_after_seconds`, по умолчанию 900 с) |
 | `/api/scans` | — | только `limit`/`offset` |
-| `/api/events` | `event_type` | точное совпадение: `IP_CONFLICT`, `DEVICE_NEW`, `DEVICE_OFFLINE`, `DEVICE_ONLINE` |
+| `/api/events` | `event_type` | точное совпадение: `IP_CONFLICT`, `DEVICE_NEW`, `DEVICE_OFFLINE`, `DEVICE_ONLINE`, `CERT_EXPIRING` |
 | `/api/events` | `state` | `open` (включая события без записи в `event_states`), `ack`, `resolved` |
 | `/api/device-changes` | `device_id` | точное совпадение с id устройства реестра; нецелое значение → **400** |
 | `/api/device-changes` | `field` | точное совпадение: `ip`, `hostname`, `friendly_name`, `macs`, `status`, `os`, `ports` |
@@ -190,6 +190,25 @@ ncheck-server serve --cert server.pem --key server.key  # встроенный H
   сканов (`availability_pct` = `null`) всегда в конце списка,
   независимо от направления;
 - `/api/export/devices` принимает те же фильтры доступности.
+
+### TLS-сертификаты устройств (направление 2, п. 2.3)
+
+Каждый скан сохраняет наблюдения сертификатов на HTTPS-портах устройства
+(443/8443/9443) в таблицу `device_certificates`: CN субъекта, issuer,
+срок действия (`not_after`) и SAN.
+
+- карточка `/api/devices/<id>` содержит массив `certificates`:
+  `port`, `subject`, `issuer`, `san` (список DNS-имён), `not_after`,
+  `ip`, `first_seen`, `last_seen` и `days_left` — дней до истечения на
+  момент чтения (отрицательное значение — сертификат уже истёк, `null` —
+  срок не разобран);
+- если срок попадает в порог `[certificates] warn_days` (по умолчанию
+  30 дней) или уже истёк, пишется событие `CERT_EXPIRING` (`details`:
+  `port`, `issuer`, `not_after`, `days_left`) с дедупликацией по окну
+  `notifications.dedup_window_hours`; тип входит в дефолтный список
+  `notifications.events`;
+- offline-записи реестра при обработке снимка пропускаются (их баннеры
+  устарели): ни сохранения, ни оповещения.
 
 ### Поля элементов (контракт `store.py`)
 

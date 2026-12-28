@@ -116,6 +116,37 @@
 дают. Чтение — `db.query_device_changes` (фильтры `device_id`/`field`,
 пагинация, `hostname`/`friendly_name` устройства присоединяются из реестра).
 
+### device_certificates — TLS-сертификаты устройств
+
+Клиентская миграция v4 (направление 2, п. 2.3). Каждый скан сохраняет
+наблюдения сертификатов на открытых HTTPS-портах устройства
+(`save_snapshot_to_db` → `upsert_device_certificate`): CN субъекта,
+issuer, срок действия и SAN — чтобы карточка отвечала «какой сертификат
+установлен и когда истекает», не переопрашивая TLS при каждом запросе.
+
+| Колонка | Назначение |
+|---|---|
+| `id` | PK |
+| `device_id` | FK → `devices(id)` ON DELETE CASCADE |
+| `ip` | Адрес устройства на момент последнего наблюдения |
+| `port` | HTTPS-порт (443/8443/9443) |
+| `subject` | CN субъекта сертификата |
+| `issuer` | CN эмитента |
+| `san` | Список DNS-имён SAN (JSON-массив) |
+| `not_after` | Срок действия (`%Y-%m-%d %H:%M:%S`, UTC) |
+| `first_seen`, `last_seen` | Время первого/последнего наблюдения |
+
+Ключ — `(device_id, port)` (UNIQUE): смена IP устройства обновляет
+строку, а не создаёт новую; `first_seen` сохраняется, `last_seen`
+обновляется. Индексы: `idx_device_certificates_device`,
+`idx_device_certificates_not_after`. Если срок действия попадает в порог
+`[certificates] warn_days` (по умолчанию 30) или уже истёк,
+`save_snapshot_to_db` пишет событие `CERT_EXPIRING` с дедупликацией
+(остаток считает `db.cert_days_left` в календарных днях UTC). Чтение —
+`db.query_device_certificates` (для карточки; `days_left` вычисляется на
+момент чтения). Offline-записи реестра не обрабатываются: их баннеры
+устарели.
+
 ### notification_log — журнал доставки уведомлений
 
 Серверная миграция v2 клиентской схемы.

@@ -39,6 +39,27 @@
   - `/api/export/devices` — те же фильтры доступности, что у
     `/api/devices`.
 
+- **TLS-сертификаты в карточке устройств** (направление 2, п. 2.3):
+  клиентская миграция схемы v4 — таблица `device_certificates`: каждый
+  скан сохраняет наблюдения сертификатов на HTTPS-портах устройства
+  (CN субъекта, issuer, срок действия, SAN; ключ `(device_id, port)` —
+  смена IP обновляет строку, `first_seen` сохраняется, `last_seen`
+  обновляется).
+  - карточка устройства: массив `certificates` в ответе
+    `/api/devices/<id>` (порт, subject, issuer, SAN, `not_after` и
+    `days_left` — дней до истечения на момент чтения);
+  - событие `CERT_EXPIRING`: если срок действия попадает в порог
+    `[certificates] warn_days` (по умолчанию 30 дней) или уже истёк,
+    пишется с дедупликацией (`notifications.dedup_window_hours`); тип
+    добавлен в дефолтный список `notifications.events`; offline-записи
+    реестра (устаревшие баннеры) при обработке снимка пропускаются;
+  - чтение — `db.query_device_certificates`, расчёт остатка —
+    `db.cert_days_left`;
+  - новая секция конфига `[certificates]` (`warn_days`, переменная
+    окружения `NCHECK_CERT_WARN_DAYS`) — через
+    `scripts/gen_config_example.py`;
+  - дашборд: бейдж «Истекает сертификат» и фильтр по типу события.
+
 ## [2.1.3] - 2026-12-27
 
 ### Added
