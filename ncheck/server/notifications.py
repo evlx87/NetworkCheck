@@ -3,7 +3,8 @@
 """Доставка уведомлений о сетевых событиях (этап 3.3, риск R24).
 
 Читает таблицу ``events`` (IP_CONFLICT, DEVICE_NEW, DEVICE_OFFLINE,
-DEVICE_ONLINE) и рассылает новые события по настроенным каналам:
+DEVICE_ONLINE, SUBNET_BUSY) и рассылает новые события по настроенным
+каналам:
 
 • webhook — POST JSON на URL из ``notifications.webhook_url``;
 • e-mail — SMTP (``notifications.smtp_*``);
@@ -35,13 +36,16 @@ from ncheck.timeutil import now_iso
 logger = logging.getLogger(__name__)
 
 # Типы событий, о которых уведомляем по умолчанию.
-DEFAULT_EVENT_TYPES = ("IP_CONFLICT", "DEVICE_NEW", "DEVICE_OFFLINE")
+DEFAULT_EVENT_TYPES = (
+    "IP_CONFLICT", "DEVICE_NEW", "DEVICE_OFFLINE", "SUBNET_BUSY"
+)
 
 EVENT_TITLES = {
     "IP_CONFLICT": "Конфликт IP-адреса",
     "DEVICE_NEW": "Новое устройство в сети",
     "DEVICE_OFFLINE": "Устройство ушло из сети",
     "DEVICE_ONLINE": "Устройство вернулось в сети",
+    "SUBNET_BUSY": "Подсеть заполнена",
 }
 
 TELEGRAM_API = "https://api.telegram.org"
@@ -160,15 +164,36 @@ def build_message(event):
     lines = [
         f"[NetworkCheck] {title}",
         f"Время: {event.get('created_at') or '—'}",
-        f"IP: {event.get('ip') or '—'}",
     ]
+    details = event.get("details") or ""
+    if event_type == "SUBNET_BUSY":
+        # В ip-поле события — CIDR подсети; детали — проценты.
+        lines.append(f"Подсеть: {event.get('ip') or '—'}")
+        lines.append(_subnet_busy_details_text(details))
+        return title, "\n".join(line for line in lines if line)
+    lines.append(f"IP: {event.get('ip') or '—'}")
     host = event.get("friendly_name") or event.get("hostname") or ""
     if host:
         lines.append(f"Устройство: {host}")
-    details = event.get("details") or ""
     if details:
         lines.append(f"Детали: {details}")
     return title, "\n".join(lines)
+
+
+def _subnet_busy_details_text(details):
+    """Детали SUBNET_BUSY в человекочитаемый текст; фолбэк — сырьё."""
+    try:
+        parsed = json.loads(details) if details else {}
+    except (TypeError, ValueError):
+        parsed = {}
+    if isinstance(parsed, dict) and parsed:
+        return (
+            f"Занято {parsed.get('busy_pct', '—')}%"
+            f" (порог {parsed.get('threshold_pct', '—')}%):"
+            f" свободно {parsed.get('free', '—')} из"
+            f" {parsed.get('total', '—')} адресов"
+        )
+    return f"Детали: {details}" if details else ""
 
 
 def send_webhook(url, payload, timeout=10.0):
