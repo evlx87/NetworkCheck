@@ -95,6 +95,7 @@ ncheck-server serve --cert server.pem --key server.key  # встроенный H
 | GET | `/api/scans` | ключ, **viewer** | История сканирований |
 | GET | `/api/scans/compare` | ключ, **viewer** | Сравнение двух сканов (`?a=<id>&b=<id>`): новые, исчезнувшие и изменившиеся устройства |
 | GET | `/api/scans/compare/export` | ключ, **operator** | Выгрузка сравнения: CSV/XLSX/JSON (`format=`), журнал аудита |
+| GET | `/api/free-ips` | ключ, **viewer** | Отчёт о свободных IP (`?subnet=` можно повторять): статусы occupied/suspect/reserved/free, связные блоки свободных адресов |
 | GET | `/api/events` | ключ, **viewer** | Сетевые события (конфликты, новые/offline-устройства) |
 | GET | `/api/audit` | ключ, **admin** | Журнал аудита действий |
 | GET | `/api/export/devices` | ключ, **operator** | Выгрузка устройств/активов: CSV/JSON/XLSX |
@@ -227,6 +228,18 @@ ncheck-server serve --cert server.pem --key server.key  # встроенный H
 
 Сравнение сканов выгружается отдельно: `GET /api/scans/compare/export?a=<id>&b=<id>&format=csv|xlsx|json`
 (роль **operator**, аудит `export_compare_scans`). CSV — плоская таблица групп («Новое в скане B», «Исчезло из скана B», «Изменилось»); XLSX — листы «Сводка», «Новые в B», «Исчезли из B», «Изменились»; JSON — полная структура `/api/scans/compare`. Имя файла: `compare-<a>-<b>-<ГГММДД-ЧЧММСС>.<расширение>`.
+
+Отчёт о свободных IP-адресах (`GET /api/free-ips`) — исключение из
+контракта списков: возвращает полную структуру
+`{generated_at, subnets: [...]}`. По каждой подсети — количество по
+статусам: `occupied` (подтверждён последним сканом), `suspect` (есть в
+реестре устройств, но сканом не подтверждён — возможна статика или
+выключенное устройство), `reserved` (из `free_ips.reserved`), `free`
+(кандидат на назначение, **не гарантия**); занятость в %; последний скан;
+связные блоки свободных адресов и suspect-адреса с именами устройств.
+IPv6-подсети помечаются `status: "skipped"` («данные неполные» — активный
+перебор /64 невыполним); подсеть крупнее /16 — 400. Те же данные даёт
+CLI: `ncheck free-ips` (см. `docs/cli-reference.md`).
 
 Форматы (`ncheck/reports.py`):
 

@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Тесты отчёта о свободных IP-адресах (``ncheck/freeips.py``, направление 1).
+"""Тесты отчёта о свободных IP-адресах (ncheck/freeips.py).
 
-Проверяются: разбор спецификаторов reserved (адрес/CIDR/диапазон и варианты отказа), честная классификация статусов по данным последнего
-скана и реестра, связные блоки свободных адресов, пропуск IPv6 и отказ
-для огромных подсетей, CLI (таблица, --json, коды выхода, наслоение
---reserved поверх конфигурации) и диспетчер ``ncheck free-ips``.
+Направление 1 плана развития. Проверяются: разбор спецификаторов
+reserved (одиночный адрес, CIDR, диапазон «a-b» и варианты отказа),
+честная классификация occupied/suspect/reserved/free по последнему
+скану и реестру, связные блоки свободных адресов, пропуск IPv6
+(«данные неполные»), отказ для подсетей крупнее /16, пустая БД и
+мусор в БД не роняют отчёт; CLI — таблица, --json, коды выхода,
+наслоение --reserved поверх конфигурации; диспетчер
+ncheck free-ips из ncheck/cli.py; API /api/free-ips
+(RBAC viewer+, 400 на мусоре и огромных подсетях).
 БД — временные каталоги; рабочая база и файлы не трогаются.
 """
 
@@ -271,3 +276,65 @@ def test_dispatch_free_ips_from_cli_main(monkeypatch):
         cli.main(["free-ips", "-s", "10.0.0.0/24"])
     assert excinfo.value.code == 0
     assert seen["argv"] == ["free-ips", "-s", "10.0.0.0/24"]
+
+
+# ----------------------------------------------------------------------
+# API /api/free-ips (фикстуры conftest: api_client/viewer_client/anon/open)
+# ----------------------------------------------------------------------
+
+def _seed_api_data(tmp_db_path):
+    """Сканирование 10.0.0.0/29 (.1 подтверждён) и принтер в реестре."""
+    _seed_scan(tmp_db_path, "10.0.0.0/29", [("10.0.0.1", STATUS_OCCUPIED)])
+    _seed_device(tmp_db_path, "10.0.0.3", name="printer-01")
+
+
+def test_api_free_ips_returns_report(api_client, tmp_db_path):
+    _seed_api_data(tmp_db_path)
+    resp = api_client.get("/api/free-ips?subnet=10.0.0.0/29")
+    assert resp.status_code == 200
+    data = resp.get_json()
+    assert "generated_at" in data
+    item = data["subnets"][0]
+    assert item["subnet"] == "10.0.0.0/29"
+    assert item["occupied"] == 1
+    assert item["suspect"] == 1
+    assert item["free"] == 4
+
+
+def test_api_free_ips_viewer_role_allowed(viewer_client, tmp_db_path):
+    # Чтение доступно viewer: путь не входит в operator/admin-префиксы.
+    _seed_api_data(tmp_db_path)
+    resp = viewer_client.get("/api/free-ips?subnet=10.0.0.0/29")
+    assert resp.status_code == 200
+
+
+def test_api_free_ips_anonymous_denied(anon_client, tmp_db_path):
+    resp = anon_client.get("/api/free-ips")
+    assert resp.status_code == 401
+
+
+def test_api_free_ips_open_mode(open_client, tmp_db_path):
+    _seed_api_data(tmp_db_path)
+    resp = open_client.get("/api/free-ips?subnet=10.0.0.0/29")
+    assert resp.status_code == 200
+
+
+def test_api_free_ips_bad_subnet_returns_400(api_client, tmp_db_path):
+    resp = api_client.get("/api/free-ips?subnet=bogus")
+    assert resp.status_code == 400
+    body = resp.get_json()
+    assert body["ok"] is False and "bogus" in body["error"]
+
+
+def test_api_free_ips_too_large_returns_400(api_client, tmp_db_path):
+    resp = api_client.get("/api/free-ips?subnet=10.0.0.0/8")
+    assert resp.status_code == 400
+    assert "/16" in resp.get_json()["error"]
+
+
+def test_api_free_ips_repeated_subnet_param(api_client, tmp_db_path):
+    _seed_api_data(tmp_db_path)
+    resp = api_client.get("/api/free-ips?subnet=10.0.0.0/29&subnet=10.1.0.0/29")
+    assert resp.status_code == 200
+    subnets = [item["subnet"] for item in resp.get_json()["subnets"]]
+    assert subnets == ["10.0.0.0/29", "10.1.0.0/29"]

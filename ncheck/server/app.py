@@ -11,7 +11,7 @@ from urllib.parse import urlparse
 
 from flask import Flask, Response, g, jsonify, request
 
-from ncheck import __version__, reports
+from ncheck import __version__, freeips, reports
 from ncheck.agent_schema import ReportValidationError
 from ncheck import settings
 from ncheck.server import auth, notifications, store
@@ -503,6 +503,26 @@ def create_app(db_path=None, stale_after_seconds=None,
                details=f"a={run_a},b={run_b},format={fmt}",
                ip=request.remote_addr or "")
         return response
+
+    @app.get("/api/free-ips")
+    def free_ips():
+        """Отчёт о свободных IP-адресах (роль viewer и выше).
+
+        Честные статусы адреса: ``occupied`` — подтверждён последним
+        сканом подсети, ``suspect`` — есть в реестре, но сканом не
+        подтверждён (возможна статика или выключенное устройство),
+        ``reserved`` — из ``free_ips.reserved``, ``free`` — кандидат на
+        назначение (не гарантия). Параметр ``subnet`` можно повторять;
+        без него берутся подсети из конфигурации. Пустая БД или подсеть
+        крупнее /16 — 400 с понятным сообщением.
+        """
+        subnets = request.args.getlist("subnet") or None
+        try:
+            report = freeips.build_report(subnets=subnets,
+                                          db_path=store_path)
+        except (freeips.FreeIpError, ValueError) as exc:
+            return _error(str(exc), 400)
+        return jsonify(report)
 
     @app.get("/api/events")
     def events():
