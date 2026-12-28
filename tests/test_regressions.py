@@ -976,7 +976,11 @@ class SchemaMigrationTests(unittest.TestCase):
                 conn.close()
 
     def test_step_migration_n_to_n_plus_one_keeps_data(self):
-        v4_sql = "\n".join((
+        # Динамическая «следующая» версия: реальная схема может расти,
+        # тест моделирует миграцию N -> N+1 поверх текущего состояния.
+        v_cur = db.SCHEMA_VERSION
+        v_next = v_cur + 1
+        next_sql = "\n".join((
             "ALTER TABLE devices ADD COLUMN firmware TEXT DEFAULT '';",
             "CREATE TABLE IF NOT EXISTS device_notes (id INTEGER PRIMARY KEY, note TEXT);",
         ))
@@ -992,16 +996,16 @@ class SchemaMigrationTests(unittest.TestCase):
             finally:
                 conn.close()
 
-            with mock.patch.object(db, "MIGRATIONS", db.MIGRATIONS + ((4, v4_sql),)), \
-                    mock.patch.object(db, "SCHEMA_VERSION", 4):
-                self.assertEqual(db.init_db(path), [4])
+            with mock.patch.object(db, "MIGRATIONS", db.MIGRATIONS + ((v_next, next_sql),)), \
+                    mock.patch.object(db, "SCHEMA_VERSION", v_next):
+                self.assertEqual(db.init_db(path), [v_next])
                 self.assertEqual(db.init_db(path), [])
 
-            backup = path + ".v3.bak"
+            backup = path + f".v{v_cur}.bak"
             self.assertTrue(os.path.exists(backup))
             conn = sqlite3.connect(backup)
             try:
-                self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 3)
+                self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], v_cur)
                 self.assertIn("model", self._columns(conn, "devices"))
                 self.assertEqual(
                     conn.execute("SELECT hostname FROM devices").fetchone()[0], "host-10"
@@ -1011,7 +1015,7 @@ class SchemaMigrationTests(unittest.TestCase):
 
             conn = db.get_connection(path)
             try:
-                self.assertEqual(db.current_schema_version(conn), 4)
+                self.assertEqual(db.current_schema_version(conn), v_next)
                 self.assertIn("model", self._columns(conn, "devices"))
                 self.assertIn("device_notes", self._tables(conn))
                 self.assertEqual(
@@ -1020,12 +1024,14 @@ class SchemaMigrationTests(unittest.TestCase):
             finally:
                 conn.close()
 
-            # Старый код (версия схемы ниже 4) отказывается работать
-            # с базой версии 4.
+            # Старый код (версия схемы ниже v_next) отказывается работать
+            # с базой версии v_next.
             with self.assertRaises(db.SchemaVersionError):
                 db.init_db(path)
 
     def test_failed_migration_rolls_back_and_keeps_version(self):
+        v_cur = db.SCHEMA_VERSION
+        v_next = v_cur + 1
         broken_sql = (
             "ALTER TABLE devices ADD COLUMN extra TEXT DEFAULT '';\n"
             "INSERT INTO missing_table (x) VALUES (1);"
@@ -1043,14 +1049,14 @@ class SchemaMigrationTests(unittest.TestCase):
             finally:
                 conn.close()
 
-            with mock.patch.object(db, "MIGRATIONS", db.MIGRATIONS + ((4, broken_sql),)), \
-                    mock.patch.object(db, "SCHEMA_VERSION", 4):
+            with mock.patch.object(db, "MIGRATIONS", db.MIGRATIONS + ((v_next, broken_sql),)), \
+                    mock.patch.object(db, "SCHEMA_VERSION", v_next):
                 with self.assertRaises(sqlite3.OperationalError):
                     db.init_db(path)
 
             conn = db.get_connection(path)
             try:
-                self.assertEqual(db.current_schema_version(conn), db.SCHEMA_VERSION)
+                self.assertEqual(db.current_schema_version(conn), v_cur)
                 self.assertIn("notes", self._columns(conn, "devices"))
                 self.assertEqual(
                     conn.execute("SELECT hostname FROM devices").fetchone()[0], "host-10"
@@ -1059,12 +1065,12 @@ class SchemaMigrationTests(unittest.TestCase):
                 conn.close()
 
             # После исправления миграции обновление проходит штатно.
-            with mock.patch.object(db, "MIGRATIONS", db.MIGRATIONS + ((4, good_sql),)), \
-                    mock.patch.object(db, "SCHEMA_VERSION", 4):
-                self.assertEqual(db.init_db(path), [4])
+            with mock.patch.object(db, "MIGRATIONS", db.MIGRATIONS + ((v_next, good_sql),)), \
+                    mock.patch.object(db, "SCHEMA_VERSION", v_next):
+                self.assertEqual(db.init_db(path), [v_next])
             conn = db.get_connection(path)
             try:
-                self.assertEqual(db.current_schema_version(conn), 4)
+                self.assertEqual(db.current_schema_version(conn), v_next)
                 self.assertIn("notes", self._columns(conn, "devices"))
             finally:
                 conn.close()

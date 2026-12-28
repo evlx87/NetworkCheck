@@ -1478,8 +1478,8 @@ _DEVICE_CHANGE_FIELDS = (
 
 def device_detail(conn, device_id):
     """Карточка устройства: текущие данные, история сканов, изменения
-    между двумя последними сканами, метрика доступности и события
-    устройства.
+    между двумя последними сканами, метрика доступности, TLS-сертификаты
+    и события устройства.
 
     Возвращает None, если устройство не найдено.
     """
@@ -1551,6 +1551,10 @@ def device_detail(conn, device_id):
     # за окно по умолчанию и точки для графика в карточке.
     availability = db.device_availability(conn, device_id)
 
+    # TLS-сертификаты (направление 2, п. 2.3): issuer, срок действия и SAN
+    # на HTTPS-портах устройства плюс дней до истечения на момент чтения.
+    certificates = db.query_device_certificates(conn, device_id=device_id)
+
     return {
         "device": device,
         "history": history,
@@ -1559,6 +1563,7 @@ def device_detail(conn, device_id):
         "change_log": change_log,
         "change_total": int(change_total),
         "availability": availability,
+        "certificates": certificates,
         "events": events,
     }
 

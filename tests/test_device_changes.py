@@ -126,11 +126,11 @@ class TestDeviceChangesSchema:
                 " AND name='device_changes'"
             ).fetchone()
             assert row is not None
-            assert db.SCHEMA_VERSION == 3
+            assert db.SCHEMA_VERSION >= 3
         finally:
             conn.close()
 
-    def test_old_db_upgrades_to_version_3(self, tmp_db_path):
+    def test_old_db_upgrades_to_current(self, tmp_db_path):
         # База «старого» формата: миграции 1–2 применены, user_version = 2.
         conn = sqlite3.connect(tmp_db_path)
         conn.executescript(db.MIGRATIONS[0][1])
@@ -140,16 +140,21 @@ class TestDeviceChangesSchema:
         conn.close()
 
         applied = db.init_db(tmp_db_path)
-        assert applied == [3]
+        # Все миграции старше 2 применяются до актуальной версии.
+        assert applied == list(range(3, db.SCHEMA_VERSION + 1))
 
         conn = db.get_connection(tmp_db_path)
         try:
             row = conn.execute("PRAGMA user_version").fetchone()
-            assert row[0] == 3
+            assert row[0] == db.SCHEMA_VERSION
             count = conn.execute(
                 "SELECT COUNT(*) FROM device_changes"
             ).fetchone()[0]
             assert count == 0
+            cert_count = conn.execute(
+                "SELECT COUNT(*) FROM device_certificates"
+            ).fetchone()[0]
+            assert cert_count == 0
         finally:
             conn.close()
 

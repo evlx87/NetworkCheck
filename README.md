@@ -217,21 +217,27 @@ auth_required = false
 
 ### Уведомления о событиях сети
 
-Сетевые события (конфликты IP, новые устройства, уход в offline) пишутся
-в таблицу `events` и показываются на вкладке «События / алерты» дашборда.
-По ним сервер рассылает уведомления через настроенные каналы — webhook,
-e-mail (SMTP) или Telegram. Секция конфигурации:
+Сетевые события (конфликты IP, новые устройства, уход в offline,
+истечение TLS-сертификатов) пишутся в таблицу `events` и показываются
+на вкладке «События / алерты» дашборда. По ним сервер рассылает
+уведомления через настроенные каналы — webhook, e-mail (SMTP) или
+Telegram. Секция конфигурации:
 
 ```toml
 [notifications]
 enabled = true
-events = ["IP_CONFLICT", "DEVICE_NEW", "DEVICE_OFFLINE"]
+events = ["IP_CONFLICT", "DEVICE_NEW", "DEVICE_OFFLINE", "CERT_EXPIRING"]
 dedup_window_hours = 24          # окно дедупликации событий
 webhook_url = "https://example.com/hook"   # POST JSON
 webhook_timeout_seconds = 10
 # smtp_host/smtp_from/smtp_to — канал e-mail; smtp_* — SMTP-настройки
 # telegram_bot_token + telegram_chat_id — канал Telegram
 ```
+
+Порог события об истечении сертификата задаётся отдельно:
+`[certificates] warn_days` (по умолчанию 30) — если срок действия
+TLS-сертификата устройства попадает в этот порог (или уже истёк),
+пишется событие `CERT_EXPIRING`.
 
 Дедупликация двухуровневая: одно и то же состояние не создаёт дубль
 события в окне `dedup_window_hours`, а событие не доставляется в один
@@ -498,13 +504,22 @@ agent_token_ttl_days = 0
 # в сети; более давние записи отсеиваются при чтении реестра.
 known_retention_days = 90
 
+[certificates]
+# Направление 2, п. 2.3: порог предупреждения об истечении
+# TLS-сертификатов, дни. Если сертификат истекает в пределах этого
+# срока (или уже истёк), пишется событие CERT_EXPIRING
+# (дедупликация — notifications.dedup_window_hours).
+# Переменная окружения: NCHECK_CERT_WARN_DAYS.
+warn_days = 30
+
 [notifications]
 # Уведомления о сетевых событиях (этап 3.3): конфликты IP, новые
-# устройства, уход в offline. События берутся из таблицы events;
-# доставка дедуплицируется. Канал включается заполнением полей ниже.
+# устройства, уход в offline, истекающие TLS-сертификаты (п. 2.3).
+# События берутся из таблицы events; доставка дедуплицируется.
+# Канал включается заполнением полей ниже.
 enabled = true
 # Типы событий, о которых уведомляем.
-events = ["IP_CONFLICT", "DEVICE_NEW", "DEVICE_OFFLINE"]
+events = ["IP_CONFLICT", "DEVICE_NEW", "DEVICE_OFFLINE", "CERT_EXPIRING"]
 # Окно дедупликации событий, часы: повторное то же состояние не создаёт
 # новое событие чаще, чем раз в окно.
 dedup_window_hours = 24

@@ -98,6 +98,7 @@ const EVENT_TYPES = {
   DEVICE_NEW: { text: 'Новое устройство', kind: 'info' },
   DEVICE_OFFLINE: { text: 'Ушло из сети', kind: 'warn' },
   DEVICE_ONLINE: { text: 'Вернулось в сеть', kind: 'ok' },
+  CERT_EXPIRING: { text: 'Истекает сертификат', kind: 'warn' },
   CHANGE: { text: 'Изменение', kind: 'muted' },
 };
 function eventBadge(type) {

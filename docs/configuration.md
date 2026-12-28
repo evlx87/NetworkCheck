@@ -103,6 +103,12 @@
 |---|---|---|---|
 | `known_retention_days` | int | `90` | Сколько дней хранить запись об устройстве, если оно не появлялось в сети; более давние записи отсеиваются при чтении реестра |
 
+### [certificates]
+
+| Ключ | Тип | По умолчанию | Семантика |
+|---|---|---|---|
+| `warn_days` | int | `30` | Порог предупреждения об истечении TLS-сертификатов, дни: если срок действия попадает в порог (или уже истёк), пишется событие `CERT_EXPIRING` (дедупликация — `notifications.dedup_window_hours`) |
+
 ### [notifications]
 
 Канал включается заполнением всех его полей; неполная конфигурация отклоняется `validate_config()`.
@@ -110,7 +116,7 @@
 | Ключ | Тип | По умолчанию | Семантика |
 |---|---|---|---|
 | `enabled` | bool | `true` | Общий выключатель уведомлений |
-| `events` | list[str] | `["IP_CONFLICT", "DEVICE_NEW", "DEVICE_OFFLINE"]` | Типы событий из таблицы `events`, о которых уведомляем |
+| `events` | list[str] | `["IP_CONFLICT", "DEVICE_NEW", "DEVICE_OFFLINE", "CERT_EXPIRING"]` | Типы событий из таблицы `events`, о которых уведомляем |
 | `dedup_window_hours` | float | `24` | Окно дедупликации событий: повторное то же состояние не создаёт новое событие чаще раза в окно |
 | `webhook_url` | str | `""` | Webhook: POST JSON `{"source","subject","text","event"}` на http(s)-URL |
 | `webhook_timeout_seconds` | float | `10` | Таймаут вебхука, секунды (> 0) |
@@ -167,6 +173,7 @@
 | `NCHECK_SERVER_ENROLL_WINDOW_MINUTES` | `server.enroll_window_minutes` | int |
 | `NCHECK_SERVER_AGENT_TOKEN_TTL_DAYS` | `server.agent_token_ttl_days` | int |
 | `NCHECK_RETENTION_DAYS` | `retention.known_retention_days` | int |
+| `NCHECK_CERT_WARN_DAYS` | `certificates.warn_days` | int |
 | `NCHECK_NOTIFY_ENABLED` | `notifications.enabled` | bool |
 | `NCHECK_NOTIFY_WEBHOOK_URL` | `notifications.webhook_url` | str |
 | `NCHECK_NOTIFY_DEDUP_HOURS` | `notifications.dedup_window_hours` | float |

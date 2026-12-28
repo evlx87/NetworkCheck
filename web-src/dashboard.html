@@ -191,7 +191,7 @@ try {
     <div class="panel-head">
       <div>
         <h2>События / алерты <span id="events-count" class="pill">0</span></h2>
-        <p>Конфликты IP, новые устройства и уход в offline из таблицы events. По этим событиям отправляются уведомления (настройки — [notifications] в config.toml).</p>
+        <p>Конфликты IP, новые устройства, уход в offline и истечение TLS-сертификатов из таблицы events. По этим событиям отправляются уведомления (настройки — [notifications] в config.toml).</p>
       </div>
     </div>
     <div class="toolbar">
@@ -201,6 +201,7 @@ try {
         <option value="DEVICE_NEW">Новое устройство</option>
         <option value="DEVICE_OFFLINE">Ушло из сети</option>
         <option value="DEVICE_ONLINE">Вернулось в сеть</option>
+        <option value="CERT_EXPIRING">Истекает сертификат</option>
         <option value="CHANGE">Изменение</option>
       </select>
       <select id="event-state" class="select" aria-label="Фильтр по состоянию">
