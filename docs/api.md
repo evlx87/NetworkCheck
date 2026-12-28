@@ -10,7 +10,7 @@
 
 - **Чтение** (`/api/overview`, `/api/stats`, `/api/devices`, `/api/devices/<id>`, `/api/agents`, `/api/scans`, `/api/events`, `/api/device-changes`, `/api/audit`) — защищена API-ключами RBAC;
 - **Workflow событий** (`POST /api/events/<id>/state`) — ack/resolve, роль **operator**;
-- **Экспорт** (`/api/export/devices`, `/api/export/events`) — CSV/JSON/XLSX, роль **operator**;
+- **Экспорт** (`/api/export/devices`, `/api/export/events`, `/api/export/free-ips`) — CSV/JSON/XLSX, роль **operator**;
 - **Агенты** (`/api/v1/agents/enroll`, `/api/v1/agents/report`) — отдельный контур токенов `enr_`/`agnt_`, ключи RBAC к ним не относятся;
 - **Здоровье** (`/api/health`) — публичный, без аутентификации и без rate limiting;
 - **Веб-дашборд** (`/`) — публичная HTML-оболочка; данные она берёт из защищённых `/api/*`.
@@ -96,10 +96,12 @@ ncheck-server serve --cert server.pem --key server.key  # встроенный H
 | GET | `/api/scans` | ключ, **viewer** | История сканирований |
 | GET | `/api/scans/compare` | ключ, **viewer** | Сравнение двух сканов (`?a=<id>&b=<id>`): новые, исчезнувшие и изменившиеся устройства |
 | GET | `/api/scans/compare/export` | ключ, **operator** | Выгрузка сравнения: CSV/XLSX/JSON (`format=`), журнал аудита |
+| GET | `/api/free-ips` | ключ, **viewer** | Отчёт о свободных IP (`?subnet=` можно повторять): статусы occupied/suspect/reserved/free, связные блоки свободных адресов |
 | GET | `/api/events` | ключ, **viewer** | Сетевые события (конфликты, новые/offline-устройства) |
 | GET | `/api/audit` | ключ, **admin** | Журнал аудита действий |
 | GET | `/api/export/devices` | ключ, **operator** | Выгрузка устройств/активов: CSV/JSON/XLSX |
 | GET | `/api/export/events` | ключ, **operator** | Выгрузка событий: CSV/JSON/XLSX |
+| GET | `/api/export/free-ips` | ключ, **operator** | Выгрузка отчёта о свободных IP: CSV/JSON/XLSX (`?subnet=` можно повторять) |
 | GET | `/api/tokens` | ключ, **admin** | Токены регистрации агентов (метаданные без секретов) |
 | POST | `/api/tokens` | ключ, **admin** | Выпуск токена регистрации (сырой токен показывается один раз) |
 | DELETE | `/api/tokens/<id>` | ключ, **admin** | Отзыв токена регистрации |
@@ -145,7 +147,7 @@ ncheck-server serve --cert server.pem --key server.key  # встроенный H
 | `/api/devices` | `availability_days` | окно доступности в днях (1–365, по умолчанию 30); некорректное значение → **400** |
 | `/api/agents` | `status` | `online`, `offline`, `pending`, `revoked` (вычисляется; `online` — отчёт свежее `server.agent_stale_after_seconds`, по умолчанию 900 с) |
 | `/api/scans` | — | только `limit`/`offset` |
-| `/api/events` | `event_type` | точное совпадение: `IP_CONFLICT`, `DEVICE_NEW`, `DEVICE_OFFLINE`, `DEVICE_ONLINE`, `CERT_EXPIRING` |
+| `/api/events` | `event_type` | точное совпадение: `IP_CONFLICT`, `DEVICE_NEW`, `DEVICE_OFFLINE`, `DEVICE_ONLINE`, `SUBNET_BUSY`, `CERT_EXPIRING` |
 | `/api/events` | `state` | `open` (включая события без записи в `event_states`), `ack`, `resolved` |
 | `/api/device-changes` | `device_id` | точное совпадение с id устройства реестра; нецелое значение → **400** |
 | `/api/device-changes` | `field` | точное совпадение: `ip`, `hostname`, `friendly_name`, `macs`, `status`, `os`, `ports` |
@@ -259,11 +261,11 @@ ncheck-server serve --cert server.pem --key server.key  # встроенный H
 
 ### Журнал аудита
 
-Значимые действия пишутся в `audit_log` (читается только ролью **admin** через `/api/audit`): `auth_failed`, `access_denied`, `api_key_created`, `api_key_revoked`, `agent_enrolled`, `agent_enroll_denied`, `agent_token_rotated`, `agent_revoked`, `enroll_token_revoked`, `export_devices`, `export_events`. Хранение — `server.audit_retention_days` (очистка при старте приложения).
+Значимые действия пишутся в `audit_log` (читается только ролью **admin** через `/api/audit`): `auth_failed`, `access_denied`, `api_key_created`, `api_key_revoked`, `agent_enrolled`, `agent_enroll_denied`, `agent_token_rotated`, `agent_revoked`, `enroll_token_revoked`, `export_devices`, `export_events`, `export_free_ips`. Хранение — `server.audit_retention_days` (очистка при старте приложения).
 
 ## Экспорт CSV/JSON/XLSX
 
-Эндпоинты `GET /api/export/devices` и `GET /api/export/events` (роль **operator**):
+Эндпоинты `GET /api/export/devices`, `GET /api/export/events` и `GET /api/export/free-ips` (роль **operator**):
 
 - `format` — `csv` (по умолчанию), `json` или `xlsx`; любое другое значение → **400**;
 - фильтры — те же, что у соответствующего read-эндпоинта: у устройств `status`, `q`, `sort` (неизвестное поле `sort` → 400), `availability_below`/`availability_days` (некорректные значения → 400), у событий `event_type`;
@@ -271,8 +273,22 @@ ncheck-server serve --cert server.pem --key server.key  # встроенный H
 - имя файла: `<devices|events>-<ГГММДД-ЧЧММСС>.<расширение>`, заголовок `Content-Disposition: attachment; filename="..."`;
 - каждая успешная выгрузка фиксируется в журнале аудита (`export_devices`/`export_events` с `details=format=...`).
 
+Отчёт о свободных IP выгружается `GET /api/export/free-ips?format=csv|xlsx|json` (роль **operator**, аудит `export_free_ips`): параметр `subnet` можно повторять, как у `/api/free-ips`; CSV — сводка занятости по подсетям; XLSX — листы «Сводка», «Свободные блоки», «Подозрительные»; JSON — полная структура отчёта. Имя файла: `free-ips-<ГГММДД-ЧЧММСС>.<расширение>`.
+
 Сравнение сканов выгружается отдельно: `GET /api/scans/compare/export?a=<id>&b=<id>&format=csv|xlsx|json`
 (роль **operator**, аудит `export_compare_scans`). CSV — плоская таблица групп («Новое в скане B», «Исчезло из скана B», «Изменилось»); XLSX — листы «Сводка», «Новые в B», «Исчезли из B», «Изменились»; JSON — полная структура `/api/scans/compare`. Имя файла: `compare-<a>-<b>-<ГГММДД-ЧЧММСС>.<расширение>`.
+
+Отчёт о свободных IP-адресах (`GET /api/free-ips`) — исключение из
+контракта списков: возвращает полную структуру
+`{generated_at, subnets: [...]}`. По каждой подсети — количество по
+статусам: `occupied` (подтверждён последним сканом), `suspect` (есть в
+реестре устройств, но сканом не подтверждён — возможна статика или
+выключенное устройство), `reserved` (из `free_ips.reserved`), `free`
+(кандидат на назначение, **не гарантия**); занятость в %; последний скан;
+связные блоки свободных адресов и suspect-адреса с именами устройств.
+IPv6-подсети помечаются `status: "skipped"` («данные неполные» — активный
+перебор /64 невыполним); подсеть крупнее /16 — 400. Те же данные даёт
+CLI: `ncheck free-ips` (см. `docs/cli-reference.md`).
 
 Форматы (`ncheck/reports.py`):
 

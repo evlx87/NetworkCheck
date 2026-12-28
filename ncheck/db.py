@@ -766,6 +766,65 @@ def upsert_device(
     return device_id
 
 
+def _maybe_record_subnet_busy(conn, subnet, ts, dedup_hours):
+    """Событие SUBNET_BUSY при заполнении подсети выше порога (напр. 1).
+
+    Порог — ``free_ips.notify_threshold`` (доля 0..1, по умолчанию 0.85);
+    значение ``<= 0`` отключает проверку. Занятость считается модулем
+    ``freeips`` по этому же соединению: данные скана уже закоммичены,
+    реестр устройств актуален. Событие дедуплицируется по подсети в окне
+    ``notifications.dedup_window_hours`` — повторные сканы не плодят
+    одинаковые состояния. Проверка никогда не бросает исключений: сбой
+    расчёта не должен ронять сохранение скана.
+    """
+    if not subnet:
+        return
+    try:
+        threshold = float(settings.get("free_ips.notify_threshold") or 0)
+    except (TypeError, ValueError):
+        return
+    if threshold <= 0:
+        return
+    try:
+        # Ленивый импорт: freeips зависит от db, цикл разрываем на уровне
+        # модуля — вызов происходит уже после сохранения скана.
+        from ncheck import freeips
+        reserved = freeips.ReservedRanges.parse(
+            settings.get("free_ips.reserved") or []
+        )
+        report = freeips.build_subnet_report(subnet, conn, reserved)
+    except Exception:
+        logger.debug("проверка занятости пропущена: subnet=%s",
+                     subnet, exc_info=True)
+        return
+    if report.get("status") != "ok":
+        return  # IPv6 и прочие случаи, где отчёт честно не строится
+    busy_pct = float(report.get("busy_pct") or 0.0)
+    if busy_pct <= threshold * 100.0:
+        return
+    subnet_str = report.get("subnet") or str(subnet)
+    details = json.dumps(
+        {
+            "subnet": subnet_str,
+            "busy_pct": busy_pct,
+            "threshold_pct": round(threshold * 100.0, 1),
+            "free": report.get("free"),
+            "total": report.get("total"),
+        },
+        ensure_ascii=False,
+    )
+    event_id = record_event(
+        conn, "SUBNET_BUSY", ip=subnet_str, details=details,
+        created_at=ts, dedup_hours=dedup_hours,
+    )
+    if event_id is not None:
+        conn.commit()
+        logger.info(
+            "событие заполнения подсети: %s — %.1f%% (порог %.1f%%)",
+            subnet_str, busy_pct, threshold * 100.0,
+        )
+
+
 # ---------- История изменений полей устройств (направление 2, п. 2.1) -----
 #
 # compare-отчёты (reports.compute_changes) считают изменения «на лету» и
@@ -1111,6 +1170,7 @@ def query_device_certificates(conn, device_id=None, limit=100):
     return result
 
 
+
 def save_snapshot_to_db(snapshot, db_path=None, mode="scan"):
     """Сохраняет снимок сети в базу данных.
 
@@ -1338,6 +1398,12 @@ def save_snapshot_to_db(snapshot, db_path=None, mode="scan"):
                 )
 
         conn.commit()
+
+        # Заполнение подсети (направление 1, v2.2.0): при превышении
+        # free_ips.notify_threshold — событие SUBNET_BUSY в очереди
+        # уведомлений. Проверка не роняет скан (см. хелпер).
+        _maybe_record_subnet_busy(conn, snapshot.get("subnet", ""),
+                                  ts, dedup_hours)
 
         logger.info("снимок скана сохранён: run_id=%d, subnet=%s, устройств=%d",
                     run_id, snapshot.get("subnet", ""), len(devices))

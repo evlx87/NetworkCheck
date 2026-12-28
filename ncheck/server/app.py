@@ -11,7 +11,7 @@ from urllib.parse import urlparse
 
 from flask import Flask, Response, g, jsonify, request
 
-from ncheck import __version__, db, reports
+from ncheck import __version__, db, freeips, reports
 from ncheck.agent_schema import ReportValidationError
 from ncheck import settings
 from ncheck.server import auth, notifications, store
@@ -510,6 +510,26 @@ def create_app(db_path=None, stale_after_seconds=None,
                ip=request.remote_addr or "")
         return response
 
+    @app.get("/api/free-ips")
+    def free_ips():
+        """Отчёт о свободных IP-адресах (роль viewer и выше).
+
+        Честные статусы адреса: ``occupied`` — подтверждён последним
+        сканом подсети, ``suspect`` — есть в реестре, но сканом не
+        подтверждён (возможна статика или выключенное устройство),
+        ``reserved`` — из ``free_ips.reserved``, ``free`` — кандидат на
+        назначение (не гарантия). Параметр ``subnet`` можно повторять;
+        без него берутся подсети из конфигурации. Пустая БД или подсеть
+        крупнее /16 — 400 с понятным сообщением.
+        """
+        subnets = request.args.getlist("subnet") or None
+        try:
+            report = freeips.build_report(subnets=subnets,
+                                          db_path=store_path)
+        except (freeips.FreeIpError, ValueError) as exc:
+            return _error(str(exc), 400)
+        return jsonify(report)
+
     @app.get("/api/device-changes")
     def device_changes():
         """История изменений полей устройств (направление 2, п. 2.1).
@@ -687,6 +707,49 @@ def create_app(db_path=None, stale_after_seconds=None,
             )
         finally:
             conn.close()
+
+    @app.get("/api/export/free-ips")
+    def export_free_ips():
+        """Выгрузка отчёта о свободных IP: CSV/JSON/XLSX (направление 1).
+
+        Параметр ``subnet`` можно повторять (по умолчанию — подсети из
+        конфигурации), ``format`` — csv|json|xlsx. CSV — сводка занятости
+        по подсетям; XLSX — листы «Сводка», «Свободные блоки»,
+        «Подозрительные»; JSON — полная структура /api/free-ips.
+        Пустая БД или подсеть крупнее /16 — 400 с понятным сообщением.
+        """
+        fmt = (request.args.get("format") or "csv").strip().lower()
+        if fmt not in ("csv", "json", "xlsx"):
+            return _error("format должен быть csv, json или xlsx", 400)
+        subnets = request.args.getlist("subnet") or None
+        try:
+            report = freeips.build_report(subnets=subnets,
+                                          db_path=store_path)
+        except (freeips.FreeIpError, ValueError) as exc:
+            return _error(str(exc), 400)
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+        filename = f"free-ips-{stamp}.{fmt}"
+        if fmt == "csv":
+            body = reports.build_freeips_csv_bytes(report)
+            mimetype = "text/csv; charset=utf-8"
+        elif fmt == "json":
+            body = reports.build_freeips_json_bytes(report)
+            mimetype = "application/json; charset=utf-8"
+        else:
+            body = reports.build_freeips_xlsx_bytes(report)
+            mimetype = (
+                "application/vnd.openxmlformats-officedocument."
+                "spreadsheetml.sheet"
+            )
+        response = Response(body, mimetype=mimetype)
+        response.headers["Content-Disposition"] = (
+            f'attachment; filename="{filename}"'
+        )
+        _audit(actor=_actor_name(), action="export_free_ips",
+               details=(f"format={fmt}, "
+                        f"subnets={len(report.get('subnets') or [])}"),
+               ip=request.remote_addr or "")
+        return response
 
     @app.get("/api/audit")
     def audit():

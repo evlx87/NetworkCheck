@@ -483,3 +483,156 @@ def test_init_db_logs_data_migration_counts(tmp_path):
     finally:
         conn.close()
     assert runs == 1
+
+
+# ---------- SUBNET_BUSY: уведомление о заполнении подсети ----------
+def _busy_device(ip, mac):
+    return {
+        "ip": ip,
+        "macs": [mac],
+        "hostname": "host-" + ip.rsplit(".", 1)[-1],
+        "friendly_name": "",
+        "manufacturer": "",
+        "device_type": "",
+        "model": "",
+        "os": "",
+        "confidence": None,
+        "open_ports": [],
+        "banners": {},
+        "snmp": {},
+        "smb": None,
+        "conflict": False,
+        "online": True,
+        "passive_only": False,
+        "last_seen": "",
+        "status": STATUS_OCCUPIED,
+    }
+
+
+def _busy_snapshot(ts, subnet, total_hosts, devices):
+    return {
+        "timestamp": ts,
+        "subnet": subnet,
+        "total_hosts": total_hosts,
+        "online_count": len(devices),
+        "offline_count": 0,
+        "passive_count": 0,
+        "devices": devices,
+    }
+
+
+def _patch_freeips_settings(monkeypatch, threshold):
+    """settings.get: порог и пустой reserved; остальные ключи как есть."""
+    real_get = db.settings.get
+
+    def fake_get(dotted, default=None):
+        if dotted == "free_ips.notify_threshold":
+            return threshold
+        if dotted == "free_ips.reserved":
+            return []
+        return real_get(dotted, default)
+
+    monkeypatch.setattr(db.settings, "get", fake_get)
+
+
+def _count_events(db_file, event_type):
+    conn = db.get_connection(db_file)
+    try:
+        return conn.execute(
+            "SELECT COUNT(*) AS n FROM events WHERE event_type = ?",
+            (event_type,),
+        ).fetchone()["n"]
+    finally:
+        conn.close()
+
+
+def test_save_snapshot_records_subnet_busy_above_threshold(tmp_path, monkeypatch):
+    db_file = str(tmp_path / "ncheck.db")
+    db.init_db(db_file)
+    _patch_freeips_settings(monkeypatch, 0.5)
+    # 130 занятых из 254: занятость 51.2% > порога 50%.
+    devices = [_busy_device(f"192.168.0.{i}", f"AA:BB:CC:01:{i:04d}")
+               for i in range(1, 131)]
+    db.save_snapshot_to_db(
+        _busy_snapshot("2026-12-28T10:00:00+00:00", "192.168.0.0/24",
+                       254, devices),
+        db_path=db_file,
+    )
+
+    conn = db.get_connection(db_file)
+    try:
+        row = conn.execute(
+            "SELECT ip, details FROM events WHERE event_type = 'SUBNET_BUSY'"
+        ).fetchone()
+        assert row is not None, "заполнение выше порога обязано породить событие"
+        assert row["ip"] == "192.168.0.0/24"
+        details = json.loads(row["details"])
+        assert details["busy_pct"] == 51.2
+        assert details["threshold_pct"] == 50.0
+        assert details["free"] == 124
+        assert details["total"] == 254
+    finally:
+        conn.close()
+
+
+def test_save_snapshot_no_subnet_busy_below_threshold(tmp_path, monkeypatch):
+    db_file = str(tmp_path / "ncheck.db")
+    db.init_db(db_file)
+    _patch_freeips_settings(monkeypatch, 0.85)
+    devices = [_busy_device(f"192.168.0.{i}", f"AA:BB:CC:01:{i:04d}")
+               for i in range(1, 11)]
+    db.save_snapshot_to_db(
+        _busy_snapshot("2026-12-28T10:00:00+00:00", "192.168.0.0/24",
+                       254, devices),
+        db_path=db_file,
+    )
+    assert _count_events(db_file, "SUBNET_BUSY") == 0
+
+
+def test_save_snapshot_dedups_subnet_busy(tmp_path, monkeypatch):
+    db_file = str(tmp_path / "ncheck.db")
+    db.init_db(db_file)
+    _patch_freeips_settings(monkeypatch, 0.5)
+    devices = [_busy_device(f"192.168.0.{i}", f"AA:BB:CC:01:{i:04d}")
+               for i in range(1, 131)]
+    snapshot = _busy_snapshot("2026-12-28T10:00:00+00:00", "192.168.0.0/24",
+                              254, devices)
+    db.save_snapshot_to_db(snapshot, db_path=db_file)
+    second = {**snapshot, "timestamp": "2026-12-28T11:00:00+00:00"}
+    db.save_snapshot_to_db(second, db_path=db_file)
+    # Повторное заполнение в окне дедупликации не плодит событий.
+    assert _count_events(db_file, "SUBNET_BUSY") == 1
+
+
+def test_save_snapshot_subnet_busy_disabled_by_zero_threshold(tmp_path, monkeypatch):
+    db_file = str(tmp_path / "ncheck.db")
+    db.init_db(db_file)
+    _patch_freeips_settings(monkeypatch, 0)
+    devices = [_busy_device(f"192.168.0.{i}", f"AA:BB:CC:01:{i:04d}")
+               for i in range(1, 131)]
+    db.save_snapshot_to_db(
+        _busy_snapshot("2026-12-28T10:00:00+00:00", "192.168.0.0/24",
+                       254, devices),
+        db_path=db_file,
+    )
+    assert _count_events(db_file, "SUBNET_BUSY") == 0
+
+
+def test_save_snapshot_subnet_busy_tolerates_unreportable_subnets(tmp_path, monkeypatch):
+    db_file = str(tmp_path / "ncheck.db")
+    db.init_db(db_file)
+    _patch_freeips_settings(monkeypatch, 0.5)
+    devices = [_busy_device("fe80::1", "AA:BB:CC:00:00:01")]
+    for subnet in ("fe80::/64", "не-CIDR"):
+        db.save_snapshot_to_db(
+            _busy_snapshot("2026-12-28T10:00:00+00:00", subnet, 64, devices),
+            db_path=db_file,
+        )
+    conn = db.get_connection(db_file)
+    try:
+        runs = conn.execute(
+            "SELECT COUNT(*) AS n FROM scan_runs").fetchone()["n"]
+        assert runs == 2, "проверка занятости не должна ронять сохранение"
+    finally:
+        conn.close()
+    assert _count_events(db_file, "SUBNET_BUSY") == 0

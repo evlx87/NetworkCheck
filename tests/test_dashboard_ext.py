@@ -283,7 +283,7 @@ def test_dashboard_tokens_tab():
     assert "deleteJSON('/api/tokens/' + tokenId)" in text
     # Порядок вкладок в switchTab зафиксирован явно.
     assert ("['devices', 'scans', 'events', 'agents', 'tokens', "
-            "'notifications', 'reports', 'stats', 'audit']") in text
+            "'notifications', 'reports', 'freeips', 'stats', 'audit']") in text
     # В статическом снимке вкладка скрывается вместе с вкладкой аудита.
     static_part = text.split("function initStaticMode")[1]
     assert '[data-tab="tokens"]' in static_part
@@ -342,3 +342,22 @@ def test_dashboard_reports_tab():
     assert text.count('data-report-format=') == 4
     static_part = text.split("function initStaticMode")[1]
     assert '[data-tab="reports"]' in static_part
+def test_dashboard_freeips_tab():
+    """Вкладка «Свободные IP» — часть живого шаблона дашборда (направление 1).
+
+    Тест фиксирует контракт UI: кнопка вкладки, секция со сводкой,
+    свободными блоками и подозрительными адресами, вызов ``/api/free-ips``
+    и кнопки выгрузки CSV/XLSX/JSON.
+    """
+    text = TEMPLATE_PATH.read_text(encoding="utf-8")
+    assert 'data-tab="freeips"' in text
+    assert 'id="tab-freeips"' in text
+    assert 'id="freeips-body"' in text
+    assert 'id="freeips-blocks-body"' in text
+    assert 'id="freeips-suspects-body"' in text
+    assert "'/api/free-ips'" in text
+    assert 'renderFreeIps' in text
+    assert text.count('data-export="free-ips"') == 3
+    # Порядок вкладок в switchTab зафиксирован явно.
+    assert ("['devices', 'scans', 'events', 'agents', 'tokens', "
+            "'notifications', 'reports', 'freeips', 'stats', 'audit']") in text

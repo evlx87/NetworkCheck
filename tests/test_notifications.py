@@ -380,6 +380,41 @@ def test_build_message_contains_ip_and_title():
     assert "MAC: AA:BB" in text
 
 
+def test_build_message_subnet_busy_readable():
+    details = json.dumps({
+        "subnet": "192.168.1.0/24", "busy_pct": 92.3,
+        "threshold_pct": 85.0, "free": 18, "total": 252,
+    })
+    event = {
+        "event_type": "SUBNET_BUSY",
+        "created_at": "2026-12-28T10:00:00+00:00",
+        "ip": "192.168.1.0/24",
+        "details": details,
+    }
+    subject, text = notifications.build_message(event)
+    assert subject == "Подсеть заполнена"
+    assert "Подсеть: 192.168.1.0/24" in text
+    assert "Занято 92.3% (порог 85.0%)" in text
+    assert "свободно 18 из 252 адресов" in text
+
+
+def test_build_message_subnet_busy_broken_details_falls_back():
+    event = {
+        "event_type": "SUBNET_BUSY",
+        "created_at": "2026-12-28T10:00:00+00:00",
+        "ip": "10.0.0.0/24",
+        "details": "{не json",
+    }
+    subject, text = notifications.build_message(event)
+    assert "Подсеть: 10.0.0.0/24" in text
+    assert "Детали: {не json" in text
+
+
+def test_subnet_busy_in_default_event_types():
+    assert "SUBNET_BUSY" in notifications.DEFAULT_EVENT_TYPES
+    assert "SUBNET_BUSY" in notifications.EVENT_TITLES
+
+
 def test_iter_channels_only_configured():
     assert notifications.iter_channels(make_cfg()) == []
     channels = [

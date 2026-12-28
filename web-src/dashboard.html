@@ -89,6 +89,7 @@ try {
     <button class="tab-btn" type="button" data-tab="tokens">Токены регистрации</button>
     <button class="tab-btn" type="button" data-tab="notifications">Уведомления</button>
     <button class="tab-btn" type="button" data-tab="reports">Отчёты</button>
+    <button class="tab-btn" type="button" data-tab="freeips">Свободные IP</button>
     <button class="tab-btn" type="button" data-tab="stats">Аналитика</button>
     <button class="tab-btn" type="button" data-tab="audit">Аудит</button>
   </nav>
@@ -338,6 +339,49 @@ try {
         </span>
       </div>
       <p class="small report-hint">Выгрузки используют те же эндпоинты /api/export/*, что и кнопки на вкладках «Активы» и «События», — с учётом их текущих фильтров.</p>
+    </div>
+  </section>
+
+  <section class="panel hidden" id="tab-freeips">
+    <div class="panel-head">
+      <div>
+        <h2>Свободные IP-адреса</h2>
+        <p>Занятость подсетей: последний скан, реестр устройств и reserved-диапазоны из конфигурации. «Свободно» — кандидат на назначение, а не гарантия: адрес может быть статикой без скана.</p>
+      </div>
+    </div>
+    <div class="toolbar">
+      <div class="small" id="freeips-generated"></div>
+      <span class="export-group" role="group" aria-label="Выгрузка отчёта о свободных IP">
+        <button class="btn btn-export" type="button" data-export="free-ips" data-format="csv" title="Сводка занятости по подсетям (CSV)">CSV</button>
+        <button class="btn btn-export" type="button" data-export="free-ips" data-format="xlsx" title="Сводка, свободные блоки и подозрительные адреса (XLSX)">XLSX</button>
+        <button class="btn btn-export" type="button" data-export="free-ips" data-format="json" title="Полная структура отчёта (JSON)">JSON</button>
+      </span>
+    </div>
+    <div class="small freeips-note hidden" id="freeips-note"></div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr>
+          <th>Подсеть</th><th>Всего</th><th>Занято</th><th>Подозрительных</th><th>Зарезервировано</th><th>Свободно</th><th>Занятость</th><th>Последний скан</th>
+        </tr></thead>
+        <tbody id="freeips-body"><tr><td class="empty" colspan="8">Загрузка…</td></tr></tbody>
+      </table>
+    </div>
+    <div class="freeips-blocks">
+      <h3>Свободные блоки</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Подсеть</th><th>Начало</th><th>Конец</th><th>Адресов</th></tr></thead>
+          <tbody id="freeips-blocks-body"><tr><td class="empty" colspan="4">—</td></tr></tbody>
+        </table>
+      </div>
+      <h3>Подозрительные адреса</h3>
+      <p class="small">В реестре устройств, но не подтверждены последним сканом: возможна статическая настройка или выключенное устройство.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Подсеть</th><th>IP-адрес</th><th>Устройство</th></tr></thead>
+          <tbody id="freeips-suspects-body"><tr><td class="empty" colspan="3">—</td></tr></tbody>
+        </table>
+      </div>
     </div>
   </section>
 

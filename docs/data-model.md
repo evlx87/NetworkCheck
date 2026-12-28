@@ -59,9 +59,9 @@
 |---|---|
 | `id` | PK |
 | `created_at` | TEXT DEFAULT `(datetime('now'))` — по умолчанию UTC без пояса (учтено в `fix-time`) |
-| `event_type` | `IP_CONFLICT`, `DEVICE_NEW`, `DEVICE_OFFLINE`, `DEVICE_ONLINE` |
+| `event_type` | `IP_CONFLICT`, `DEVICE_NEW`, `DEVICE_OFFLINE`, `DEVICE_ONLINE`, `SUBNET_BUSY` |
 | `device_id`, `ip` | К чему относится событие |
-| `details` | JSON-строка с деталями (MAC, hostname, last_seen) |
+| `details` | JSON-строка с деталями (MAC, hostname, last_seen; для `SUBNET_BUSY` — занятость, порог, свободные адреса) |
 
 Запись идёт через `db.record_event()` с окном дедупликации (`notifications.dedup_window_hours`, по умолчанию 24 ч): повторяющееся то же состояние (тот же тип для того же IP/device_id) внутри окна не пишется повторно.
 
