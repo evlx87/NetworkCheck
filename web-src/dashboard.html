@@ -115,6 +115,8 @@ try {
         <option value="hostname">Имя хоста ↑</option>
         <option value="manufacturer">Производитель ↑</option>
         <option value="-last_seen">Последний раз ↓</option>
+        <option value="availability">Доступность ↑</option>
+        <option value="-availability">Доступность ↓</option>
       </select>
       <select id="device-group" class="select" aria-label="Группировка">
         <option value="">Без группировки</option>
@@ -123,6 +125,12 @@ try {
         <option value="manufacturer">По производителю</option>
         <option value="os">По ОС</option>
       </select>
+      <button class="btn" id="device-problem-btn" type="button"
+              aria-pressed="false"
+              title="Показать устройства с доступностью ниже 90% за 30 дней">Проблемные</button>
+      <button class="btn" id="device-problem-btn" type="button"
+              aria-pressed="false"
+              title="Показать устройства с доступностью ниже 90% за 30 дней">Проблемные</button>
       <span class="export-group" role="group" aria-label="Экспорт активов">
         <button class="btn btn-export" type="button" data-export="devices" data-format="csv" title="Выгрузить активы с текущими фильтрами (CSV)">CSV</button>
         <button class="btn btn-export" type="button" data-export="devices" data-format="xlsx" title="Выгрузить активы с текущими фильтрами (XLSX)">XLSX</button>
@@ -133,9 +141,9 @@ try {
     <div class="table-wrap">
       <table>
         <thead><tr>
-          <th>IP-адрес</th><th>Статус</th><th>Имя</th><th>Тип</th><th>Производитель / модель</th><th>ОС</th><th>MAC</th><th>Последний раз</th><th>Актив</th><th></th>
+          <th>IP-адрес</th><th>Статус</th><th>Имя</th><th>Тип</th><th>Производитель / модель</th><th>ОС</th><th>MAC</th><th>Последний раз</th><th>Доступность</th><th>Актив</th><th></th>
         </tr></thead>
-        <tbody id="devices-body"><tr><td class="empty" colspan="10">Загрузка…</td></tr></tbody>
+        <tbody id="devices-body"><tr><td class="empty" colspan="11">Загрузка…</td></tr></tbody>
       </table>
     </div>
   </section>
@@ -431,6 +439,10 @@ try {
     <div id="device-details" class="details-grid"></div>
     <h3>Изменения с прошлого скана</h3>
     <div id="device-changes" class="dialog-list"></div>
+    <h3>Журнал изменений полей</h3>
+    <div id="device-change-log" class="dialog-list"></div>
+    <h3>Доступность за 30 дней</h3>
+    <div id="device-availability" class="dialog-list"></div>
     <h3>История сканов</h3>
     <div id="device-history" class="dialog-list"></div>
     <h3>События устройства</h3>

@@ -11,7 +11,7 @@ from urllib.parse import urlparse
 
 from flask import Flask, Response, g, jsonify, request
 
-from ncheck import __version__, reports
+from ncheck import __version__, db, reports
 from ncheck.agent_schema import ReportValidationError
 from ncheck import settings
 from ncheck.server import auth, notifications, store
@@ -405,6 +405,12 @@ def create_app(db_path=None, stale_after_seconds=None,
                     sort=request.args.get("sort") or None,
                     limit=limit,
                     offset=offset,
+                    availability_below=(
+                        request.args.get("availability_below") or None
+                    ),
+                    availability_days=(
+                        request.args.get("availability_days") or None
+                    ),
                 )
             except ValueError as exc:
                 return _error(str(exc), 400)
@@ -504,6 +510,42 @@ def create_app(db_path=None, stale_after_seconds=None,
                ip=request.remote_addr or "")
         return response
 
+    @app.get("/api/device-changes")
+    def device_changes():
+        """История изменений полей устройств (направление 2, п. 2.1).
+
+        Материализованные сравнения сканов: IP, hostname, friendly_name,
+        MAC, статус, ОС, порты. Фильтры: ``device_id``, ``field``;
+        пагинация в общем контракте ``{items,total,limit,offset}``.
+        """
+        conn = connect()
+        try:
+            try:
+                limit, offset = store.clamp_page_limit(
+                    request.args.get("limit") or store.DEFAULT_PAGE_LIMIT,
+                    request.args.get("offset") or 0,
+                )
+            except ValueError as exc:
+                return _error(str(exc), 400)
+            device_id = None
+            raw_device_id = request.args.get("device_id") or ""
+            if raw_device_id:
+                try:
+                    device_id = int(raw_device_id)
+                except ValueError:
+                    return _error("device_id должен быть целым числом", 400)
+            items, total = db.query_device_changes(
+                conn,
+                device_id=device_id,
+                field=request.args.get("field") or None,
+                limit=limit,
+                offset=offset,
+            )
+            return jsonify({"items": items, "total": total,
+                            "limit": limit, "offset": offset})
+        finally:
+            conn.close()
+
     @app.get("/api/events")
     def events():
         """События (IP_CONFLICT, DEVICE_NEW, DEVICE_OFFLINE, ...) с
@@ -601,8 +643,9 @@ def create_app(db_path=None, stale_after_seconds=None,
     def export_devices():
         """Устройства и активы с фильтрами /api/devices: CSV/JSON/XLSX.
 
-        Фильтры status/q/sort — те же, что у /api/devices; неизвестное
-        поле sort даёт 400. Выгрузка без пагинации (limit=None).
+        Фильтры status/q/sort/availability_below/availability_days — те же,
+        что у /api/devices; неизвестное поле sort или некорректная
+        доступность дают 400. Выгрузка без пагинации (limit=None).
         """
         conn = connect()
         try:
@@ -614,6 +657,12 @@ def create_app(db_path=None, stale_after_seconds=None,
                     q=query or None,
                     sort=request.args.get("sort") or None,
                     limit=None,
+                    availability_below=(
+                        request.args.get("availability_below") or None
+                    ),
+                    availability_days=(
+                        request.args.get("availability_days") or None
+                    ),
                 )
             except ValueError as exc:
                 return _error(str(exc), 400)

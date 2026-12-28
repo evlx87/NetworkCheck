@@ -5,11 +5,14 @@
 const EMBEDDED = window.NCHECK_EMBEDDED || null;
 const STATIC_MODE = Boolean(EMBEDDED);
 const PAGE_SIZES = [25, 50, 100, 250];
+// Порог «проблемных» устройств (направление 2, п. 2.2): доступность
+// ниже этого процента за окно 30 дней — кандидат на проверку.
+const AVAILABILITY_PROBLEM_PCT = 90;
 
 const state = {
   tab: 'devices',
   busy: false,
-  devices: { items: [], total: 0, limit: 100, offset: 0, q: '', status: '', sort: '', group: '' },
+  devices: { items: [], total: 0, limit: 100, offset: 0, q: '', status: '', sort: '', group: '', problem: false },
   scans: { items: [], total: 0, limit: 20, offset: 0 },
   events: { items: [], total: 0, limit: 50, offset: 0, type: '', state: '' },
   agents: { items: [], total: 0, limit: 100, offset: 0, status: '' },
@@ -75,6 +78,16 @@ function statusInfo(status) {
     case 'pending': return { text: 'Ожидает отчёт', kind: 'warn' };
     default: return { text: status || 'Неизвестно', kind: 'muted' };
   }
+}
+// Ячейка доступности в списке активов (п. 2.2): % сканов «в сети»
+// за окно; без сканов в окне — «—» (честно: данных нет).
+function availabilityCell(device) {
+  const pct = device.availability_pct;
+  if (pct == null) return el('div', 'small', '—');
+  const kind = pct >= 90 ? 'ok' : pct >= 70 ? 'warn' : 'danger';
+  const node = el('span', 'badge ' + kind, pct.toFixed(1) + '%');
+  node.title = 'Онлайн в ' + formatNumber(device.availability_scans || 0) + ' сканах за 30 дней';
+  return node;
 }
 function badge(status) {
   const info = statusInfo(status);
@@ -217,6 +230,7 @@ function embeddedDevicesPage() {
   const all = (EMBEDDED && EMBEDDED.devices && EMBEDDED.devices.items) || [];
   let rows = all.slice();
   if (page.status) rows = rows.filter((d) => d.status === page.status);
+  if (page.problem) rows = rows.filter((d) => d.availability_pct != null && d.availability_pct < AVAILABILITY_PROBLEM_PCT);
   if (page.q) {
     const q = page.q.toLowerCase();
     rows = rows.filter((d) => [d.ip, d.mac, d.hostname, d.friendly_name, d.manufacturer, d.device_type, d.model, d.os, d.inventory_number, d.location, d.responsible_person].filter(Boolean).join(' ').toLowerCase().includes(q));
@@ -242,6 +256,7 @@ async function loadTab(tabKey) {
       if (state.devices.q) params.set('q', state.devices.q);
       if (state.devices.status) params.set('status', state.devices.status);
       if (state.devices.sort) params.set('sort', state.devices.sort);
+      if (state.devices.problem) params.set('availability_below', String(AVAILABILITY_PROBLEM_PCT));
       const data = await getJSON('/api/devices?' + params.toString());
       state.devices.items = data.items || [];
       state.devices.total = data.total || 0;
@@ -439,7 +454,7 @@ function renderDevices() {
   renderPager('devices-pager', 'devices');
   const rows = state.devices.items;
   if (!rows.length) {
-    const tr = el('tr'); const cell = td(state.devices.total ? 'Ничего не найдено по запросу' : 'В базе пока нет устройств. Запустите сетевое сканирование или зарегистрируйте агента.', 'empty'); cell.colSpan = 10; tr.appendChild(cell); body.appendChild(tr); return;
+    const tr = el('tr'); const cell = td(state.devices.total ? 'Ничего не найдено по запросу' : 'В базе пока нет устройств. Запустите сетевое сканирование или зарегистрируйте агента.', 'empty'); cell.colSpan = 11; tr.appendChild(cell); body.appendChild(tr); return;
   }
   let lastGroup = null;
   rows.forEach((device) => {
@@ -449,7 +464,7 @@ function renderDevices() {
         lastGroup = group;
         const groupRow = el('tr', 'group-row');
         const groupCell = td(group, '');
-        groupCell.colSpan = 10;
+        groupCell.colSpan = 11;
         groupRow.appendChild(groupCell);
         body.appendChild(groupRow);
       }
@@ -466,6 +481,7 @@ function renderDevices() {
     tr.appendChild(td(el('div', '', device.os || '—')));
     tr.appendChild(td(el('div', 'mono', device.mac || '—')));
     tr.appendChild(td(el('div', '', formatTime(device.last_seen))));
+    tr.appendChild(td(availabilityCell(device)));
     const assetBits = [device.inventory_number, device.location, device.responsible_person].filter(Boolean);
     tr.appendChild(td(el('div', assetBits.length ? '' : 'small', assetBits.length ? assetBits.join(' · ') : 'Не заполнен')));
     const actionCell = el('td');
@@ -1295,18 +1311,22 @@ async function openDeviceDialog(device) {
   ];
   items.forEach((item) => details.appendChild(detail(item[0], item[1], item[2])));
 
+  const availabilityBox = $('device-availability'); clear(availabilityBox);
   const changesBox = $('device-changes'); clear(changesBox);
+  const changeLogBox = $('device-change-log'); clear(changeLogBox);
   const historyBox = $('device-history'); clear(historyBox);
   const eventsBox = $('device-events'); clear(eventsBox);
 
   if (STATIC_MODE) {
-    const note = 'История, изменения и события доступны в живом режиме дашборда (API сервера).';
-    [changesBox, historyBox, eventsBox].forEach((box) => box.appendChild(el('div', 'small', note)));
+    const note = 'История, изменения, метрика доступности и события доступны в живом режиме дашборда (API сервера).';
+    [availabilityBox, changesBox, changeLogBox, historyBox, eventsBox].forEach((box) => box.appendChild(el('div', 'small', note)));
   } else {
     changesBox.appendChild(el('div', 'small', 'Загрузка…'));
     try {
       const data = await getJSON('/api/devices/' + device.id);
+      renderDeviceAvailability(availabilityBox, data);
       renderDeviceChanges(changesBox, data);
+      renderDeviceChangeLog(changeLogBox, data);
       renderDeviceHistory(historyBox, data);
       renderDeviceEvents(eventsBox, data);
     } catch (error) {
@@ -1316,6 +1336,30 @@ async function openDeviceDialog(device) {
   const dialog = $('device-dialog');
   if (typeof dialog.showModal === 'function') dialog.showModal();
   else dialog.setAttribute('open', '');
+}
+// Метрика доступности в карточке (п. 2.2): сводка + полоса точек
+// «один скан — одна точка» (зелёная — устройство в сети, красная — нет).
+function renderDeviceAvailability(box, data) {
+  clear(box);
+  const av = data.availability || {};
+  if (!av.scans_total) {
+    box.appendChild(el('div', 'small', 'Сканов сервера за окно ' + (av.window_days || 30) + ' дней ещё не было — метрика доступности недоступна.'));
+    return;
+  }
+  const summary = el('div', 'dialog-row');
+  summary.appendChild(el('span', 'strong', 'Онлайн ' + Number(av.online_pct).toFixed(1) + '%'));
+  summary.appendChild(el('span', 'small', av.scans_online + ' из ' + av.scans_total + ' сканов · последний раз в сети: ' + formatTime(av.last_online)));
+  box.appendChild(summary);
+  const strip = el('div', 'avail-strip');
+  (av.points || []).forEach((point) => {
+    const dot = el('span', 'avail-dot ' + (point.online ? 'online' : 'offline'));
+    dot.title = formatTime(point.at) + ' · ' + (point.ip || '—') + ' · ' + (point.status || '');
+    strip.appendChild(dot);
+  });
+  box.appendChild(strip);
+  if (av.points_truncated) {
+    box.appendChild(el('div', 'small', 'На полосе показаны последние ' + (av.points || []).length + ' сканов окна; проценты считаются по всем сканам.'));
+  }
 }
 function renderDeviceChanges(box, data) {
   clear(box);
@@ -1334,6 +1378,35 @@ function renderDeviceChanges(box, data) {
   data.changes.forEach((change) => {
     box.appendChild(listRow(change.label + ': ', (change.old || '—') + ' → ' + (change.new || '—'), true));
   });
+}
+const CHANGE_FIELD_LABELS = {
+  ip: 'IP',
+  hostname: 'Имя хоста',
+  friendly_name: 'Понятное имя',
+  macs: 'MAC',
+  status: 'Статус',
+  os: 'ОС',
+  ports: 'Порты',
+};
+function renderDeviceChangeLog(box, data) {
+  clear(box);
+  const rows = data.change_log || [];
+  if (!rows.length) {
+    box.appendChild(el('div', 'small', 'Зафиксированных изменений полей нет: журнал накапливается после каждого скана сервера.'));
+    return;
+  }
+  rows.forEach((row) => {
+    const wrap = el('div', 'dialog-row');
+    wrap.appendChild(el('span', 'small', formatTime(row.changed_at)));
+    const label = CHANGE_FIELD_LABELS[row.field] || row.field;
+    const value = label + ': ' + (row.old_value || '—') + ' → ' + (row.new_value || '—');
+    wrap.appendChild(el('span', 'mono', value));
+    box.appendChild(wrap);
+  });
+  const total = data.change_total || rows.length;
+  if (total > rows.length) {
+    box.appendChild(el('div', 'small', 'Показаны последние ' + rows.length + ' из ' + total + '. Полная история: GET /api/device-changes?device_id=' + data.device.id + '.'));
+  }
 }
 function renderDeviceHistory(box, data) {
   clear(box);
@@ -1484,6 +1557,14 @@ function bindControls() {
     state.devices.offset = 0;
     loadTab('devices');
   });
+  $('device-problem-btn').addEventListener('click', () => {
+    state.devices.problem = !state.devices.problem;
+    const btn = $('device-problem-btn');
+    btn.textContent = state.devices.problem ? 'Проблемные ✓' : 'Проблемные';
+    btn.setAttribute('aria-pressed', state.devices.problem ? 'true' : 'false');
+    state.devices.offset = 0;
+    loadTab('devices');
+  });
   $('event-type').addEventListener('change', () => {
     state.events.type = $('event-type').value;
     state.events.offset = 0;
@@ -1589,6 +1670,11 @@ function initStaticMode() {
   const intervalSelect = $('refresh-interval');
   if (intervalSelect) intervalSelect.classList.add('hidden');
   document.querySelectorAll('.export-group').forEach((node) => node.classList.add('hidden'));
+  const problemBtn = $('device-problem-btn');
+  if (problemBtn) {
+    problemBtn.disabled = true;
+    problemBtn.title = 'Метрика доступности недоступна в статическом снимке';
+  }
   const note = $('static-note');
   note.textContent = 'Статический снимок дашборда: сформирован из того же шаблона, что и живой интерфейс. Данные встроены в файл, API не опрашивается.';
   note.classList.remove('hidden');
