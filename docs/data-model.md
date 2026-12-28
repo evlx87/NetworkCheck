@@ -88,6 +88,9 @@
 | `raw_json` | Полный снимок устройства в JSON (профиль, порты, баннеры, SNMP, SMB) |
 
 Индексы: `idx_scan_devices_run` по `run_id`, `idx_scan_devices_ip` по `ip`. Последний `raw_json` по device_id — источник «последнего профиля» для реестра (`load_known_devices_from_db`).
+Таблица — также источник метрик доступности (`db.device_availability`,
+направление 2, п. 2.2): процент сканов «в сети» за окно считается по
+`sd.status` и `sr.started_at` без новых таблиц.
 
 ### device_changes — история изменений полей устройств
 
