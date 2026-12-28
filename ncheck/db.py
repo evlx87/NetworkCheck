@@ -22,7 +22,7 @@ from pathlib import Path
 
 from ncheck import settings
 from ncheck.config import STATUS_CONFLICT, STATUS_OFFLINE, STATUS_OCCUPIED
-from ncheck.timeutil import iso_utc, now_iso, parse_time
+from ncheck.timeutil import iso_utc, now_iso, parse_time, utc_now
 
 logger = logging.getLogger(__name__)
 
@@ -157,9 +157,63 @@ CREATE INDEX IF NOT EXISTS idx_notification_log_event
     ON notification_log(event_id);
 """
 
+# Направление 2, п. 2.1: материализованная история изменений полей
+# устройств. Каждый скан сравнивается с предыдущим, и отклонения по полям
+# (IP, имя хоста, MAC, статус, ОС, порты) пишутся строками — ответ на
+# «когда устройство сменило IP/имя/MAC» без ручного сравнения снимков
+# (см. detect_device_changes и save_snapshot_to_db).
+DEVICE_CHANGES_SCHEMA = """
+CREATE TABLE IF NOT EXISTS device_changes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id INTEGER REFERENCES devices(id) ON DELETE CASCADE,
+    run_id INTEGER REFERENCES scan_runs(id) ON DELETE CASCADE,
+    ip TEXT,
+    field TEXT NOT NULL,
+    old_value TEXT,
+    new_value TEXT,
+    changed_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_device_changes_device
+    ON device_changes(device_id);
+
+CREATE INDEX IF NOT EXISTS idx_device_changes_run
+    ON device_changes(run_id);
+"""
+
+# Направление 2, п. 2.3: TLS-сертификаты в карточке устройства. Каждое
+# наблюдение сертификата на HTTPS-порту устройства сохраняется строкой
+# (issuer, срок действия, SAN); ключ — (device_id, port), поэтому смена IP
+# устройства обновляет строку, а не плодит новую. Если срок действия
+# попадает в порог certificates.warn_days, пишется событие CERT_EXPIRING
+# с дедупликацией (см. save_snapshot_to_db и cert_days_left).
+TLS_CERTIFICATES_SCHEMA = """
+CREATE TABLE IF NOT EXISTS device_certificates (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    ip TEXT DEFAULT '',
+    port INTEGER NOT NULL,
+    subject TEXT DEFAULT '',
+    issuer TEXT DEFAULT '',
+    san TEXT DEFAULT '[]',
+    not_after TEXT DEFAULT '',
+    first_seen TEXT,
+    last_seen TEXT,
+    UNIQUE(device_id, port)
+);
+
+CREATE INDEX IF NOT EXISTS idx_device_certificates_device
+    ON device_certificates(device_id);
+
+CREATE INDEX IF NOT EXISTS idx_device_certificates_not_after
+    ON device_certificates(not_after);
+"""
+
 MIGRATIONS = (
     (1, BASE_SCHEMA),
     (2, NOTIFICATION_SCHEMA),
+    (3, DEVICE_CHANGES_SCHEMA),
+    (4, TLS_CERTIFICATES_SCHEMA),
 )
 
 # Актуальная версия схемы. Хранится в PRAGMA user_version и равна версии
@@ -771,6 +825,352 @@ def _maybe_record_subnet_busy(conn, subnet, ts, dedup_hours):
         )
 
 
+# ---------- История изменений полей устройств (направление 2, п. 2.1) -----
+#
+# compare-отчёты (reports.compute_changes) считают изменения «на лету» и
+# живут только в отчёте. Здесь те же сравнения материализуются в таблицу
+# device_changes в момент сохранения скана: карточка устройства и
+# /api/device-changes отвечают «когда устройство сменило IP/имя/MAC»
+# без ручного сравнения снимков.
+
+# Поля, которые сравниваются между снимками одного устройства:
+# (имя_поля, getter из словаря устройства снимка).
+_DEVICE_TRACKED_FIELDS = (
+    ("hostname", lambda d: str(d.get("hostname") or "")),
+    ("friendly_name", lambda d: str(d.get("friendly_name") or "")),
+    ("macs", lambda d: ", ".join(_normalize_macs(d.get("macs", [])))),
+    ("status", lambda d: str(d.get("status") or "")),
+    ("os", lambda d: str(d.get("os") or "")),
+    ("ports", lambda d: _fmt_ports(d.get("open_ports"))),
+)
+
+
+def _fmt_ports(open_ports):
+    """Открытые порты → отсортированная строка «80, 443» (или "")."""
+    ports = set()
+    for item in open_ports or []:
+        if isinstance(item, dict) and item.get("port") is not None:
+            ports.add(str(item["port"]))
+    return ", ".join(sorted(ports, key=lambda p: (len(p), p)))
+
+
+def detect_device_changes(prev, curr):
+    """Сравнивает два снимка и возвращает список изменений полей устройств.
+
+    Каждый элемент — словарь ``{ip, field, old, new}``, где ``ip`` — адрес
+    устройства в текущем снимке. Устройства сопоставляются между снимками
+    сначала по IP; если IP сменился — по общему MAC-адресу (тогда
+    дополнительно фиксируется изменение поля ``ip``).
+
+    Пустые значения не шумят: пара («», «») измениением не считается.
+    Первый снимок (prev=None) изменений не даёт — появления покрывают
+    события DEVICE_NEW.
+
+    Функция чистая: только читает аргументы, в БД не пишет.
+    """
+    if not prev or not curr:
+        return []
+
+    prev_devices = [d for d in prev.get("devices", []) if isinstance(d, dict)]
+    curr_devices = [d for d in curr.get("devices", []) if isinstance(d, dict)]
+
+    prev_by_ip = {d.get("ip", ""): d for d in prev_devices}
+    prev_by_mac = {}
+    for d in prev_devices:
+        for mac in _normalize_macs(d.get("macs", [])):
+            prev_by_mac.setdefault(mac, d)
+
+    changes = []
+    for c in curr_devices:
+        c_ip = c.get("ip", "")
+        p = prev_by_ip.get(c_ip)
+        if p is None:
+            # Смена IP: ищем прошлое устройство по любому общему MAC.
+            for mac in _normalize_macs(c.get("macs", [])):
+                if mac in prev_by_mac:
+                    p = prev_by_mac[mac]
+                    break
+        if p is None:
+            continue  # новенькое: его покрывает событие DEVICE_NEW
+
+        p_ip = p.get("ip", "")
+        if p_ip != c_ip:
+            changes.append({"ip": c_ip, "field": "ip",
+                            "old": p_ip, "new": c_ip})
+        for field, getter in _DEVICE_TRACKED_FIELDS:
+            old_v, new_v = getter(p), getter(c)
+            if old_v != new_v and (old_v or new_v):
+                changes.append({"ip": c_ip, "field": field,
+                                "old": old_v, "new": new_v})
+
+    changes.sort(key=lambda ch: (ch["ip"], ch["field"]))
+    return changes
+
+
+def record_device_changes(conn, run_id, changes, changed_at=None,
+                           device_ids=None):
+    """Пишет обнаруженные изменения полей в таблицу device_changes.
+
+    ``changes`` — результат detect_device_changes; ``device_ids`` —
+    словарь {ip: device_id} текущего скана (для привязки строк к
+    устройствам реестра). Возвращает число записанных строк.
+    """
+    device_ids = device_ids or {}
+    ts = changed_at or now_iso()
+    written = 0
+    for ch in changes:
+        conn.execute(
+            """
+            INSERT INTO device_changes (
+                device_id, run_id, ip, field, old_value, new_value,
+                changed_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                device_ids.get(ch.get("ip", "")),
+                run_id,
+                ch.get("ip", ""),
+                ch["field"],
+                ch.get("old", ""),
+                ch.get("new", ""),
+                ts,
+            ),
+        )
+        written += 1
+    if written:
+        logger.debug("device_changes: записано строк %d (run_id=%s)",
+                     written, run_id)
+    return written
+
+
+def query_device_changes(conn, device_id=None, field=None, limit=50,
+                         offset=0):
+    """Чтение истории изменений полей устройств: (items, total).
+
+    Фильтры: ``device_id`` (точное совпадение) и ``field`` (имя поля).
+    Сортировка — от свежих к старым (id DESC). items дополнительно
+    содержат hostname/friendly_name устройства из реестра (NULL, если
+    запись удалена).
+    """
+    where, params = [], []
+    if device_id is not None:
+        where.append("dc.device_id = ?")
+        params.append(int(device_id))
+    if field:
+        where.append("dc.field = ?")
+        params.append(str(field))
+    where_sql = (" WHERE " + " AND ".join(where)) if where else ""
+
+    total = conn.execute(
+        "SELECT COUNT(*) AS n FROM device_changes dc" + where_sql,
+        params,
+    ).fetchone()["n"]
+    rows = conn.execute(
+        """
+        SELECT dc.id, dc.device_id, dc.run_id, dc.ip, dc.field,
+               dc.old_value, dc.new_value, dc.changed_at,
+               d.hostname AS device_hostname,
+               d.friendly_name AS device_friendly_name
+        FROM device_changes dc
+        LEFT JOIN devices d ON d.id = dc.device_id
+        """ + where_sql + """
+        ORDER BY dc.id DESC
+        LIMIT ? OFFSET ?
+        """,
+        params + [int(limit), int(offset)],
+    ).fetchall()
+    return [dict(r) for r in rows], int(total)
+
+
+# Направление 2, п. 2.2: метрики доступности. Устройство считается «в сети»
+# в конкретном скане, если его статус occupied или conflict (то же правило,
+# что у жизненных событий DEVICE_ONLINE/DEVICE_OFFLINE в save_snapshot_to_db).
+# % online = сканы «в сети» / все сканы устройства внутри окна.
+AVAILABILITY_DEFAULT_DAYS = 30
+AVAILABILITY_MAX_DAYS = 365
+
+# Потолок точек графика: при частых сканах строк в окне может быть много —
+# карточке достаточно последних точек, а итоговые проценты считаются по
+# всем строкам окна (отдельный агрегатный запрос).
+AVAILABILITY_POINTS_LIMIT = 500
+
+ONLINE_STATUSES = (STATUS_OCCUPIED, STATUS_CONFLICT)
+
+
+def _availability_cutoff(days, now=None):
+    """Граница окна (now - days) и приведённое число дней.
+
+    Невалидные days заменяются значением по умолчанию; граница — ISO-строка
+    в том же формате, что и scan_runs.started_at (граница включена).
+    """
+    try:
+        days = int(days)
+    except (TypeError, ValueError):
+        days = AVAILABILITY_DEFAULT_DAYS
+    days = max(1, min(days, AVAILABILITY_MAX_DAYS))
+    base = parse_time(now) if now else parse_time(now_iso())
+    return iso_utc(base - timedelta(days=days)), days
+
+
+def device_availability(conn, device_id, days=AVAILABILITY_DEFAULT_DAYS,
+                        now=None):
+    """Доступность устройства за окно из истории scan_devices (п. 2.2).
+
+    Возвращает словарь:
+    • ``window_days`` — длина окна;
+    • ``scans_total``/``scans_online`` — все сканы и сканы «в сети»;
+    • ``online_pct`` — процент online (None, если сканов не было);
+    • ``last_online`` — время последнего скана «в сети» (None, если не было);
+    • ``points`` — точки для графика (по возрастанию времени):
+      {run_id, at, ip, status, online}; не более AVAILABILITY_POINTS_LIMIT
+      последних точек;
+    • ``points_truncated`` — True, если точек в окне больше, чем в points.
+    """
+    cutoff, days = _availability_cutoff(days, now)
+    device_id = int(device_id)
+    placeholders = ",".join("?" for _ in ONLINE_STATUSES)
+    summary = conn.execute(
+        f"""
+        SELECT COUNT(*) AS scans,
+               SUM(CASE WHEN sd.status IN ({placeholders})
+                        THEN 1 ELSE 0 END) AS online,
+               MAX(CASE WHEN sd.status IN ({placeholders})
+                        THEN sr.started_at END) AS last_online
+        FROM scan_devices sd
+        JOIN scan_runs sr ON sr.id = sd.run_id
+        WHERE sd.device_id = ? AND sr.started_at >= ?
+        """,
+        (*ONLINE_STATUSES, *ONLINE_STATUSES, device_id, cutoff),
+    ).fetchone()
+    scans = int(summary["scans"] or 0)
+    online = int(summary["online"] or 0)
+    rows = conn.execute(
+        """
+        SELECT sd.run_id, sr.started_at, sd.ip, sd.status
+        FROM scan_devices sd
+        JOIN scan_runs sr ON sr.id = sd.run_id
+        WHERE sd.device_id = ? AND sr.started_at >= ?
+        ORDER BY sd.id DESC
+        LIMIT ?
+        """,
+        (device_id, cutoff, AVAILABILITY_POINTS_LIMIT),
+    ).fetchall()
+    points = [
+        {
+            "run_id": row["run_id"],
+            "at": row["started_at"],
+            "ip": row["ip"],
+            "status": row["status"],
+            "online": row["status"] in ONLINE_STATUSES,
+        }
+        for row in reversed(rows)
+    ]
+    return {
+        "window_days": days,
+        "scans_total": scans,
+        "scans_online": online,
+        "online_pct": (round(100.0 * online / scans, 1) if scans else None),
+        "last_online": summary["last_online"],
+        "points": points,
+        "points_truncated": scans > len(points),
+    }
+
+
+def cert_days_left(not_after, now=None):
+    """Сколько календарных дней осталось до истечения сертификата.
+
+    ``not_after`` — метка времени в формате grab_tls_info
+    (``%Y-%m-%d %H:%M:%S``, UTC) или ISO-строка. Пустое или неразобранное
+    значение даёт ``None``; отрицательный результат означает, что
+    сертификат уже истёк. Отсчёт — по календарным дням в UTC.
+    """
+    raw = str(not_after or "").strip()
+    if not raw:
+        return None
+    try:
+        expires = parse_time(raw)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    base = parse_time(now) if now is not None else utc_now()
+    return (expires.date() - base.date()).days
+
+
+def upsert_device_certificate(conn, device_id, ip, port, info,
+                              timestamp=None):
+    """Сохраняет/обновляет наблюдение TLS-сертификата (п. 2.3).
+
+    ``info`` — словарь grab_tls_info (subject/issuer/san/not_after).
+    Ключ строки — (device_id, port): при смене IP устройства строка
+    обновляется, ``first_seen`` сохраняется, ``last_seen`` — обновляется.
+    Возвращает id строки.
+    """
+    ts = timestamp or now_iso()
+    info = info or {}
+    san = info.get("san") or []
+    if isinstance(san, str):
+        san = [san] if san else []
+    cur = conn.execute(
+        """
+        INSERT INTO device_certificates (
+            device_id, ip, port, subject, issuer, san, not_after,
+            first_seen, last_seen
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(device_id, port) DO UPDATE SET
+            ip = excluded.ip,
+            subject = excluded.subject,
+            issuer = excluded.issuer,
+            san = excluded.san,
+            not_after = excluded.not_after,
+            last_seen = excluded.last_seen
+        """,
+        (
+            int(device_id),
+            str(ip or ""),
+            int(port),
+            str(info.get("subject") or "")[:200],
+            str(info.get("issuer") or "")[:200],
+            json.dumps(list(san), ensure_ascii=False),
+            str(info.get("not_after") or "")[:40],
+            ts,
+            ts,
+        ),
+    )
+    return cur.lastrowid
+
+
+def query_device_certificates(conn, device_id=None, limit=100):
+    """Сертификаты для карточки устройства (п. 2.3).
+
+    С ``device_id`` — сертификаты устройства (сортировка по порту);
+    без него — все строки таблицы (для отчётов/отладки). В каждой записи
+    ``san`` разобран в список, ``days_left`` вычислен на момент чтения.
+    """
+    if device_id is not None:
+        rows = conn.execute(
+            "SELECT * FROM device_certificates WHERE device_id = ?"
+            " ORDER BY port LIMIT ?",
+            (int(device_id), int(limit)),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT * FROM device_certificates ORDER BY ip, port LIMIT ?",
+            (int(limit),),
+        ).fetchall()
+    result = []
+    for row in rows:
+        item = dict(row)
+        try:
+            san = json.loads(item.get("san") or "[]")
+        except (TypeError, ValueError):
+            san = []
+        item["san"] = san if isinstance(san, list) else []
+        item["days_left"] = cert_days_left(item.get("not_after"))
+        result.append(item)
+    return result
+
+
+
 def save_snapshot_to_db(snapshot, db_path=None, mode="scan"):
     """Сохраняет снимок сети в базу данных.
 
@@ -779,7 +1179,8 @@ def save_snapshot_to_db(snapshot, db_path=None, mode="scan"):
     • устройства в devices;
     • привязку устройств к скану в scan_devices;
     • события в events: конфликты IP (с окном дедупликации), новые
-      устройства, уход в offline и возврат в сеть (этап 3.3, R24).
+      устройства, уход в offline и возврат в сеть (этап 3.3, R24),
+      истечение TLS-сертификатов (CERT_EXPIRING, направление 2, п. 2.3).
     """
     started = time.monotonic()
     init_db(db_path)
@@ -790,6 +1191,21 @@ def save_snapshot_to_db(snapshot, db_path=None, mode="scan"):
         ts = snapshot.get("timestamp") or now_iso()
         devices = snapshot.get("devices", [])
         dedup_hours = settings.get("notifications.dedup_window_hours")
+
+        # Порог предупреждения об истечении TLS-сертификатов (п. 2.3).
+        try:
+            warn_days = int(settings.get("certificates.warn_days"))
+        except (TypeError, ValueError):
+            logger.warning(
+                "certificates.warn_days имеет некорректное значение %r —"
+                " используется 30",
+                settings.get("certificates.warn_days"),
+            )
+            warn_days = 30
+        try:
+            scan_now = parse_time(ts)
+        except (TypeError, ValueError, OverflowError):
+            scan_now = None
 
         # Предыдущий снимок нужен для событий жизненного цикла устройств
         # (DEVICE_NEW / DEVICE_OFFLINE / DEVICE_ONLINE, этап 3.3, R24).
@@ -838,6 +1254,9 @@ def save_snapshot_to_db(snapshot, db_path=None, mode="scan"):
 
         run_id = cur.lastrowid
 
+        # ip -> device_id текущего скана: для привязки строк device_changes.
+        device_ids = {}
+
         for dev in devices:
             ip = dev.get("ip", "")
             macs = dev.get("macs", [])
@@ -853,6 +1272,8 @@ def save_snapshot_to_db(snapshot, db_path=None, mode="scan"):
                 status=status,
                 timestamp=device_timestamp,
             )
+
+            device_ids[ip] = device_id
 
             raw_json = json.dumps(dev, ensure_ascii=False)
 
@@ -923,6 +1344,57 @@ def save_snapshot_to_db(snapshot, db_path=None, mode="scan"):
                     conn, "IP_CONFLICT",
                     device_id=device_id, ip=ip, details=details,
                     dedup_hours=dedup_hours,
+                )
+
+            # TLS-сертификаты (направление 2, п. 2.3): сохраняем
+            # наблюдения issuer/срока действия/SAN по открытым HTTPS-портам
+            # и фиксируем событие CERT_EXPIRING для сертификатов, которые
+            # истекают в пределах порога. Записи offline из реестра
+            # пропускаем: их баннеры устарели.
+            if is_online:
+                tls_banners = (dev.get("banners") or {}).get("tls") or {}
+                for port_key, cert_info in tls_banners.items():
+                    if not isinstance(cert_info, dict):
+                        continue
+                    try:
+                        port = int(port_key)
+                    except (TypeError, ValueError):
+                        continue
+                    upsert_device_certificate(
+                        conn, device_id, ip, port, cert_info,
+                        timestamp=device_timestamp,
+                    )
+                    days_left = cert_days_left(
+                        cert_info.get("not_after"), now=scan_now,
+                    )
+                    if days_left is not None and days_left <= warn_days:
+                        record_event(
+                            conn, "CERT_EXPIRING",
+                            device_id=device_id, ip=ip,
+                            details=json.dumps(
+                                {
+                                    "port": port,
+                                    "issuer": cert_info.get("issuer", ""),
+                                    "not_after": cert_info.get(
+                                        "not_after", ""
+                                    ),
+                                    "days_left": days_left,
+                                },
+                                ensure_ascii=False,
+                            ),
+                            created_at=ts,
+                            dedup_hours=dedup_hours,
+                        )
+
+        # Материализация изменений полей (направление 2, п. 2.1): сравнение
+        # с предыдущим снимком пишется в device_changes, чтобы карточка
+        # устройства и /api/device-changes не пересчитывали это на лету.
+        if previous is not None:
+            field_changes = detect_device_changes(previous, snapshot)
+            if field_changes:
+                record_device_changes(
+                    conn, run_id, field_changes,
+                    changed_at=ts, device_ids=device_ids,
                 )
 
         conn.commit()

@@ -219,22 +219,27 @@ auth_required = false
 ### Уведомления о событиях сети
 
 Сетевые события (конфликты IP, новые устройства, уход в offline,
-заполнение подсети выше порога `free_ips.notify_threshold` — `SUBNET_BUSY`)
-пишутся в таблицу `events` и показываются на вкладке «События / алерты»
-дашборда; состояние подсетей — также на вкладке «Свободные IP».
-По ним сервер рассылает уведомления через настроенные каналы — webhook,
-e-mail (SMTP) или Telegram. Секция конфигурации:
+заполнение подсети выше порога `free_ips.notify_threshold` — `SUBNET_BUSY`,
+истечение TLS-сертификатов) пишутся в таблицу `events` и показываются
+на вкладке «События / алерты» дашборда; состояние подсетей — также на
+вкладке «Свободные IP». По ним сервер рассылает уведомления через
+настроенные каналы — webhook, e-mail (SMTP) или Telegram. Секция конфигурации:
 
 ```toml
 [notifications]
 enabled = true
-events = ["IP_CONFLICT", "DEVICE_NEW", "DEVICE_OFFLINE", "SUBNET_BUSY"]
+events = ["IP_CONFLICT", "DEVICE_NEW", "DEVICE_OFFLINE", "SUBNET_BUSY", "CERT_EXPIRING"]
 dedup_window_hours = 24          # окно дедупликации событий
 webhook_url = "https://example.com/hook"   # POST JSON
 webhook_timeout_seconds = 10
 # smtp_host/smtp_from/smtp_to — канал e-mail; smtp_* — SMTP-настройки
 # telegram_bot_token + telegram_chat_id — канал Telegram
 ```
+
+Порог события об истечении сертификата задаётся отдельно:
+`[certificates] warn_days` (по умолчанию 30) — если срок действия
+TLS-сертификата устройства попадает в этот порог (или уже истёк),
+пишется событие `CERT_EXPIRING`.
 
 Дедупликация двухуровневая: одно и то же состояние не создаёт дубль
 события в окне `dedup_window_hours`, а событие не доставляется в один
@@ -512,15 +517,25 @@ reserved = []
 # отправляется уведомление; <= 0 — проверка отключена.
 notify_threshold = 0.85
 
+[certificates]
+# Направление 2, п. 2.3: порог предупреждения об истечении
+# TLS-сертификатов, дни. Если сертификат истекает в пределах этого
+# срока (или уже истёк), пишется событие CERT_EXPIRING
+# (дедупликация — notifications.dedup_window_hours).
+# Переменная окружения: NCHECK_CERT_WARN_DAYS.
+warn_days = 30
+
 [notifications]
 # Уведомления о сетевых событиях (этап 3.3): конфликты IP, новые
-# устройства, уход в offline, заполнение подсети (SUBNET_BUSY).
+# устройства, уход в offline, заполнение подсети (SUBNET_BUSY),
+# истекающие TLS-сертификаты (п. 2.3).
 # События берутся из таблицы events; доставка дедуплицируется.
 # Канал включается заполнением полей ниже.
 enabled = true
 # Типы событий, о которых уведомляем; SUBNET_BUSY —
-# заполнение подсети выше free_ips.notify_threshold.
-events = ["IP_CONFLICT", "DEVICE_NEW", "DEVICE_OFFLINE", "SUBNET_BUSY"]
+# заполнение подсети выше free_ips.notify_threshold,
+# CERT_EXPIRING — истекающие TLS-сертификаты.
+events = ["IP_CONFLICT", "DEVICE_NEW", "DEVICE_OFFLINE", "SUBNET_BUSY", "CERT_EXPIRING"]
 # Окно дедупликации событий, часы: повторное то же состояние не создаёт
 # новое событие чаще, чем раз в окно.
 dedup_window_hours = 24

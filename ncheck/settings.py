@@ -93,13 +93,21 @@ DEFAULT_CONFIG = {
         # уведомлений по умолчанию); <= 0 — проверка отключена.
         "notify_threshold": 0.85,
     },
+    "certificates": {
+        # Направление 2, п. 2.3: порог предупреждения об истечении
+        # TLS-сертификатов, дни. Если сертификат истекает в пределах этого
+        # срока (или уже истёк), пишется событие CERT_EXPIRING (с
+        # дедупликацией по notifications.dedup_window_hours).
+        "warn_days": 30,
+    },
     "notifications": {
         # Доставка уведомлений о сетевых событиях (этап 3.3, R24).
         "enabled": True,
         # Типы событий для уведомления (таблица events); SUBNET_BUSY —
-        # заполнение подсети выше free_ips.notify_threshold.
+        # заполнение подсети выше free_ips.notify_threshold,
+        # CERT_EXPIRING — истекающие TLS-сертификаты (п. 2.3).
         "events": ["IP_CONFLICT", "DEVICE_NEW", "DEVICE_OFFLINE",
-                   "SUBNET_BUSY"],
+                   "SUBNET_BUSY", "CERT_EXPIRING"],
         # Окно дедупликации событий, часы: повторное то же состояние
         # не создаёт новое событие чаще, чем раз в окно.
         "dedup_window_hours": 24,
@@ -292,6 +300,7 @@ def _apply_env(cfg):
         ),
 
         "NCHECK_RETENTION_DAYS": (("retention", "known_retention_days"), int),
+        "NCHECK_CERT_WARN_DAYS": (("certificates", "warn_days"), int),
 
         "NCHECK_NOTIFY_ENABLED": (("notifications", "enabled"), _to_bool),
         "NCHECK_NOTIFY_WEBHOOK_URL": (("notifications", "webhook_url"), str),

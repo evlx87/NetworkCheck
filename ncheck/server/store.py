@@ -829,6 +829,9 @@ DEVICE_SORT_FIELDS = {
     "confidence": "d.confidence",
     "first_seen": "d.first_seen",
     "last_seen": "d.last_seen",
+    # Доступность (направление 2, п. 2.2): сортировка по % сканов «в сети»
+    # за окно — вычисляемая колонка availability_pct запроса query_devices.
+    "availability": "availability_pct",
 }
 
 _DEVICE_COLUMNS = (
@@ -890,7 +893,15 @@ def _device_order_by(sort):
         column = DEVICE_SORT_FIELDS.get(field)
         if column is None:
             raise ValueError(f"Недопустимое поле сортировки: {field!r}")
-        parts.append(f"{column} DESC" if descending else f"{column} ASC")
+        if field == "availability":
+            # Устройства без сканов (availability_pct IS NULL) не считаются
+            # ни худшими, ни лучшими: всегда в конце списка.
+            nulls_last = ("CASE WHEN availability_pct IS NULL"
+                          " THEN 1 ELSE 0 END ASC")
+            direction = "DESC" if descending else "ASC"
+            parts.append(f"{nulls_last}, {column} {direction}")
+        else:
+            parts.append(f"{column} DESC" if descending else f"{column} ASC")
     if not parts:
         raise ValueError("Не указано поле сортировки")
     # d.id в конце — детерминированный тай-брейк для стабильной пагинации.
@@ -898,18 +909,68 @@ def _device_order_by(sort):
 
 
 def query_devices(conn, status=None, q=None, sort=None,
-                  limit=DEFAULT_PAGE_LIMIT, offset=0):
-    """Устройства с фильтрами, сортировкой и пагинацией.
+                  limit=DEFAULT_PAGE_LIMIT, offset=0,
+                  availability_below=None, availability_days=None):
+    """Устройства с фильтрами, сортировкой, пагинацией и доступностью.
 
     Возвращает (items, total): items — запрошенная страница, total — полное
     число устройств, попавших под фильтр (независимо от limit/offset).
     ``limit=None`` — выгрузка всех строк без пагинации (экспорт, этап 3.4).
+
+    Доступность (направление 2, п. 2.2): каждая строка дополняется
+    ``availability_pct`` (% сканов «в сети» за окно ``availability_days``
+    дней, по умолчанию 30) и ``availability_scans`` (число сканов в окне).
+    ``availability_below`` оставляет только устройства с доступностью ниже
+    порога (0–100); устройства без сканов в окно «проблемных» не попадают —
+    о них просто нет данных.
     """
     if limit is not None:
         limit, offset = clamp_page_limit(limit, offset)
     order_sql = _device_order_by(sort)  # валидация сортировки до запросов
+    try:
+        days = (db.AVAILABILITY_DEFAULT_DAYS
+                if availability_days is None
+                else int(availability_days))
+    except (TypeError, ValueError):
+        raise ValueError("availability_days должно быть целым числом")
+    if not 1 <= days <= db.AVAILABILITY_MAX_DAYS:
+        raise ValueError(
+            "availability_days должно быть от 1 до "
+            f"{db.AVAILABILITY_MAX_DAYS}"
+        )
+    below = None
+    if availability_below is not None:
+        try:
+            below = float(availability_below)
+        except (TypeError, ValueError):
+            raise ValueError(
+                "availability_below должно быть числом от 0 до 100"
+            )
+        if not 0.0 <= below <= 100.0:
+            raise ValueError(
+                "availability_below должно быть числом от 0 до 100"
+            )
+    cutoff = iso_utc(utc_now() - timedelta(days=days))
+    online_sql = ", ".join(
+        "'{}'".format(status_name) for status_name in db.ONLINE_STATUSES
+    )
+    # Агрегат по сканам «в сети» за окно: один LEFT JOIN вместо
+    # N+1 запросов на страницу устройств.
+    from_sql = (
+        _DEVICE_FROM
+        + " LEFT JOIN ("
+        " SELECT sd.device_id,"
+        "  COUNT(*) AS av_scans,"
+        "  SUM(CASE WHEN sd.status IN (" + online_sql + ")"
+        "   THEN 1 ELSE 0 END) AS av_online"
+        " FROM scan_devices sd"
+        " JOIN scan_runs sr ON sr.id = sd.run_id"
+        " WHERE sd.device_id IS NOT NULL AND sr.started_at >= ?"
+        " GROUP BY sd.device_id"
+        " ) av ON av.device_id = d.id"
+    )
+    params = [cutoff]
     conditions = []
-    params = []
     if status:
         conditions.append("d.status = ?")
         params.append(str(status))
@@ -920,14 +981,26 @@ def query_devices(conn, status=None, q=None, sort=None,
         )
         conditions.append(f"({like_parts})")
         params.extend([needle] * len(_DEVICE_Q_COLUMNS))
+    if below is not None:
+        conditions.append(
+            "av.av_scans > 0"
+            " AND (100.0 * av.av_online / av.av_scans) < ?"
+        )
+        params.append(below)
     where_sql = " WHERE " + " AND ".join(conditions) if conditions else ""
 
     started = time.perf_counter()
     total = conn.execute(
-        f"SELECT COUNT(*) AS n {_DEVICE_FROM}{where_sql}", params
+        f"SELECT COUNT(*) AS n {from_sql}{where_sql}", params
     ).fetchone()["n"]
+    columns = _DEVICE_COLUMNS + (
+        ", CASE WHEN av.av_scans > 0"
+        " THEN ROUND(100.0 * av.av_online / av.av_scans, 1)"
+        " END AS availability_pct,"
+        " av.av_scans AS availability_scans"
+    )
     select_sql = (
-        f"SELECT {_DEVICE_COLUMNS} {_DEVICE_FROM}{where_sql} {order_sql}"
+        f"SELECT {columns} {from_sql}{where_sql} {order_sql}"
     )
     if limit is None:
         rows = conn.execute(select_sql, params).fetchall()
@@ -1405,7 +1478,8 @@ _DEVICE_CHANGE_FIELDS = (
 
 def device_detail(conn, device_id):
     """Карточка устройства: текущие данные, история сканов, изменения
-    между двумя последними сканами и события устройства.
+    между двумя последними сканами, метрика доступности, TLS-сертификаты
+    и события устройства.
 
     Возвращает None, если устройство не найдено.
     """
@@ -1466,11 +1540,30 @@ def device_detail(conn, device_id):
 
     events, _total = query_events(conn, device_id=device_id, limit=20)
 
+    # Материализованная история изменений полей (направление 2, п. 2.1):
+    # «когда устройство сменило IP/имя/MAC» — из device_changes, а не
+    # пересчёт между двумя последними сканами.
+    change_log, change_total = db.query_device_changes(
+        conn, device_id=device_id, limit=20
+    )
+
+    # Метрика доступности (направление 2, п. 2.2): % сканов «в сети»
+    # за окно по умолчанию и точки для графика в карточке.
+    availability = db.device_availability(conn, device_id)
+
+    # TLS-сертификаты (направление 2, п. 2.3): issuer, срок действия и SAN
+    # на HTTPS-портах устройства плюс дней до истечения на момент чтения.
+    certificates = db.query_device_certificates(conn, device_id=device_id)
+
     return {
         "device": device,
         "history": history,
         "appearances": int(appearances),
         "changes": changes,
+        "change_log": change_log,
+        "change_total": int(change_total),
+        "availability": availability,
+        "certificates": certificates,
         "events": events,
     }
 

@@ -112,6 +112,12 @@
 | `reserved` | list[str] | `[]` | Адреса, исключаемые из «свободных» в отчёте: шлюзы, DHCP-пулы, серверное оборудование. Форматы: одиночный адрес (`10.0.0.1`), CIDR (`10.0.0.0/28`), диапазон через дефис (`10.0.0.10-10.0.0.20`). Применяются ко всем подсетям отчёта |
 | `notify_threshold` | float | `0.85` | Порог занятости подсети (доля 0..1): при превышении после скана пишется событие `SUBNET_BUSY` и отправляется уведомление (входит в список `notifications.events` по умолчанию); `<= 0` — проверка отключена |
 
+### [certificates]
+
+| Ключ | Тип | По умолчанию | Семантика |
+|---|---|---|---|
+| `warn_days` | int | `30` | Порог предупреждения об истечении TLS-сертификатов, дни: если срок действия попадает в порог (или уже истёк), пишется событие `CERT_EXPIRING` (дедупликация — `notifications.dedup_window_hours`) |
+
 ### [notifications]
 
 Канал включается заполнением всех его полей; неполная конфигурация отклоняется `validate_config()`.
@@ -119,7 +125,7 @@
 | Ключ | Тип | По умолчанию | Семантика |
 |---|---|---|---|
 | `enabled` | bool | `true` | Общий выключатель уведомлений |
-| `events` | list[str] | `["IP_CONFLICT", "DEVICE_NEW", "DEVICE_OFFLINE", "SUBNET_BUSY"]` | Типы событий из таблицы `events`, о которых уведомляем; `SUBNET_BUSY` — заполнение подсети выше `free_ips.notify_threshold` |
+| `events` | list[str] | `["IP_CONFLICT", "DEVICE_NEW", "DEVICE_OFFLINE", "SUBNET_BUSY", "CERT_EXPIRING"]` | Типы событий из таблицы `events`, о которых уведомляем; `SUBNET_BUSY` — заполнение подсети выше `free_ips.notify_threshold`, `CERT_EXPIRING` — истекающие TLS-сертификаты |
 | `dedup_window_hours` | float | `24` | Окно дедупликации событий: повторное то же состояние не создаёт новое событие чаще раза в окно |
 | `webhook_url` | str | `""` | Webhook: POST JSON `{"source","subject","text","event"}` на http(s)-URL |
 | `webhook_timeout_seconds` | float | `10` | Таймаут вебхука, секунды (> 0) |
@@ -176,6 +182,7 @@
 | `NCHECK_SERVER_ENROLL_WINDOW_MINUTES` | `server.enroll_window_minutes` | int |
 | `NCHECK_SERVER_AGENT_TOKEN_TTL_DAYS` | `server.agent_token_ttl_days` | int |
 | `NCHECK_RETENTION_DAYS` | `retention.known_retention_days` | int |
+| `NCHECK_CERT_WARN_DAYS` | `certificates.warn_days` | int |
 | `NCHECK_NOTIFY_ENABLED` | `notifications.enabled` | bool |
 | `NCHECK_NOTIFY_WEBHOOK_URL` | `notifications.webhook_url` | str |
 | `NCHECK_NOTIFY_DEDUP_HOURS` | `notifications.dedup_window_hours` | float |

@@ -3,7 +3,8 @@
 """Доставка уведомлений о сетевых событиях (этап 3.3, риск R24).
 
 Читает таблицу ``events`` (IP_CONFLICT, DEVICE_NEW, DEVICE_OFFLINE,
-DEVICE_ONLINE, SUBNET_BUSY) и рассылает новые события по настроенным
+DEVICE_ONLINE, SUBNET_BUSY, CERT_EXPIRING) и рассылает новые события
+по настроенным
 каналам:
 
 • webhook — POST JSON на URL из ``notifications.webhook_url``;
@@ -36,9 +37,8 @@ from ncheck.timeutil import now_iso
 logger = logging.getLogger(__name__)
 
 # Типы событий, о которых уведомляем по умолчанию.
-DEFAULT_EVENT_TYPES = (
-    "IP_CONFLICT", "DEVICE_NEW", "DEVICE_OFFLINE", "SUBNET_BUSY"
-)
+DEFAULT_EVENT_TYPES = ("IP_CONFLICT", "DEVICE_NEW", "DEVICE_OFFLINE",
+                       "SUBNET_BUSY", "CERT_EXPIRING")
 
 EVENT_TITLES = {
     "IP_CONFLICT": "Конфликт IP-адреса",
@@ -46,6 +46,7 @@ EVENT_TITLES = {
     "DEVICE_OFFLINE": "Устройство ушло из сети",
     "DEVICE_ONLINE": "Устройство вернулось в сети",
     "SUBNET_BUSY": "Подсеть заполнена",
+    "CERT_EXPIRING": "Истекает TLS-сертификат",
 }
 
 TELEGRAM_API = "https://api.telegram.org"

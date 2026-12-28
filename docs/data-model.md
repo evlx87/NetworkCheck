@@ -88,6 +88,64 @@
 | `raw_json` | Полный снимок устройства в JSON (профиль, порты, баннеры, SNMP, SMB) |
 
 Индексы: `idx_scan_devices_run` по `run_id`, `idx_scan_devices_ip` по `ip`. Последний `raw_json` по device_id — источник «последнего профиля» для реестра (`load_known_devices_from_db`).
+Таблица — также источник метрик доступности (`db.device_availability`,
+направление 2, п. 2.2): процент сканов «в сети» за окно считается по
+`sd.status` и `sr.started_at` без новых таблиц.
+
+### device_changes — история изменений полей устройств
+
+Клиентская миграция v3 (направление 2, п. 2.1). Каждый скан сравнивается
+с предыдущим снимком и отклонения по полям материализуются в БД
+(`save_snapshot_to_db` → `detect_device_changes` / `record_device_changes`),
+поэтому карточка устройства и `/api/device-changes` отвечают «когда
+устройство сменило IP/имя/MAC» без пересчёта снимков на лету.
+
+| Колонка | Назначение |
+|---|---|
+| `id` | PK |
+| `device_id` | FK → `devices(id)` ON DELETE CASCADE (NULL, если привязка к реестру не найдена) |
+| `run_id` | FK → `scan_runs(id)` ON DELETE CASCADE |
+| `ip` | Адрес устройства в текущем снимке |
+| `field` | Имя поля: `ip`, `hostname`, `friendly_name`, `macs`, `status`, `os`, `ports` |
+| `old_value`, `new_value` | Значения до/после (текст; MAC и порты — списками через запятую) |
+| `changed_at` | Время сохранения скана |
+
+Индексы: `idx_device_changes_device` по `device_id`, `idx_device_changes_run`
+по `run_id`. Смена IP определяется по общему MAC-адресу и пишется строкой
+с `field = 'ip'`; первый скан и идентичный последующему снимок строк не
+дают. Чтение — `db.query_device_changes` (фильтры `device_id`/`field`,
+пагинация, `hostname`/`friendly_name` устройства присоединяются из реестра).
+
+### device_certificates — TLS-сертификаты устройств
+
+Клиентская миграция v4 (направление 2, п. 2.3). Каждый скан сохраняет
+наблюдения сертификатов на открытых HTTPS-портах устройства
+(`save_snapshot_to_db` → `upsert_device_certificate`): CN субъекта,
+issuer, срок действия и SAN — чтобы карточка отвечала «какой сертификат
+установлен и когда истекает», не переопрашивая TLS при каждом запросе.
+
+| Колонка | Назначение |
+|---|---|
+| `id` | PK |
+| `device_id` | FK → `devices(id)` ON DELETE CASCADE |
+| `ip` | Адрес устройства на момент последнего наблюдения |
+| `port` | HTTPS-порт (443/8443/9443) |
+| `subject` | CN субъекта сертификата |
+| `issuer` | CN эмитента |
+| `san` | Список DNS-имён SAN (JSON-массив) |
+| `not_after` | Срок действия (`%Y-%m-%d %H:%M:%S`, UTC) |
+| `first_seen`, `last_seen` | Время первого/последнего наблюдения |
+
+Ключ — `(device_id, port)` (UNIQUE): смена IP устройства обновляет
+строку, а не создаёт новую; `first_seen` сохраняется, `last_seen`
+обновляется. Индексы: `idx_device_certificates_device`,
+`idx_device_certificates_not_after`. Если срок действия попадает в порог
+`[certificates] warn_days` (по умолчанию 30) или уже истёк,
+`save_snapshot_to_db` пишет событие `CERT_EXPIRING` с дедупликацией
+(остаток считает `db.cert_days_left` в календарных днях UTC). Чтение —
+`db.query_device_certificates` (для карточки; `days_left` вычисляется на
+момент чтения). Offline-записи реестра не обрабатываются: их баннеры
+устарели.
 
 ### notification_log — журнал доставки уведомлений
 
@@ -144,7 +202,7 @@
 
 ### Клиент: PRAGMA user_version
 
-- `MIGRATIONS = ((1, BASE_SCHEMA), (2, NOTIFICATION_SCHEMA))`; `SCHEMA_VERSION` = версия последней миграции (**2**).
+- `MIGRATIONS = ((1, BASE_SCHEMA), (2, NOTIFICATION_SCHEMA), (3, DEVICE_CHANGES_SCHEMA))`; `SCHEMA_VERSION` = версия последней миграции (**3**).
 - Версия читается `PRAGMA user_version` (`current_schema_version`); `pending_migrations()` возвращает недостающие пары (версия, SQL). Операторы миграций идемпотентны (`IF NOT EXISTS`), поэтому база, созданная до появления `user_version`, обновляется без потери данных.
 - Каждая миграция применяется в своей транзакции `BEGIN IMMEDIATE; <SQL>; PRAGMA user_version = N; COMMIT` — прерванное обновление не оставляет базу в промежуточном состоянии.
 - Перед первой миграцией существующей базы создается резервная копия через SQLite backup API: `<имя>.v<текущая версия>.bak` рядом с файлом (`backup_database`).

@@ -8,7 +8,7 @@
 
 Поверхность API:
 
-- **Чтение** (`/api/overview`, `/api/stats`, `/api/devices`, `/api/devices/<id>`, `/api/agents`, `/api/scans`, `/api/events`, `/api/audit`) — защищена API-ключами RBAC;
+- **Чтение** (`/api/overview`, `/api/stats`, `/api/devices`, `/api/devices/<id>`, `/api/agents`, `/api/scans`, `/api/events`, `/api/device-changes`, `/api/audit`) — защищена API-ключами RBAC;
 - **Workflow событий** (`POST /api/events/<id>/state`) — ack/resolve, роль **operator**;
 - **Экспорт** (`/api/export/devices`, `/api/export/events`, `/api/export/free-ips`) — CSV/JSON/XLSX, роль **operator**;
 - **Агенты** (`/api/v1/agents/enroll`, `/api/v1/agents/report`) — отдельный контур токенов `enr_`/`agnt_`, ключи RBAC к ним не относятся;
@@ -91,7 +91,8 @@ ncheck-server serve --cert server.pem --key server.key  # встроенный H
 | GET | `/api/stats` | ключ, **viewer** | Аналитика: динамика сканов, распределения активов, активность событий |
 | GET | `/api/agents` | ключ, **viewer** | Агенты: статусы и последний инвентарь |
 | GET | `/api/devices` | ключ, **viewer** | Устройства и активы |
-| GET | `/api/devices/<id>` | ключ, **viewer** | Карточка устройства: данные, история сканов, изменения, события |
+| GET | `/api/devices/<id>` | ключ, **viewer** | Карточка устройства: данные, история сканов, изменения с прошлого скана, журнал изменений полей (`change_log`), метрики доступности (`availability`), TLS-сертификаты (`certificates`), события |
+| GET | `/api/device-changes` | ключ, **viewer** | История изменений полей устройств: материализованные сравнения сканов (фильтры `device_id`, `field`) |
 | GET | `/api/scans` | ключ, **viewer** | История сканирований |
 | GET | `/api/scans/compare` | ключ, **viewer** | Сравнение двух сканов (`?a=<id>&b=<id>`): новые, исчезнувшие и изменившиеся устройства |
 | GET | `/api/scans/compare/export` | ключ, **operator** | Выгрузка сравнения: CSV/XLSX/JSON (`format=`), журнал аудита |
@@ -117,7 +118,7 @@ ncheck-server serve --cert server.pem --key server.key  # встроенный H
 
 ### Единая форма ответов-списков
 
-`/api/agents`, `/api/devices`, `/api/scans`, `/api/events`, `/api/audit` отвечают объектом:
+`/api/agents`, `/api/devices`, `/api/scans`, `/api/events`, `/api/device-changes`, `/api/audit` отвечают объектом:
 
 ```json
 {
@@ -129,7 +130,7 @@ ncheck-server serve --cert server.pem --key server.key  # встроенный H
 ```
 
 - **`total`** — полное число записей, попавших под фильтр (независимо от страницы);
-- **`limit`** — размер страницы: по умолчанию **100** (`store.DEFAULT_PAGE_LIMIT`) для `/api/agents`, `/api/devices`, `/api/events`, `/api/audit` и **20** для `/api/scans`;
+- **`limit`** — размер страницы: по умолчанию **100** (`store.DEFAULT_PAGE_LIMIT`) для `/api/agents`, `/api/devices`, `/api/events`, `/api/device-changes`, `/api/audit` и **20** для `/api/scans`;
 - **`offset`** — смещение, по умолчанию `0`;
 - **`limit` ограничен сверху 1000** (`store.MAX_PAGE_LIMIT`): значение больше 1000 молча урезается, ошибкой не считается;
 - `limit < 1`, `offset < 0` или нецелые значения → **400** (например, `limit=abc`, `limit=0`, `limit=-5`, `limit=1.5`, `offset=-1`);
@@ -142,10 +143,14 @@ ncheck-server serve --cert server.pem --key server.key  # встроенный H
 | `/api/devices` | `status` | `occupied`, `conflict`, `offline` (точные значения колонки `devices.status`) |
 | `/api/devices` | `q` | подстрочный поиск (≤ 200 символов, регистронезависимый) по IP, MAC, hostname, friendly name, производителю, типу, модели, ОС, инвентарному номеру, расположению, ответственному |
 | `/api/devices` | `sort` | см. ниже |
+| `/api/devices` | `availability_below` | оставить только устройства с доступностью ниже порога (0–100, дробное, строго меньше); устройства без сканов в окно не попадают; некорректное значение → **400** |
+| `/api/devices` | `availability_days` | окно доступности в днях (1–365, по умолчанию 30); некорректное значение → **400** |
 | `/api/agents` | `status` | `online`, `offline`, `pending`, `revoked` (вычисляется; `online` — отчёт свежее `server.agent_stale_after_seconds`, по умолчанию 900 с) |
 | `/api/scans` | — | только `limit`/`offset` |
-| `/api/events` | `event_type` | точное совпадение: `IP_CONFLICT`, `DEVICE_NEW`, `DEVICE_OFFLINE`, `DEVICE_ONLINE`, `SUBNET_BUSY` |
+| `/api/events` | `event_type` | точное совпадение: `IP_CONFLICT`, `DEVICE_NEW`, `DEVICE_OFFLINE`, `DEVICE_ONLINE`, `SUBNET_BUSY`, `CERT_EXPIRING` |
 | `/api/events` | `state` | `open` (включая события без записи в `event_states`), `ack`, `resolved` |
+| `/api/device-changes` | `device_id` | точное совпадение с id устройства реестра; нецелое значение → **400** |
+| `/api/device-changes` | `field` | точное совпадение: `ip`, `hostname`, `friendly_name`, `macs`, `status`, `os`, `ports` |
 | `/api/audit` | — | только `limit`/`offset` |
 
 ### Состояния событий (ack/resolve)
@@ -159,16 +164,57 @@ ncheck-server serve --cert server.pem --key server.key  # встроенный H
 
 ### Сортировка устройств (`sort`)
 
-Разрешённые поля (белый список `store.DEVICE_SORT_FIELDS`): `ip`, `mac`, `hostname`, `friendly_name`, `manufacturer`, `device_type`, `model`, `os`, `status`, `confidence`, `first_seen`, `last_seen`.
+Разрешённые поля (белый список `store.DEVICE_SORT_FIELDS`): `ip`, `mac`, `hostname`, `friendly_name`, `manufacturer`, `device_type`, `model`, `os`, `status`, `confidence`, `first_seen`, `last_seen`, `availability`.
 
 - Префикс `-` — сортировка по убыванию (`sort=-last_seen`);
 - можно несколько полей через запятую (`sort=status,ip`);
 - неизвестное поле → **400** (`Недопустимое поле сортировки`);
 - без `sort` — порядок дашборда: сначала `occupied`/`conflict`, затем по `last_seen` убыв., затем `id`.
 
+### Метрики доступности устройств (направление 2, п. 2.2)
+
+Доступность считается по истории `scan_devices`/`scan_runs` за окно
+(по умолчанию **30** дней; `availability_days` — от 1 до 365).
+Устройство «в сети» в конкретном скане, если его статус `occupied` или
+`conflict` (то же правило, что у событий `DEVICE_ONLINE`/`DEVICE_OFFLINE`).
+`availability_pct` = сканы «в сети» / все сканы окна × 100 (точность
+0.1); если сканов в окне не было — `null` (устройство «проблемным» не
+считается: о нём просто нет данных).
+
+- `GET /api/devices?availability_below=90` — только устройства с
+  доступностью строго ниже порога; `availability_days` задаёт окно;
+- карточка `/api/devices/<id>` содержит объект `availability`:
+  `window_days`, `scans_total`, `scans_online`, `online_pct`,
+  `last_online` (время последнего скана «в сети», может быть `null`),
+  `points` — точки графика по возрастанию времени (`run_id`, `at`,
+  `ip`, `status`, `online`; не более 500 последних), `points_truncated`;
+- сортировка `sort=availability` / `sort=-availability`: устройства без
+  сканов (`availability_pct` = `null`) всегда в конце списка,
+  независимо от направления;
+- `/api/export/devices` принимает те же фильтры доступности.
+
+### TLS-сертификаты устройств (направление 2, п. 2.3)
+
+Каждый скан сохраняет наблюдения сертификатов на HTTPS-портах устройства
+(443/8443/9443) в таблицу `device_certificates`: CN субъекта, issuer,
+срок действия (`not_after`) и SAN.
+
+- карточка `/api/devices/<id>` содержит массив `certificates`:
+  `port`, `subject`, `issuer`, `san` (список DNS-имён), `not_after`,
+  `ip`, `first_seen`, `last_seen` и `days_left` — дней до истечения на
+  момент чтения (отрицательное значение — сертификат уже истёк, `null` —
+  срок не разобран);
+- если срок попадает в порог `[certificates] warn_days` (по умолчанию
+  30 дней) или уже истёк, пишется событие `CERT_EXPIRING` (`details`:
+  `port`, `issuer`, `not_after`, `days_left`) с дедупликацией по окну
+  `notifications.dedup_window_hours`; тип входит в дефолтный список
+  `notifications.events`;
+- offline-записи реестра при обработке снимка пропускаются (их баннеры
+  устарели): ни сохранения, ни оповещения.
+
 ### Поля элементов (контракт `store.py`)
 
-- **device** (`/api/devices`): `id`, `ip`, `mac`, `hostname`, `friendly_name`, `manufacturer`, `device_type`, `model`, `os`, `confidence`, `status`, `first_seen`, `last_seen`, `inventory_number`, `location`, `responsible_person` (последние три — из JOIN с `assets`, могут быть `null`).
+- **device** (`/api/devices`): `id`, `ip`, `mac`, `hostname`, `friendly_name`, `manufacturer`, `device_type`, `model`, `os`, `confidence`, `status`, `first_seen`, `last_seen`, `inventory_number`, `location`, `responsible_person` (последние три — из JOIN с `assets`, могут быть `null`), `availability_pct` (процент сканов «в сети» за окно, точность 0.1; `null`, если сканов не было), `availability_scans` (число сканов в окне).
 - **agent** (`/api/agents`): `agent_id`, `hostname`, `device_id`, `agent_version`, `created_at`, `last_seen`, `last_ip`, `latest_collected_at`, `status`, `token_expires_at`, `revoked_at`, `rotated_at`, `inventory` (объект последнего инвентаря).
 - **scan** (`/api/scans`): `id`, `started_at`, `finished_at`, `subnet`, `mode`, `total_hosts`, `online_count`, `offline_count`, `conflict_count`, `duration_sec`. Новые сканы сверху (`ORDER BY id DESC`).
 - **event** (`/api/events`): `id`, `created_at`, `event_type`, `device_id`, `ip`, `details`, `hostname`, `friendly_name` (имена подтягиваются из `devices`).
@@ -222,7 +268,7 @@ ncheck-server serve --cert server.pem --key server.key  # встроенный H
 Эндпоинты `GET /api/export/devices`, `GET /api/export/events` и `GET /api/export/free-ips` (роль **operator**):
 
 - `format` — `csv` (по умолчанию), `json` или `xlsx`; любое другое значение → **400**;
-- фильтры — те же, что у соответствующего read-эндпоинта: у устройств `status`, `q`, `sort` (неизвестное поле `sort` → 400), у событий `event_type`;
+- фильтры — те же, что у соответствующего read-эндпоинта: у устройств `status`, `q`, `sort` (неизвестное поле `sort` → 400), `availability_below`/`availability_days` (некорректные значения → 400), у событий `event_type`;
 - **пагинации нет** — выгружаются все строки под фильтром (`limit=None`);
 - имя файла: `<devices|events>-<ГГММДД-ЧЧММСС>.<расширение>`, заголовок `Content-Disposition: attachment; filename="..."`;
 - каждая успешная выгрузка фиксируется в журнале аудита (`export_devices`/`export_events` с `details=format=...`).

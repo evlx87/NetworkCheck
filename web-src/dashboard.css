@@ -293,6 +293,12 @@
   .freeips-blocks h3 { margin: 16px 0 6px; font-size: 14px; color: var(--strong-text); }
   .freeips-blocks .small { margin: 0 0 8px; }
   .bar > div { height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--accent), var(--accent-2)); }
+  /* Полоса доступности в карточке устройства (направление 2, п. 2.2):
+     одна точка на скан; цвет — статус скана. */
+  .avail-strip { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 8px; }
+  .avail-dot { width: 12px; height: 12px; border-radius: 3px; display: inline-block; flex: none; }
+  .avail-dot.online { background: var(--ok); }
+  .avail-dot.offline { background: var(--danger); }
   @media (max-width: 1150px) { .kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
   @media (max-width: 700px) {
     .shell { padding: 18px 14px 36px; }

@@ -155,7 +155,7 @@ def test_init_db_runs_data_migration(tmp_path):
 
     applied = db.init_db(str(db_file))
 
-    assert applied == [1, 2]
+    assert applied == list(range(1, db.SCHEMA_VERSION + 1))
     known = db.load_known_devices_from_db(str(db_file))
     assert "10.0.0.1" in known
 
@@ -170,7 +170,7 @@ def test_init_db_data_migration_failure_is_swallowed(tmp_path, monkeypatch):
 
     applied = db.init_db(str(db_file))
 
-    assert applied == [1, 2]
+    assert applied == list(range(1, db.SCHEMA_VERSION + 1))
 
 
 def test_normalize_macs_skips_empty_and_dedups():
@@ -476,7 +476,7 @@ def test_init_db_logs_data_migration_counts(tmp_path):
 
     applied = db.init_db(str(db_file))
 
-    assert applied == [1, 2]
+    assert applied == list(range(1, db.SCHEMA_VERSION + 1))
     conn = db.get_connection(str(db_file))
     try:
         runs = conn.execute("SELECT COUNT(*) FROM scan_runs").fetchone()[0]
