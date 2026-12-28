@@ -10,7 +10,7 @@
 
 - **Чтение** (`/api/overview`, `/api/stats`, `/api/devices`, `/api/devices/<id>`, `/api/agents`, `/api/scans`, `/api/events`, `/api/audit`) — защищена API-ключами RBAC;
 - **Workflow событий** (`POST /api/events/<id>/state`) — ack/resolve, роль **operator**;
-- **Экспорт** (`/api/export/devices`, `/api/export/events`) — CSV/JSON/XLSX, роль **operator**;
+- **Экспорт** (`/api/export/devices`, `/api/export/events`, `/api/export/free-ips`) — CSV/JSON/XLSX, роль **operator**;
 - **Агенты** (`/api/v1/agents/enroll`, `/api/v1/agents/report`) — отдельный контур токенов `enr_`/`agnt_`, ключи RBAC к ним не относятся;
 - **Здоровье** (`/api/health`) — публичный, без аутентификации и без rate limiting;
 - **Веб-дашборд** (`/`) — публичная HTML-оболочка; данные она берёт из защищённых `/api/*`.
@@ -100,6 +100,7 @@ ncheck-server serve --cert server.pem --key server.key  # встроенный H
 | GET | `/api/audit` | ключ, **admin** | Журнал аудита действий |
 | GET | `/api/export/devices` | ключ, **operator** | Выгрузка устройств/активов: CSV/JSON/XLSX |
 | GET | `/api/export/events` | ключ, **operator** | Выгрузка событий: CSV/JSON/XLSX |
+| GET | `/api/export/free-ips` | ключ, **operator** | Выгрузка отчёта о свободных IP: CSV/JSON/XLSX (`?subnet=` можно повторять) |
 | GET | `/api/tokens` | ключ, **admin** | Токены регистрации агентов (метаданные без секретов) |
 | POST | `/api/tokens` | ключ, **admin** | Выпуск токена регистрации (сырой токен показывается один раз) |
 | DELETE | `/api/tokens/<id>` | ключ, **admin** | Отзыв токена регистрации |
@@ -143,7 +144,7 @@ ncheck-server serve --cert server.pem --key server.key  # встроенный H
 | `/api/devices` | `sort` | см. ниже |
 | `/api/agents` | `status` | `online`, `offline`, `pending`, `revoked` (вычисляется; `online` — отчёт свежее `server.agent_stale_after_seconds`, по умолчанию 900 с) |
 | `/api/scans` | — | только `limit`/`offset` |
-| `/api/events` | `event_type` | точное совпадение: `IP_CONFLICT`, `DEVICE_NEW`, `DEVICE_OFFLINE`, `DEVICE_ONLINE` |
+| `/api/events` | `event_type` | точное совпадение: `IP_CONFLICT`, `DEVICE_NEW`, `DEVICE_OFFLINE`, `DEVICE_ONLINE`, `SUBNET_BUSY` |
 | `/api/events` | `state` | `open` (включая события без записи в `event_states`), `ack`, `resolved` |
 | `/api/audit` | — | только `limit`/`offset` |
 
@@ -214,17 +215,19 @@ ncheck-server serve --cert server.pem --key server.key  # встроенный H
 
 ### Журнал аудита
 
-Значимые действия пишутся в `audit_log` (читается только ролью **admin** через `/api/audit`): `auth_failed`, `access_denied`, `api_key_created`, `api_key_revoked`, `agent_enrolled`, `agent_enroll_denied`, `agent_token_rotated`, `agent_revoked`, `enroll_token_revoked`, `export_devices`, `export_events`. Хранение — `server.audit_retention_days` (очистка при старте приложения).
+Значимые действия пишутся в `audit_log` (читается только ролью **admin** через `/api/audit`): `auth_failed`, `access_denied`, `api_key_created`, `api_key_revoked`, `agent_enrolled`, `agent_enroll_denied`, `agent_token_rotated`, `agent_revoked`, `enroll_token_revoked`, `export_devices`, `export_events`, `export_free_ips`. Хранение — `server.audit_retention_days` (очистка при старте приложения).
 
 ## Экспорт CSV/JSON/XLSX
 
-Эндпоинты `GET /api/export/devices` и `GET /api/export/events` (роль **operator**):
+Эндпоинты `GET /api/export/devices`, `GET /api/export/events` и `GET /api/export/free-ips` (роль **operator**):
 
 - `format` — `csv` (по умолчанию), `json` или `xlsx`; любое другое значение → **400**;
 - фильтры — те же, что у соответствующего read-эндпоинта: у устройств `status`, `q`, `sort` (неизвестное поле `sort` → 400), у событий `event_type`;
 - **пагинации нет** — выгружаются все строки под фильтром (`limit=None`);
 - имя файла: `<devices|events>-<ГГММДД-ЧЧММСС>.<расширение>`, заголовок `Content-Disposition: attachment; filename="..."`;
 - каждая успешная выгрузка фиксируется в журнале аудита (`export_devices`/`export_events` с `details=format=...`).
+
+Отчёт о свободных IP выгружается `GET /api/export/free-ips?format=csv|xlsx|json` (роль **operator**, аудит `export_free_ips`): параметр `subnet` можно повторять, как у `/api/free-ips`; CSV — сводка занятости по подсетям; XLSX — листы «Сводка», «Свободные блоки», «Подозрительные»; JSON — полная структура отчёта. Имя файла: `free-ips-<ГГММДД-ЧЧММСС>.<расширение>`.
 
 Сравнение сканов выгружается отдельно: `GET /api/scans/compare/export?a=<id>&b=<id>&format=csv|xlsx|json`
 (роль **operator**, аудит `export_compare_scans`). CSV — плоская таблица групп («Новое в скане B», «Исчезло из скана B», «Изменилось»); XLSX — листы «Сводка», «Новые в B», «Исчезли из B», «Изменились»; JSON — полная структура `/api/scans/compare`. Имя файла: `compare-<a>-<b>-<ГГММДД-ЧЧММСС>.<расширение>`.

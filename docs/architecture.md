@@ -111,7 +111,7 @@ Version пакета `ncheck`: **2.1.3** (`ncheck/__init__.py`). Три точк
 6. **Баннеры** (Фаза 3b) — `enrichment.gather_banners()`: HTTP/HTTPS, TLS, SSH/FTP/VNC, UPnP/SSDP, ICMP TTL и оценка ОС по TTL; пул до 20 воркеров.
 7. **SNMP/SMB/LLMNR** (Фаза 3c) — `snmp_probe()` (если есть системный `snmpget`), `smb_probe()` только при открытом 445 (impacket), `llmnr_probe()` для устройств без имени; LLMNR/SMB-имена дополняют hostname.
 8. **Сборка снимка** — online-устройства плюс offline-записи реестра, которые попадают в сканируемую подсеть (устройства из других подсетей в offline текущего снимка не входят). Снимок: `timestamp`, `subnet`, `ip_version`, `devices`, `online_count`, `offline_count`, `passive_count`, `total_hosts`.
-9. **Сохранение в БД** — CLI/сервер вызывают `db.save_snapshot_to_db()`: запись в `scan_runs`, upsert устройств (`scan_devices` с полным raw-JSON), события `DEVICE_NEW`/`DEVICE_OFFLINE`/`DEVICE_ONLINE`/`IP_CONFLICT` с окном дедупликации.
+9. **Сохранение в БД** — CLI/сервер вызывают `db.save_snapshot_to_db()`: запись в `scan_runs`, upsert устройств (`scan_devices` с полным raw-JSON), события `DEVICE_NEW`/`DEVICE_OFFLINE`/`DEVICE_ONLINE`/`IP_CONFLICT` с окном дедупликации; при заполнении подсети выше `free_ips.notify_threshold` — событие `SUBNET_BUSY` (направление 1 плана развития).
 10. **Отчёты** — `reports.write_excel_report()` всегда; дополнительно `--json` и `--html` (см. [reports.md](reports.md)).
 
 Для IPv6: NDP/mDNS-пассивное обнаружение вместо ARP (`total_hosts = None`), фазы обогащения и резолвинга имён пропускаются, порты — nmap с флагом `-6` при явном включении.

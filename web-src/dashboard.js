@@ -18,6 +18,7 @@ const state = {
   tokens: { items: [], error: '' },
   compare: { result: null, error: '' },
   notifications: { data: null, error: '' },
+  freeips: { data: null, error: '' },
   reports: { scans: [], error: '' },
 };
 
@@ -350,6 +351,22 @@ async function loadTab(tabKey) {
     renderReports();
     return;
   }
+  if (tabKey === 'freeips') {
+    if (STATIC_MODE) {
+      state.freeips.data = null;
+      state.freeips.error = 'Статический снимок не содержит отчёта о свободных IP — выполните ncheck free-ips или откройте живой дашборд.';
+    } else {
+      try {
+        state.freeips.data = await getJSON('/api/free-ips');
+        state.freeips.error = '';
+      } catch (error) {
+        state.freeips.data = null;
+        state.freeips.error = error.message || String(error);
+      }
+    }
+    renderFreeIps();
+    return;
+  }
   if (tabKey === 'audit') {
     if (STATIC_MODE) {
       state.audit.items = [];
@@ -391,7 +408,7 @@ async function loadAll(silent) {
   try {
     if (STATIC_MODE) {
       await loadOverview();
-      for (const tabKey of ['devices', 'scans', 'events', 'agents']) await loadTab(tabKey);
+      for (const tabKey of ['devices', 'scans', 'events', 'agents', 'freeips']) await loadTab(tabKey);
       updateTabCounts();
       hideError();
       $('updated-at').textContent = 'Статический снимок · ' + formatTime((EMBEDDED || {}).time);
@@ -503,6 +520,121 @@ function renderScans() {
     body.appendChild(tr);
   });
   populateCompareSelects();
+}
+
+// --- Свободные IP (направление 1 плана развития) -------------------------------
+const FREEIPS_MAX_ROWS = 200;
+
+function freeipsEmptyRow(body, colSpan, message) {
+  clear(body);
+  const tr = el('tr');
+  const cell = td(message, 'empty');
+  cell.colSpan = colSpan;
+  tr.appendChild(cell);
+  body.appendChild(tr);
+}
+
+function renderFreeIps() {
+  const note = $('freeips-note');
+  clear(note);
+  note.classList.add('hidden');
+  clear($('freeips-generated'));
+  const summaryBody = $('freeips-body');
+  const blocksBody = $('freeips-blocks-body');
+  const suspectsBody = $('freeips-suspects-body');
+
+  const data = state.freeips.data;
+  if (!data) {
+    note.textContent = state.freeips.error || 'Отчёт недоступен';
+    note.classList.remove('hidden');
+    freeipsEmptyRow(summaryBody, 8, '—');
+    freeipsEmptyRow(blocksBody, 4, '—');
+    freeipsEmptyRow(suspectsBody, 3, '—');
+    return;
+  }
+  $('freeips-generated').textContent = 'Отчёт сформирован: ' + formatTime(data.generated_at);
+  const subnets = data.subnets || [];
+  if (!subnets.length) {
+    freeipsEmptyRow(summaryBody, 8, 'Подсети не заданы: заполните scan.subnets в конфигурации сервера.');
+    freeipsEmptyRow(blocksBody, 4, '—');
+    freeipsEmptyRow(suspectsBody, 3, '—');
+    return;
+  }
+
+  subnets.forEach((sub) => {
+    const tr = el('tr');
+    tr.appendChild(td(el('div', 'strong mono', sub.subnet || '—')));
+    if (sub.status !== 'ok') {
+      // IPv6 и прочие неподдерживаемые случаи — честно показываем причину.
+      for (let i = 0; i < 5; i++) tr.appendChild(td('—'));
+      tr.appendChild(td(el('span', 'badge warn', 'нет данных')));
+      tr.appendChild(td(el('div', 'small', sub.note || '—')));
+      summaryBody.appendChild(tr);
+      return;
+    }
+    tr.appendChild(td(formatNumber(sub.total)));
+    tr.appendChild(td(formatNumber(sub.occupied)));
+    tr.appendChild(td(el('span', 'badge ' + (sub.suspect ? 'warn' : 'muted'), formatNumber(sub.suspect))));
+    tr.appendChild(td(formatNumber(sub.reserved)));
+    tr.appendChild(td(el('span', 'badge ' + (sub.free ? 'ok' : 'muted'), formatNumber(sub.free))));
+    const busyWrap = el('div', 'busy-bar');
+    const pct = Number(sub.busy_pct);
+    const bar = el('div', 'bar' + (Number.isFinite(pct) && pct >= 85 ? ' bar-high' : ''));
+    const fill = el('div');
+    fill.style.width = (Number.isFinite(pct) ? Math.max(0, Math.min(100, pct)) : 0) + '%';
+    bar.appendChild(fill);
+    busyWrap.appendChild(bar);
+    busyWrap.appendChild(el('span', 'small', Number.isFinite(pct) ? pct + '%' : '—'));
+    tr.appendChild(td(busyWrap));
+    const scan = sub.latest_scan;
+    tr.appendChild(td(scan
+      ? el('div', 'small', '#' + scan.id + ' · ' + formatTime(scan.started_at))
+      : el('div', 'small', 'Сканов не было')));
+    summaryBody.appendChild(tr);
+  });
+
+  let blockRows = 0;
+  subnets.forEach((sub) => {
+    (sub.free_blocks || []).forEach((block) => {
+      if (blockRows >= FREEIPS_MAX_ROWS) return;
+      blockRows++;
+      const tr = el('tr');
+      tr.appendChild(td(el('div', 'mono', sub.subnet || '—')));
+      tr.appendChild(td(el('div', 'mono', block.start || '—')));
+      tr.appendChild(td(el('div', 'mono', block.end && block.end !== block.start ? block.end : (block.start || '—'))));
+      tr.appendChild(td(formatNumber(block.count)));
+      blocksBody.appendChild(tr);
+    });
+  });
+  if (!blockRows) freeipsEmptyRow(blocksBody, 4, 'Свободных блоков нет');
+  else if (blockRows >= FREEIPS_MAX_ROWS) {
+    const tr = el('tr');
+    const cell = td('Показаны первые ' + FREEIPS_MAX_ROWS + ' блоков — полная выгрузка в CSV/XLSX.', 'small');
+    cell.colSpan = 4;
+    tr.appendChild(cell);
+    blocksBody.appendChild(tr);
+  }
+
+  let suspectRows = 0;
+  subnets.forEach((sub) => {
+    (sub.suspect_addresses || []).forEach((item) => {
+      if (suspectRows >= FREEIPS_MAX_ROWS) return;
+      suspectRows++;
+      const tr = el('tr');
+      tr.appendChild(td(el('div', 'mono', sub.subnet || '—')));
+      tr.appendChild(td(el('div', 'mono', item.ip || '—')));
+      tr.appendChild(td(item.device || '—'));
+      suspectsBody.appendChild(tr);
+    });
+  });
+  if (!suspectRows) freeipsEmptyRow(suspectsBody, 3, 'Подозрительных адресов нет');
+  else if (suspectRows >= FREEIPS_MAX_ROWS) {
+    const tr = el('tr');
+    const cell = td('Показаны первые ' + FREEIPS_MAX_ROWS + ' адресов — полная выгрузка в CSV/XLSX.', 'small');
+    cell.colSpan = 3;
+    tr.appendChild(cell);
+    suspectsBody.appendChild(tr);
+  }
 }
 
 // --- Сравнение сканов (направление развития дашборда) ------------------------
@@ -1426,7 +1558,7 @@ function switchTab(tabKey) {
   document.querySelectorAll('.tab-btn').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.tab === tabKey);
   });
-  ['devices', 'scans', 'events', 'agents', 'tokens', 'notifications', 'reports', 'stats', 'audit'].forEach((key) => {
+  ['devices', 'scans', 'events', 'agents', 'tokens', 'notifications', 'reports', 'freeips', 'stats', 'audit'].forEach((key) => {
     $('tab-' + key).classList.toggle('hidden', key !== tabKey);
   });
 }

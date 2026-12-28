@@ -284,6 +284,14 @@
   .dialog-row { display: flex; justify-content: space-between; gap: 16px; border-bottom: 1px dashed var(--border); padding: 7px 2px; font-size: 13px; flex-wrap: wrap; }
   .dialog-row span:last-child { color: var(--dialog-value); text-align: right; overflow-wrap: anywhere; }
   .bar { height: 5px; margin-top: 6px; border-radius: 999px; background: var(--bar-track); overflow: hidden; }
+  .bar-high > div { background: linear-gradient(90deg, var(--warn), var(--danger)); }
+  .busy-bar { display: flex; align-items: center; gap: 8px; min-width: 140px; }
+  .busy-bar .bar { flex: 1; margin-top: 0; }
+  .busy-bar .small { min-width: 44px; text-align: right; }
+  .freeips-note { padding: 0 22px 10px; color: var(--warn); }
+  .freeips-blocks { padding: 4px 22px 18px; }
+  .freeips-blocks h3 { margin: 16px 0 6px; font-size: 14px; color: var(--strong-text); }
+  .freeips-blocks .small { margin: 0 0 8px; }
   .bar > div { height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--accent), var(--accent-2)); }
   @media (max-width: 1150px) { .kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
   @media (max-width: 700px) {
