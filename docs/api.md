@@ -8,7 +8,7 @@
 
 Поверхность API:
 
-- **Чтение** (`/api/overview`, `/api/stats`, `/api/devices`, `/api/devices/<id>`, `/api/agents`, `/api/scans`, `/api/events`, `/api/audit`) — защищена API-ключами RBAC;
+- **Чтение** (`/api/overview`, `/api/stats`, `/api/devices`, `/api/devices/<id>`, `/api/agents`, `/api/scans`, `/api/events`, `/api/device-changes`, `/api/audit`) — защищена API-ключами RBAC;
 - **Workflow событий** (`POST /api/events/<id>/state`) — ack/resolve, роль **operator**;
 - **Экспорт** (`/api/export/devices`, `/api/export/events`) — CSV/JSON/XLSX, роль **operator**;
 - **Агенты** (`/api/v1/agents/enroll`, `/api/v1/agents/report`) — отдельный контур токенов `enr_`/`agnt_`, ключи RBAC к ним не относятся;
@@ -91,7 +91,8 @@ ncheck-server serve --cert server.pem --key server.key  # встроенный H
 | GET | `/api/stats` | ключ, **viewer** | Аналитика: динамика сканов, распределения активов, активность событий |
 | GET | `/api/agents` | ключ, **viewer** | Агенты: статусы и последний инвентарь |
 | GET | `/api/devices` | ключ, **viewer** | Устройства и активы |
-| GET | `/api/devices/<id>` | ключ, **viewer** | Карточка устройства: данные, история сканов, изменения, события |
+| GET | `/api/devices/<id>` | ключ, **viewer** | Карточка устройства: данные, история сканов, изменения с прошлого скана, журнал изменений полей (`change_log`), события |
+| GET | `/api/device-changes` | ключ, **viewer** | История изменений полей устройств: материализованные сравнения сканов (фильтры `device_id`, `field`) |
 | GET | `/api/scans` | ключ, **viewer** | История сканирований |
 | GET | `/api/scans/compare` | ключ, **viewer** | Сравнение двух сканов (`?a=<id>&b=<id>`): новые, исчезнувшие и изменившиеся устройства |
 | GET | `/api/scans/compare/export` | ключ, **operator** | Выгрузка сравнения: CSV/XLSX/JSON (`format=`), журнал аудита |
@@ -115,7 +116,7 @@ ncheck-server serve --cert server.pem --key server.key  # встроенный H
 
 ### Единая форма ответов-списков
 
-`/api/agents`, `/api/devices`, `/api/scans`, `/api/events`, `/api/audit` отвечают объектом:
+`/api/agents`, `/api/devices`, `/api/scans`, `/api/events`, `/api/device-changes`, `/api/audit` отвечают объектом:
 
 ```json
 {
@@ -127,7 +128,7 @@ ncheck-server serve --cert server.pem --key server.key  # встроенный H
 ```
 
 - **`total`** — полное число записей, попавших под фильтр (независимо от страницы);
-- **`limit`** — размер страницы: по умолчанию **100** (`store.DEFAULT_PAGE_LIMIT`) для `/api/agents`, `/api/devices`, `/api/events`, `/api/audit` и **20** для `/api/scans`;
+- **`limit`** — размер страницы: по умолчанию **100** (`store.DEFAULT_PAGE_LIMIT`) для `/api/agents`, `/api/devices`, `/api/events`, `/api/device-changes`, `/api/audit` и **20** для `/api/scans`;
 - **`offset`** — смещение, по умолчанию `0`;
 - **`limit` ограничен сверху 1000** (`store.MAX_PAGE_LIMIT`): значение больше 1000 молча урезается, ошибкой не считается;
 - `limit < 1`, `offset < 0` или нецелые значения → **400** (например, `limit=abc`, `limit=0`, `limit=-5`, `limit=1.5`, `offset=-1`);
@@ -144,6 +145,8 @@ ncheck-server serve --cert server.pem --key server.key  # встроенный H
 | `/api/scans` | — | только `limit`/`offset` |
 | `/api/events` | `event_type` | точное совпадение: `IP_CONFLICT`, `DEVICE_NEW`, `DEVICE_OFFLINE`, `DEVICE_ONLINE` |
 | `/api/events` | `state` | `open` (включая события без записи в `event_states`), `ack`, `resolved` |
+| `/api/device-changes` | `device_id` | точное совпадение с id устройства реестра; нецелое значение → **400** |
+| `/api/device-changes` | `field` | точное совпадение: `ip`, `hostname`, `friendly_name`, `macs`, `status`, `os`, `ports` |
 | `/api/audit` | — | только `limit`/`offset` |
 
 ### Состояния событий (ack/resolve)
