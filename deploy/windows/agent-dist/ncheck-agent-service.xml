@@ -1,0 +1,34 @@
+<!--
+  Служебная конфигурация WinSW для агента NetworkCheck (направление 6.1).
+  Файл должен лежать рядом с ncheck-agent-service.exe: имя конфигурации
+  службы совпадает с именем исполняемого файла.
+
+  Установка:
+    1. cmd/PowerShell от администратора: install-service.cmd
+       (или install-service.ps1 из PowerShell).
+    2. Служба «NetworkCheck Agent» (id: ncheck-agent) работает от имени
+       SYSTEM: автозапуск при включении компьютера, перезапуск при сбое.
+
+  Файл состояния агента — C:\ProgramData\NetworkCheck\agent.json (общий
+  для enroll.bat, run-agent.bat и службы). Логи службы —
+  C:\ProgramData\NetworkCheck\logs.
+
+  Интервал отчётов задаётся сервером (направление 6.2):
+  ncheck-server agent config set report_interval_seconds N
+  (точечные переопределения по агенту поддерживает CLI сервера).
+
+  Управление: Start-Service / Stop-Service ncheck-agent;
+  удаление: ncheck-agent-service.exe stop && ncheck-agent-service.exe uninstall.
+-->
+<service>
+  <id>ncheck-agent</id>
+  <name>NetworkCheck Agent</name>
+  <description>NetworkCheck: агент инвентаризации и периодическая отправка отчётов на сервер</description>
+  <executable>%BASE%\ncheck-agent.exe</executable>
+  <arguments>run --state-file "C:\ProgramData\NetworkCheck\agent.json"</arguments>
+  <workingdirectory>%BASE%</workingdirectory>
+  <logpath>C:\ProgramData\NetworkCheck\logs</logpath>
+  <log mode="roll"/>
+  <stoptimeout>15 sec</stoptimeout>
+  <onfailure action="restart" delay="10 sec"/>
+</service>
