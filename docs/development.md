@@ -100,7 +100,7 @@ Workflow `.github/workflows/release.yml` срабатывает по тегу `v
 тестов, сборка wheel + sdist, smoke-установка wheel в чистый venv и
 GitHub Release с артефактами. Версия задаётся в `ncheck/__init__.py`
 (`__version__`) и `pyproject.toml`; история версий — [CHANGELOG.md](../CHANGELOG.md).
-Текущий релиз — `v2.1.3`.
+Текущий релиз — `v2.2.0`.
 
 Порядок выпуска:
 
