@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """Тесты покрытия ``ncheck/discovery.py`` (prepare_nmap_args на nt) и
-``ncheck/scanner.py`` (IPv6-классификация: класс не применяется).
+``ncheck/scanner.py`` (IPv6-классификация: применяется напрямую).
 
 Сеть изолирована: NDP/порты/баннеры/nmap заменены фейками, ``os.name``
 подменяется через monkeypatch (автовосстановление). Тесты детерминированы,
@@ -9,7 +9,6 @@
 """
 
 import os
-import sys
 
 from ncheck import discovery, scanner
 
@@ -25,7 +24,7 @@ def test_prepare_nmap_args_nt_returns_unchanged(monkeypatch):
     assert changed is False
 
 
-# ---------- scanner: IPv6-ветка классификации ----------
+# ---------- scanner: IPv6-классификация ----------
 class _CaptureLogger:
     """Логируется в список строк (стиль tests/test_scanner_ext.py)."""
 
@@ -48,40 +47,35 @@ class _CaptureLogger:
         self._record("error", msg, *args)
 
 
-def test_ipv6_classify_not_applied_when_existing_confidence_higher(monkeypatch):
-    """Устройство уже имеет тип и уверенность ≥ новой → класс не применяется.
+def test_ipv6_classify_applied_directly(monkeypatch):
+    """NDP-устройства создаются заново: класс применяется напрямую.
 
-    В естественном потоке NDP-устройства создаются с пустым device_type,
-    поэтому защитная ветка «класс не применён» иначе недостижима:
-    фейковая ``classify_device`` доходит до цикла классификации и
-    выставляет устройству существующий тип/уверенность через локальную
-    область вызывающего кадра (только тестовая техника, исходник не
-    меняется, monkeypatch всё восстанавливает).
+    Хост с портами проходит ветку ``if dtype:`` (тип проставляется),
+    хост без портов даёт пустой тип (ветка ложна) — обе ветки
+    покрываются естественным путём, без подмены кадров вызова.
     """
     monkeypatch.setattr(scanner, "logger", _CaptureLogger())
     monkeypatch.setattr(
         scanner, "ndp_passive_discovery",
         lambda network, interface=None, timeout=0: {
             "2001:db8::1": "aa:bb:cc:dd:ee:ff",
+            "2001:db8::2": "aa:bb:cc:dd:ee:02",
         },
     )
+    ports_by_ip = {
+        "2001:db8::1": [{"port": 631, "service": "ipp"}],
+        "2001:db8::2": [],
+    }
     monkeypatch.setattr(
         scanner, "scan_ports_batch",
-        lambda ips, ports_range, nmap_args: {
-            "2001:db8::1": [{"port": 80, "service": "http"}],
-        },
+        lambda ips, ports_range, nmap_args: ports_by_ip,
     )
     monkeypatch.setattr(scanner, "gather_banners", lambda ip, ports: {})
     monkeypatch.setattr(scanner, "HAS_NMAP", True)
 
     def fake_classify(ports, manufacturer=""):
-        # Кадр-вызывающий — цикл классификации в _build_snapshot_ipv6;
-        # там есть локальная переменная dev. Предзаполняем её полями
-        # «уже классифицированного» устройства.
-        dev = sys._getframe(1).f_locals.get("dev")
-        assert dev is not None, "ожидался кадр цикла классификации"
-        dev["device_type"] = "Router"
-        dev["confidence"] = 0.9
+        if not ports:
+            return ("", 0.0)
         return ("Switch", 0.5)
 
     monkeypatch.setattr(scanner, "classify_device", fake_classify)
@@ -93,9 +87,13 @@ def test_ipv6_classify_not_applied_when_existing_confidence_higher(monkeypatch):
         ports_range="80", nmap_args="-6",
     )
 
-    # Класс Switch (0.5) НЕ применён: уже есть Router с уверенностью 0.9.
-    assert len(online) == 1
-    assert online[0]["device_type"] == "Router"
-    assert online[0]["confidence"] == 0.9
-    assert any("не применён" in message for message in scanner.logger.messages)
-    assert snapshot["online_count"] == 1
+    by_ip = {d["ip"]: d for d in online}
+    # Хост с портами: класс применён напрямую.
+    assert by_ip["2001:db8::1"]["device_type"] == "Switch"
+    assert by_ip["2001:db8::1"]["confidence"] == 0.5
+    # Хост без портов: пустой тип — ничего не меняется.
+    assert by_ip["2001:db8::2"]["device_type"] == ""
+    assert by_ip["2001:db8::2"]["confidence"] is None
+    assert any("тип Switch" in message
+               for message in scanner.logger.messages)
+    assert snapshot["online_count"] == 2

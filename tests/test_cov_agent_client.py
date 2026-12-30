@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Тесты покрытия ``ncheck/agent/client.py``: маскировка секретов и
-обработка HTTP 429 при отправке отчёта.
+"""Тесты покрытия ``ncheck/agent/client.py``: маскировка секретов,
+обработка HTTP 429 при отправке отчёта и в цикле агента.
 
 Сеть изолирована: ``requests.post`` не используется — в ``post``
 передаётся фейковая функция, возвращающая фиктивный ответ (стиль
@@ -9,6 +9,7 @@
 уровень логирования задаётся только через ``caplog.set_level``.
 """
 
+import json
 import logging
 
 import pytest
@@ -51,8 +52,8 @@ def test_mask_secret_none_returns_placeholder():
 
 
 # ---------- send_inventory_once: HTTP 429 ----------
-def test_send_inventory_once_429_warns_then_raises(caplog):
-    """Ветка 429: warning о частоте, затем ветка != 200 → AgentClientError."""
+def test_send_inventory_once_429_raises_rate_limited(caplog):
+    """429: warning о частоте и специализированное AgentRateLimited."""
     caplog.set_level(logging.WARNING, logger="ncheck.agent.client")
 
     resp = _Resp(status=429, text="", bad_json=True)
@@ -62,12 +63,68 @@ def test_send_inventory_once_429_warns_then_raises(caplog):
         seen_urls.append(url)
         return resp
 
-    with pytest.raises(client.AgentClientError) as excinfo:
+    with pytest.raises(client.AgentRateLimited) as excinfo:
         client.send_inventory_once(
             _state(), report={"schema_version": 1}, timeout=5, post=fake_post,
         )
 
     assert seen_urls == ["https://srv.local/api/v1/agents/report"]
-    # После warning код уходит в ветку != 200 и кидает исключение.
     assert "HTTP 429" in str(excinfo.value)
     assert "ограничивает частоту" in caplog.text
+
+
+# ---------- run_agent: HTTP 429 — временная пауза, не фатал ----------
+class _FakeStopEvent:
+    """``wait`` возвращает False первые ``allow`` раз, затем True."""
+
+    def __init__(self, allow):
+        self.remaining = allow
+
+    def wait(self, timeout):
+        if self.remaining > 0:
+            self.remaining -= 1
+            return False
+        return True
+
+
+def _write_state(tmp_path):
+    path = tmp_path / "agent.json"
+    path.write_text(json.dumps(_state()), encoding="utf-8")
+    return str(path)
+
+
+def test_run_agent_once_rate_limited_returns_false(tmp_path, capsys):
+    """--once при 429: понятное сообщение и ok=False (код возврата 1)."""
+
+    def poster(url, **kwargs):
+        return _Resp(status=429, text="", bad_json=True)
+
+    ok = client.run_agent(
+        _write_state(tmp_path), once=True, post=poster,
+        report_builder=lambda: {},
+    )
+
+    assert ok is False
+    err = capsys.readouterr().err
+    assert "HTTP 429" in err
+    assert "ограничивает частоту" in err
+
+
+def test_run_agent_loop_retries_after_rate_limit(tmp_path, capsys):
+    """Цикл: первая попытка 429 → предупреждение, вторая — успех."""
+    calls = []
+
+    def poster(url, **kwargs):
+        calls.append(True)
+        if len(calls) == 1:
+            return _Resp(status=429, text="", bad_json=True)
+        return _Resp(200, {"device_id": "D-2"})
+
+    ok = client.run_agent(
+        _write_state(tmp_path), interval=300, post=poster,
+        report_builder=lambda: {"n": 1}, stop_event=_FakeStopEvent(allow=1),
+    )
+
+    assert ok is True
+    assert len(calls) == 2  # первая попытка — 429, вторая прошла
+    assert "HTTP 429" in capsys.readouterr().err

@@ -852,7 +852,7 @@ def snmp_probe(ip, communities=("public", "private", ""), timeout=2):
                 capture_output=True, text=True, timeout=timeout + 3,
                 errors="replace",
             )
-        except (subprocess.TimeoutExpired, Exception) as e:
+        except Exception as e:
             logger.debug("snmpget для %s не отработал: %s", ip, e)
             return None
 
