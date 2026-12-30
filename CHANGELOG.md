@@ -8,6 +8,22 @@
 
 ### Added
 
+- **Режим «только API» для сервера** (выбор дашборда при установке):
+  - настройка `server.dashboard_enabled` (по умолчанию `true`),
+    переменная окружения `NCHECK_SERVER_DASHBOARD` и флаг
+    `ncheck-server serve --no-dashboard`: при отключении страницы
+    «/» и favicon отвечают 404, API работает как прежде — меньше
+    поверхность атаки для минимальных инсталляций;
+  - опция `--no-dashboard` установщика `deploy/setup_ubuntu.sh`
+    (ключ в config.toml + флаг в systemd-юните);
+  - подсказка в `docker-compose.yml`;
+- **Инсталлятор Windows-клиента (Inno Setup)**: workflow Release
+  дополнительно собирает `ncheck-agent-setup-<версия>.exe` — UAC,
+  установка в Program Files, регистрация задачи автозапуска
+  (SYSTEM) и запуск enroll.bat сразу после установки; тихий режим
+  `/SILENT`; удаление убирает задачу автозапуска. Шаблон —
+  `deploy/windows/installer/networkcheck-agent.iss`; сборка через
+  `deploy/windows/build_agent.py` (автоматически, если найден ISCC).
 - **Отчёт о свободных IP-адресах** (направление 1 плана развития):
   - ядро `ncheck/freeips.py` и CLI `ncheck free-ips [--subnet CIDR]
     [--reserved SPEC] [--json FILE]`: честные статусы адреса — `occupied`

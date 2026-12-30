@@ -42,6 +42,7 @@ sudo ./deploy/setup_ubuntu.sh 192.168.12.0 255.255.255.0  # полная мас�
 | `--host ADDR` | адрес интерфейса: `0.0.0.0` — принимать агентов из сети, `127.0.0.1` — только локально | `0.0.0.0` | — |
 | `--interval N` | период фонового сетевого скана, секунды | `600` | целое ≥ 10 |
 | `--no-auto-scan` | не запускать фоновый сетевой скан вместе с сервером | — | — |
+| `--no-dashboard` | не разворачивать веб-дашборд: только API (страница «/» отвечает 404, работают `/api/*`); ключ пишется в конфиг и дублируется флагом в systemd-юните | — | — |
 | `--keep-network` | не требовать аргумент сети: взять `scan.subnet` из существующего `/etc/ncheck/config.toml` (удобно для обновлений) | — | — |
 | `--force` | перезаписать существующий `/etc/ncheck/config.toml` | — | — |
 | `-h`, `--help` | справка | — | — |
@@ -256,6 +257,7 @@ docker compose exec ncheck-server ncheck-server key create --role admin
 ```
 
 - Дашборд и API: `http://localhost:8080/`; API-ключ — из команды выше.
+- Режим «только API» без веб-дашборда: раскомментируйте `NCHECK_SERVER_DASHBOARD: "false"` в `docker-compose.yml` (страница «/» будет отвечать 404).
 - Данные — в томе **`ncheck-data`**, смонтированном в `/data`
   (`/data/ncheck.db`).
 - Сервису добавлен `cap_add: NET_RAW`, но этого недостаточно для ARP.
@@ -331,6 +333,8 @@ Workflow `.github/workflows/release.yml` срабатывает на теги `v
 `install-task.cmd`, `install-task.ps1`, README) и прикрепляет его к GitHub Release. Python на
 целевой машине устанавливать не нужно.
 
+Тот же workflow собирает и **инсталлятор** `ncheck-agent-setup-<версия>.exe` (Inno Setup): двойной щелчок → UAC → агент в Program Files, регистрация задачи автозапуска (Планировщик, SYSTEM) и окно регистрации на сервере (enroll.bat) сразу после установки. Тихий режим: `setup.exe /SILENT` (или `/VERYSILENT`); удаление убирает задачу автозапуска. Шаблон — `deploy/windows/installer/networkcheck-agent.iss`; сборка автоматически, если на машине сборки есть ISCC (Inno Setup 6).
+
 1. Скачайте zip из [релизов](https://github.com/evlx87/NetworkCheck/releases)
    и распакуйте каталог `ncheck-agent` (например, в `C:\ncheck-agent`).
 2. Выпустите токен регистрации на сервере и запустите `enroll.bat`, указав
@@ -350,4 +354,5 @@ python -m pip install --no-deps dist\ncheck-<версия>-py3-none-any.whl
 python -m pip install requests platformdirs ifaddr
 python deploy\windows\build_agent.py
 # результат: agent-dist\ncheck-agent-win64-<версия>.zip
+# + ncheck-agent-setup-<версия>.exe, если установлен Inno Setup 6
 ```

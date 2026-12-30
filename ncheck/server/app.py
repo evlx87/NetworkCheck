@@ -60,13 +60,16 @@ def create_app(db_path=None, stale_after_seconds=None,
                history_limit=None, dashboard_path=None,
                auth_required=None, rate_limit_enabled=None,
                api_rate_limit_per_minute=None, enroll_attempts=None,
-               enroll_window_minutes=None, agent_token_ttl_days=None):
+               enroll_window_minutes=None, agent_token_ttl_days=None,
+               include_dashboard=None):
     """Создаёт приложение. Для тестов можно передать временный путь БД.
 
     ``auth_required`` — обязательна ли аутентификация /api/* ключами RBAC
     (этап 4.1). None — брать из конфигурации ``server.auth_required``.
     Параметры rate-limit и ``agent_token_ttl_days`` (этап 4.2) аналогично
-    берутся из конфигурации ``server.*`` при None.
+    берутся из конфигурации ``server.*`` при None. ``include_dashboard``
+    — отдавать ли веб-дашборд («/»); при None берётся из
+    ``server.dashboard_enabled`` (False — режим «только API»).
     """
     if stale_after_seconds is None:
         stale_after_seconds = settings.get("server.agent_stale_after_seconds")
@@ -86,6 +89,13 @@ def create_app(db_path=None, stale_after_seconds=None,
         enroll_window_minutes = settings.get("server.enroll_window_minutes")
     if agent_token_ttl_days is None:
         agent_token_ttl_days = settings.get("server.agent_token_ttl_days")
+    if include_dashboard is None:
+        include_dashboard = bool(settings.get("server.dashboard_enabled"))
+    if not include_dashboard:
+        logger.info(
+            "Веб-дашборд отключён (server.dashboard_enabled=false): "
+            "сервер отдаёт только API"
+        )
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = 1024 * 1024
     app.config["JSON_AS_ASCII"] = False
@@ -301,6 +311,12 @@ def create_app(db_path=None, stale_after_seconds=None,
 
     @app.get("/")
     def dashboard():
+        if not include_dashboard:
+            return Response(
+                "Веб-дашборд отключён (server.dashboard_enabled = false "
+                "или --no-dashboard); доступен только API.",
+                status=404, mimetype="text/plain",
+            )
         try:
             html = dashboard_file.read_text(encoding="utf-8")
         except OSError:
@@ -319,6 +335,8 @@ def create_app(db_path=None, stale_after_seconds=None,
 
     @app.get("/favicon.ico")
     def favicon():
+        if not include_dashboard:
+            return Response(status=404)
         return Response(status=204)
 
     @app.get("/api/health")

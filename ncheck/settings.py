@@ -68,6 +68,11 @@ DEFAULT_CONFIG = {
         # в активах, карточка устройства и отчёты по скану. Требует nmap;
         # переопределяется флагом --enable-ports.
         "auto_scan_ports": False,
+        # Включать ли веб-дашборд («/») вместе с API. False — режим
+        # «только API»: страница дашборда не отдаётся (404), работают
+        # только /api/*. Переопределяется флагом serve --no-dashboard;
+        # переменная окружения: NCHECK_SERVER_DASHBOARD.
+        "dashboard_enabled": True,
         "report_history_limit": 100,
         # Аутентификация /api/* API-ключами RBAC (этап 4.1, R26).
         # False оставляет API открытым (прежняя модель) — только для
@@ -283,6 +288,9 @@ def _apply_env(cfg):
         "NCHECK_SERVER_AUTO_SCAN": (("server", "auto_scan"), _to_bool),
         "NCHECK_SERVER_AUTO_SCAN_PORTS": (
             ("server", "auto_scan_ports"), _to_bool
+        ),
+        "NCHECK_SERVER_DASHBOARD": (
+            ("server", "dashboard_enabled"), _to_bool
         ),
         "NCHECK_SERVER_AUTH_REQUIRED": (("server", "auth_required"), _to_bool),
         "NCHECK_SERVER_AUDIT_RETENTION_DAYS": (
