@@ -37,6 +37,7 @@ AGENT_API_PREFIX = "/api/v1/agents/"
 # журнал аудита и управление токенами регистрации — самые
 # «чувствительные» операции.
 ROLE_BY_PATH_PREFIX = (
+    ("/api/admin/", "admin"),
     ("/api/audit", "admin"),
     ("/api/notifications", "operator"),
     ("/api/reports/", "operator"),
@@ -1354,6 +1355,288 @@ def create_app(db_path=None, stale_after_seconds=None,
         finally:
             conn.close()
         return jsonify({"items": items, "total": len(items)}), 200
+
+    # --- Управленческий API (направление 6.4, PR-A) ----------------------
+    # HTTP-зеркала операций CLI ``ncheck-server`` (одобрение/отклонение
+    # заявок, ротация и отзыв агентов, настройки, API-ключи, целевая
+    # сборка), чтобы их вызывали GUI-клиенты и скрипты через
+    # ``ncheck.apiclient.ApiClient``. Все маршруты требуют роль admin
+    # (префикс в ROLE_BY_PATH_PREFIX); изменяющие операции пишутся в
+    # журнал аудита. Маршруты живут только на основном порту: слушатель
+    # контура агентов (server.agents_port) пропускает лишь
+    # /api/v1/agents/*.
+
+    def _admin_body():
+        """JSON-тело запроса как словарь (пустой, если нет/не JSON)."""
+        data = request.get_json(silent=True)
+        return data if isinstance(data, dict) else {}
+
+    def _interval_defaults():
+        """Значения по умолчанию для эффективной конфигурации агентов."""
+        try:
+            interval = int(agent_report_interval_seconds)
+        except (TypeError, ValueError):
+            return {}
+        return {"report_interval_seconds": interval}
+
+    @app.get("/api/admin/v1/enrollments")
+    def admin_enrollments_list():
+        """Заявки на регистрацию в ожидании (аналог ``agent pending``)."""
+        conn = connect()
+        try:
+            rows = store.list_enroll_requests(conn)
+        finally:
+            conn.close()
+        return jsonify(
+            {"ok": True, "enrollments": rows, "total": len(rows)}
+        ), 200
+
+    @app.post("/api/admin/v1/enrollments/<request_id>/approve")
+    def admin_enrollments_approve(request_id):
+        """Одобрить заявку (аналог ``agent approve <id>``)."""
+        label = str(_admin_body().get("label") or "")
+        conn = connect()
+        try:
+            result = store.approve_enroll_request(
+                conn, request_id.strip(), label=label,
+                actor=_actor_name(), token_ttl_days=agent_token_ttl_days,
+            )
+        except store.EnrollmentError as exc:
+            status = (
+                400 if "Некорректный идентификатор" in str(exc) else 404
+            )
+            return _error(str(exc), status)
+        finally:
+            conn.close()
+        _audit(
+            actor=_actor_name(), action="agent_approve",
+            details=f"{request_id} -> {result['agent_id']}",
+        )
+        logger.info(
+            "Заявка одобрена через API: %s -> агент %s",
+            request_id, result["agent_id"],
+        )
+        return jsonify({"ok": True, **result}), 200
+
+    @app.post("/api/admin/v1/enrollments/<request_id>/reject")
+    def admin_enrollments_reject(request_id):
+        """Отклонить pending-заявку (аналог ``agent reject <id>``)."""
+        conn = connect()
+        try:
+            handled = store.reject_enroll_request(
+                conn, request_id.strip(), actor=_actor_name()
+            )
+        finally:
+            conn.close()
+        if not handled:
+            return _error("Заявка не найдена или уже обработана", 404)
+        _audit(
+            actor=_actor_name(), action="agent_reject",
+            details=request_id,
+        )
+        return jsonify({"ok": True, "request_id": request_id.strip()}), 200
+
+    @app.post("/api/admin/v1/agents/<agent_id>/rotate-token")
+    def admin_agents_rotate_token(agent_id):
+        """Ротация токена агента (аналог ``agent rotate <id>``)."""
+        conn = connect()
+        try:
+            raw_token, rotated_at = store.rotate_agent_token(conn, agent_id)
+        except ValueError as exc:
+            return _error(str(exc), 404)
+        finally:
+            conn.close()
+        _audit(
+            actor=_actor_name(), action="agent_token_rotate",
+            details=agent_id,
+        )
+        return jsonify({
+            "ok": True, "agent_id": agent_id,
+            "token": raw_token, "rotated_at": rotated_at,
+        }), 200
+
+    @app.post("/api/admin/v1/agents/<agent_id>/revoke")
+    def admin_agents_revoke(agent_id):
+        """Отзыв агента (аналог ``agent revoke <id>``)."""
+        conn = connect()
+        try:
+            revoked = store.revoke_agent(conn, agent_id)
+        finally:
+            conn.close()
+        if not revoked:
+            return _error(
+                f"Агент не найден или уже отозван: {agent_id}", 404
+            )
+        _audit(actor=_actor_name(), action="agent_revoke", details=agent_id)
+        return jsonify({"ok": True, "agent_id": agent_id}), 200
+
+    @app.get("/api/admin/v1/settings")
+    def admin_settings_list():
+        """Настройки и эффективная конфигурация области (``config show``).
+
+        Параметр ``agent`` — идентификатор агента; без него область
+        глобальная. Возвращаются строки хранилища и итоговая конфигурация.
+        """
+        agent_arg = (request.args.get("agent") or "").strip()
+        conn = connect()
+        try:
+            rows = store.list_agent_settings(conn, agent_arg or None)
+            effective = store.effective_agent_config(
+                conn, agent_arg, defaults=_interval_defaults()
+            )
+        finally:
+            conn.close()
+        return jsonify({
+            "ok": True,
+            "scope": agent_arg or "(глобально)",
+            "settings": rows,
+            "effective": effective,
+        }), 200
+
+    @app.put("/api/admin/v1/settings")
+    def admin_settings_set():
+        """Сохранить настройку (аналог ``config set <key> <value>``)."""
+        data = _admin_body()
+        key = str(data.get("key") or "").strip()
+        value = data.get("value")
+        agent_arg = str(data.get("agent") or "").strip()
+        if not key:
+            return _error("Не задано поле key", 400)
+        conn = connect()
+        try:
+            record = store.set_agent_setting(
+                conn, agent_arg, key, value, actor=_actor_name()
+            )
+        except ValueError as exc:
+            return _error(str(exc), 400)
+        finally:
+            conn.close()
+        _audit(
+            actor=_actor_name(), action="agent_setting_set",
+            details=(
+                f"{record['key']}={record['value']} "
+                f"scope={record['agent_id'] or '(глобально)'}"
+            ),
+        )
+        return jsonify({"ok": True, "setting": record}), 200
+
+    @app.delete("/api/admin/v1/settings")
+    def admin_settings_unset():
+        """Сбросить настройку области (аналог ``config reset``)."""
+        key = (request.args.get("key") or "").strip()
+        agent_arg = (request.args.get("agent") or "").strip()
+        if not key:
+            return _error("Не задан параметр key", 400)
+        conn = connect()
+        try:
+            removed = store.unset_agent_setting(
+                conn, agent_arg, key, actor=_actor_name()
+            )
+        finally:
+            conn.close()
+        if not removed:
+            return _error(f"Настройка {key} не найдена", 404)
+        _audit(
+            actor=_actor_name(), action="agent_setting_reset",
+            details=f"{key} scope={agent_arg or '(глобально)'}",
+        )
+        return jsonify({
+            "ok": True, "key": key, "scope": agent_arg or "(глобально)",
+        }), 200
+
+    @app.get("/api/admin/v1/keys")
+    def admin_keys_list():
+        """Список API-ключей (аналог ``key list``; хеши никогда не уходят)."""
+        conn = connect()
+        try:
+            keys = auth.list_api_keys(conn)
+        finally:
+            conn.close()
+        return jsonify({"ok": True, "keys": keys, "total": len(keys)}), 200
+
+    @app.post("/api/admin/v1/keys")
+    def admin_keys_create():
+        """Выпуск API-ключа (аналог ``key create``); ключ — один раз."""
+        data = _admin_body()
+        role = str(data.get("role") or "").strip()
+        label = str(data.get("label") or "").strip()
+        ttl_days = data.get("ttl_days")
+        if ttl_days is not None:
+            try:
+                ttl_days = int(ttl_days)
+            except (TypeError, ValueError):
+                return _error("Поле ttl_days должно быть целым числом", 400)
+        conn = connect()
+        try:
+            raw_key, expires_at = auth.create_api_key(
+                conn, role=role, label=label, ttl_days=ttl_days
+            )
+        except auth.AuthError as exc:
+            return _error(str(exc), 400)
+        finally:
+            conn.close()
+        _audit(
+            actor=_actor_name(), action="api_key_create",
+            details=f"role={role} label={label or '—'}",
+        )
+        return jsonify({
+            "ok": True, "key": raw_key, "role": role,
+            "label": label, "expires_at": expires_at,
+        }), 201
+
+    @app.post("/api/admin/v1/keys/<int:key_id>/revoke")
+    def admin_keys_revoke(key_id):
+        """Отзыв API-ключа (аналог ``key revoke <id>``)."""
+        conn = connect()
+        try:
+            revoked = auth.revoke_api_key(conn, key_id)
+        finally:
+            conn.close()
+        if not revoked:
+            return _error(
+                f"Ключ {key_id} не найден или уже отозван", 404
+            )
+        _audit(
+            actor=_actor_name(), action="api_key_revoke",
+            details=f"key_id={key_id}",
+        )
+        return jsonify({"ok": True, "key_id": key_id}), 200
+
+    @app.post("/api/admin/v1/builds/<int:build_id>/promote")
+    def admin_builds_promote(build_id):
+        """Назначить сборку целевой (аналог ``agent build promote``)."""
+        conn = connect()
+        try:
+            build = store.set_target_build(
+                conn, build_id, actor=_actor_name()
+            )
+        except ValueError as exc:
+            return _error(str(exc), 404)
+        finally:
+            conn.close()
+        _audit(
+            actor=_actor_name(), action="agent_build_promote",
+            details=f"build_id={build_id}",
+        )
+        return jsonify({"ok": True, "build": build}), 200
+
+    @app.delete("/api/admin/v1/builds/<int:build_id>")
+    def admin_builds_delete(build_id):
+        """Удалить сборку: файл и запись (аналог ``agent build delete``)."""
+        conn = connect()
+        try:
+            deleted = store.delete_agent_build(
+                conn, build_id, db_path=store_path, actor=_actor_name()
+            )
+        finally:
+            conn.close()
+        if not deleted:
+            return _error(f"Сборка {build_id} не найдена", 404)
+        _audit(
+            actor=_actor_name(), action="agent_build_delete",
+            details=f"build_id={build_id}",
+        )
+        return jsonify({"ok": True, "build_id": build_id}), 200
 
     @app.errorhandler(404)
     def not_found(_exc):

@@ -118,6 +118,19 @@ ncheck-server serve --cert server.pem --key server.key  # встроенный H
 | GET | `/api/v1/agents/builds/download` | токен агента `agnt_` (Bearer) | Целевая сборка агента (zip); 404 — не назначена, 410 — файл удалён |
 | POST | `/api/v1/agents/update-status` | токен агента `agnt_` (Bearer) | Результат обновления: `applied`/`failed`/`rolled_back`/`skipped` |
 | GET | `/api/v1/agent-builds` | API-ключ | Список сборок на сервере (чтение; управление — CLI) |
+| GET | `/api/admin/v1/enrollments` | ключ, **admin** | Заявки на регистрацию в ожидании |
+| POST | `/api/admin/v1/enrollments/<request_id>/approve` | ключ, **admin** | Одобрить заявку (тело `{"label": …}` — имя агента) |
+| POST | `/api/admin/v1/enrollments/<request_id>/reject` | ключ, **admin** | Отклонить pending-заявку |
+| POST | `/api/admin/v1/agents/<agent_id>/rotate-token` | ключ, **admin** | Ротация токена агента (новый — один раз) |
+| POST | `/api/admin/v1/agents/<agent_id>/revoke` | ключ, **admin** | Отозвать агента |
+| GET | `/api/admin/v1/settings` | ключ, **admin** | Настройки и эффективная конфигурация (`?agent=`) |
+| PUT | `/api/admin/v1/settings` | ключ, **admin** | Сохранить настройку (`key`, `value`, необязательно `agent`) |
+| DELETE | `/api/admin/v1/settings` | ключ, **admin** | Сбросить настройку (`?key=…&agent=…`) |
+| GET | `/api/admin/v1/keys` | ключ, **admin** | Список API-ключей |
+| POST | `/api/admin/v1/keys` | ключ, **admin** | Выпустить API-ключ (сырой ключ — один раз) |
+| POST | `/api/admin/v1/keys/<key_id>/revoke` | ключ, **admin** | Отозвать API-ключ |
+| POST | `/api/admin/v1/builds/<build_id>/promote` | ключ, **admin** | Назначить сборку целевой |
+| DELETE | `/api/admin/v1/builds/<build_id>` | ключ, **admin** | Удалить сборку (файл и запись) |
 
 При `server.auth_required = true` все эндпоинты, кроме `/api/health` и `/api/v1/agents/*`, требуют API-ключ: запрос без ключа получает **401**, с ключом недостаточной роли — **403** (см. «Коды ошибок»).
 
@@ -416,12 +429,90 @@ curl -s -X POST http://127.0.0.1:8080/api/v1/agents/update-status \
 ### `GET /api/v1/agent-builds`
 
 Список сборок агентов на сервере (направление 6.3). Чтение доступно
-любому аутентифицированному API-ключу; загрузка сборок и назначение
-целевой — CLI `ncheck-server agent build ...` (HTTP-загрузка появится
-вместе с клиентом-администратором, направление 6.4).
+любому аутентифицированному API-ключу. Назначение целевой сборки и
+удаление доступны и по HTTP (`/api/admin/v1/builds/*`, направление
+6.4); загрузка архива по-прежнему только через CLI
+`ncheck-server agent build upload ...`.
 
 - Аутентификация: любой API-ключ (в том числе роль viewer).
 - **200**: `{"items": [{id, version, filename, sha256, size_bytes, notes, is_target, uploaded_at}, ...], "total": N}` — новые сверху.
+
+## Управленческий API `/api/admin/v1/*` (направление 6.4)
+
+HTTP-зеркала операций CLI `ncheck-server`: одобрение заявок на
+регистрацию агентов, ротация и отзыв их токенов, настройки области
+(интервал отчётов, автообновление), выпуск и отзыв API-ключей,
+назначение и удаление целевых сборок. Общие правила:
+
+- роль **admin** (префикс `/api/admin/` в таблице ролей); при
+  `server.auth_required = false` аутентификация отключена целиком;
+- все изменяющие операции пишутся в журнал аудита (`_audit`);
+- маршруты существуют только на основном порту: слушатель контура
+  агентов (`server.agents_port`) пропускает лишь `/api/v1/agents/*`;
+- ответы успеха — `{"ok": true, …}`, ошибки — `{"ok": false, "error": …}`
+  с кодом 400/401/403/404 как обычно.
+
+Для скриптов и GUI-клиентов есть переиспользуемый клиент
+`ncheck.apiclient.ApiClient(base_url, api_key)` — методы повторяют
+эндпоинты один в один, ошибки поднимаются как `ApiClientError` с кодом
+состояния и сообщением сервера:
+
+```python
+from ncheck.apiclient import ApiClient
+
+api = ApiClient("http://127.0.0.1:8080", api_key="<ключ роли admin>")
+for row in api.list_enrollments()["enrollments"]:
+    result = api.approve_enrollment(row["request_id"], label="Офис")
+    print(result["agent_id"], result["hostname"])
+api.set_setting("report_interval_seconds", "120")
+raw_key = api.create_key("operator", label="ci-bot")["key"]  # один раз
+```
+
+### Заявки на регистрацию
+
+- `GET /api/admin/v1/enrollments` — pending-заявки:
+  `{"enrollments": [{request_id, hostname, os_info, remote_ip, created_at, expires_at}, …]}`.
+- `POST …/<request_id>/approve` — тело `{"label": "…"}` (необязательно):
+  метка становится именем агента; без метки — имя из заявки. Ответ
+  `{"agent_id": "agt_…", "request_id": …, "hostname": …}`. Токен агент
+  получает сам при следующем опросе состояния заявки. Повторное
+  одобрение — **404**.
+- `POST …/<request_id>/reject` — отклонение; повторное — **404**.
+
+### Агенты
+
+- `POST /api/admin/v1/agents/<agent_id>/rotate-token` — новый токен
+  `agnt_…` возвращается ровно один раз (`token`, `rotated_at`); старый
+ сразу недействителен. Неизвестный агент — **404**.
+- `POST /api/admin/v1/agents/<agent_id>/revoke` — отзыв; повторный
+  отзыв — **404**.
+
+### Настройки
+
+- `GET /api/admin/v1/settings?agent=<id>` — `settings` (строки
+  хранилища) и `effective` (итоговая конфигурация области; без
+  параметра — глобальная область). Допустимые ключи:
+  `report_interval_seconds`, `auto_update`.
+- `PUT /api/admin/v1/settings` — тело `{"key", "value", "agent"?}`;
+  невалидный ключ или значение — **400**, неизвестный агент — **400**.
+- `DELETE /api/admin/v1/settings?key=…&agent=…` — сброс к глобальной
+  настройке/значению конфигурации; не найдено — **404**.
+
+### API-ключи
+
+- `GET /api/admin/v1/keys` — список (хеши никогда не возвращаются).
+- `POST /api/admin/v1/keys` — тело `{"role": "viewer|operator|admin",
+  "label", "ttl_days"?}`; ответ **201** с сырым ключом (один раз) и
+  `expires_at`. Неизвестная роль / нецелый `ttl_days` — **400**.
+- `POST /api/admin/v1/keys/<key_id>/revoke` — отзыв; повторный — **404**.
+
+### Сборки
+
+- `POST /api/admin/v1/builds/<build_id>/promote` — назначить целевой;
+  неизвестная сборка — **404**.
+- `DELETE /api/admin/v1/builds/<build_id>` — удалить файл и запись;
+  не найдена — **404**. Загрузка новых сборок по HTTP пока не
+  реализована (CLI `ncheck-server agent build upload ...`).
 
 ## Примеры curl
 
