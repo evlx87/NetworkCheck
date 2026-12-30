@@ -106,6 +106,9 @@ def build_parser():
     serve.add_argument("--port", type=int, default=settings.get("server.port"))
     serve.add_argument("--no-scheduler", action="store_true",
                        help="Не запускать фоновый сетевой скан")
+    serve.add_argument("--enable-ports", action="store_true",
+                       help="Сканировать открытые порты в фоновом скане "
+                            "(переопределяет server.auto_scan_ports)")
     serve.add_argument("--cert", help="PEM-сертификат для встроенного HTTPS")
     serve.add_argument("--key", help="Приватный ключ для встроенного HTTPS")
 
@@ -121,6 +124,10 @@ def build_parser():
         "--interval", type=int, default=None,
         help="Интервал сканирования в секундах (по умолчанию — "
              "server.scan_interval_seconds)")
+    scheduler.add_argument(
+        "--enable-ports", action="store_true",
+        help="Сканировать открытые порты в сканах планировщика "
+             "(переопределяет server.auto_scan_ports)")
 
     scan = sub.add_parser("scan-once", help="Выполнить один сетевой скан и выйти")
     scan.add_argument(
@@ -418,7 +425,11 @@ def main(argv=None):
                 "быть больше нуля")
         scheduler = NetworkScanScheduler(
             interval_seconds=interval,
-            scan_func=lambda: run_network_scans(db_path=db_path),
+            scan_func=lambda: run_network_scans(
+                db_path=db_path,
+                enable_ports=(args.enable_ports
+                              or bool(settings.get("server.auto_scan_ports"))),
+            ),
             run_immediately=True,
             name="networkcheck-scheduler",
             db_path=db_path,
@@ -472,7 +483,9 @@ def main(argv=None):
             scheduler = NetworkScanScheduler(
                 interval_seconds=settings.get("server.scan_interval_seconds"),
                 scan_func=lambda: run_network_scans(
-                    db_path=settings.get("storage.database")
+                    db_path=settings.get("storage.database"),
+                    enable_ports=(args.enable_ports
+                                  or bool(settings.get("server.auto_scan_ports"))),
                 ),
                 run_immediately=True,
                 db_path=settings.get("storage.database"),

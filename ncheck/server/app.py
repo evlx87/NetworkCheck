@@ -397,6 +397,7 @@ def create_app(db_path=None, stale_after_seconds=None,
             except ValueError as exc:
                 return _error(str(exc), 400)
             query = (request.args.get("q") or "")[:200]
+            has_ports_raw = (request.args.get("has_ports") or "").strip().lower()
             try:
                 items, total = store.query_devices(
                     conn,
@@ -411,6 +412,8 @@ def create_app(db_path=None, stale_after_seconds=None,
                     availability_days=(
                         request.args.get("availability_days") or None
                     ),
+                    has_ports=(has_ports_raw in ("1", "true", "yes", "on")),
+                    port=request.args.get("port") or None,
                 )
             except ValueError as exc:
                 return _error(str(exc), 400)
@@ -663,13 +666,15 @@ def create_app(db_path=None, stale_after_seconds=None,
     def export_devices():
         """Устройства и активы с фильтрами /api/devices: CSV/JSON/XLSX.
 
-        Фильтры status/q/sort/availability_below/availability_days — те же,
-        что у /api/devices; неизвестное поле sort или некорректная
-        доступность дают 400. Выгрузка без пагинации (limit=None).
+        Фильтры status/q/sort/availability_below/availability_days/
+        has_ports/port — те же, что у /api/devices; неизвестное поле sort
+        или некорректная доступность дают 400. Выгрузка без пагинации
+        (limit=None).
         """
         conn = connect()
         try:
             query = (request.args.get("q") or "")[:200]
+            has_ports_raw = (request.args.get("has_ports") or "").strip().lower()
             try:
                 items, _total = store.query_devices(
                     conn,
@@ -683,9 +688,16 @@ def create_app(db_path=None, stale_after_seconds=None,
                     availability_days=(
                         request.args.get("availability_days") or None
                     ),
+                    has_ports=(has_ports_raw in ("1", "true", "yes", "on")),
+                    port=request.args.get("port") or None,
                 )
             except ValueError as exc:
                 return _error(str(exc), 400)
+            # Колонка «Открытые порты» выгрузки — компактная строка (как в
+            # отчёте по скану: «80(http), 443(https)»).
+            from ncheck.discovery import format_ports
+            for item in items:
+                item["open_ports"] = format_ports(item.get("open_ports"))
             return _export_response(
                 items, reports.EXPORT_DEVICE_COLUMNS, "devices"
             )

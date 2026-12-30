@@ -1001,6 +1001,7 @@ EXPORT_DEVICE_COLUMNS = (
     ("device_type", "Тип устройства"),
     ("model", "Модель"),
     ("os", "ОС"),
+    ("open_ports", "Открытые порты"),
     ("status", "Статус"),
     ("confidence", "Уверенность"),
     ("first_seen", "Первый раз"),

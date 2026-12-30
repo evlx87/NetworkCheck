@@ -12,7 +12,7 @@ const AVAILABILITY_PROBLEM_PCT = 90;
 const state = {
   tab: 'devices',
   busy: false,
-  devices: { items: [], total: 0, limit: 100, offset: 0, q: '', status: '', sort: '', group: '', problem: false },
+  devices: { items: [], total: 0, limit: 100, offset: 0, q: '', status: '', sort: '', group: '', problem: false, hasPorts: false },
   scans: { items: [], total: 0, limit: 20, offset: 0 },
   events: { items: [], total: 0, limit: 50, offset: 0, type: '', state: '' },
   agents: { items: [], total: 0, limit: 100, offset: 0, status: '' },
@@ -89,6 +89,24 @@ function availabilityCell(device) {
   const node = el('span', 'badge ' + kind, pct.toFixed(1) + '%');
   node.title = 'Онлайн в ' + formatNumber(device.availability_scans || 0) + ' сканах за 30 дней';
   return node;
+}
+// Ячейка открытых портов в списке активов (ступень 1): до трёх бейджей
+// «порт · сервис», остальные — счётчиком; полный список в подсказке.
+function portsCell(device) {
+  const ports = device.open_ports || [];
+  if (!ports.length) return el('div', 'small', '—');
+  const wrap = el('div', 'ports-cell');
+  wrap.title = ports
+    .map((p) => p.port + (p.service ? ' (' + p.service + ')' : ''))
+    .join(', ');
+  ports.slice(0, 3).forEach((p) => {
+    wrap.appendChild(el('span', 'badge info',
+      p.port + (p.service ? ' · ' + p.service : '')));
+  });
+  if (ports.length > 3) {
+    wrap.appendChild(el('span', 'small', '+' + (ports.length - 3)));
+  }
+  return wrap;
 }
 function badge(status) {
   const info = statusInfo(status);
@@ -259,6 +277,7 @@ async function loadTab(tabKey) {
       if (state.devices.status) params.set('status', state.devices.status);
       if (state.devices.sort) params.set('sort', state.devices.sort);
       if (state.devices.problem) params.set('availability_below', String(AVAILABILITY_PROBLEM_PCT));
+      if (state.devices.hasPorts) params.set('has_ports', '1');
       const data = await getJSON('/api/devices?' + params.toString());
       state.devices.items = data.items || [];
       state.devices.total = data.total || 0;
@@ -472,7 +491,7 @@ function renderDevices() {
   renderPager('devices-pager', 'devices');
   const rows = state.devices.items;
   if (!rows.length) {
-    const tr = el('tr'); const cell = td(state.devices.total ? 'Ничего не найдено по запросу' : 'В базе пока нет устройств. Запустите сетевое сканирование или зарегистрируйте агента.', 'empty'); cell.colSpan = 11; tr.appendChild(cell); body.appendChild(tr); return;
+    const tr = el('tr'); const cell = td(state.devices.total ? 'Ничего не найдено по запросу' : 'В базе пока нет устройств. Запустите сетевое сканирование или зарегистрируйте агента.', 'empty'); cell.colSpan = 12; tr.appendChild(cell); body.appendChild(tr); return;
   }
   let lastGroup = null;
   rows.forEach((device) => {
@@ -482,7 +501,7 @@ function renderDevices() {
         lastGroup = group;
         const groupRow = el('tr', 'group-row');
         const groupCell = td(group, '');
-        groupCell.colSpan = 11;
+        groupCell.colSpan = 12;
         groupRow.appendChild(groupCell);
         body.appendChild(groupRow);
       }
@@ -497,6 +516,7 @@ function renderDevices() {
     const vendor = device.manufacturer || '—';
     tr.appendChild(td(lines(vendor, device.model || '', false)));
     tr.appendChild(td(el('div', '', device.os || '—')));
+    tr.appendChild(td(portsCell(device)));
     tr.appendChild(td(el('div', 'mono', device.mac || '—')));
     tr.appendChild(td(el('div', '', formatTime(device.last_seen))));
     tr.appendChild(td(availabilityCell(device)));
@@ -657,7 +677,7 @@ function renderFreeIps() {
 // --- Сравнение сканов (направление развития дашборда) ------------------------
 const COMPARE_FIELD_NAMES = {
   status: 'Статус', hostname: 'Имя хоста', macs: 'MAC-адреса',
-  manufacturer: 'Производитель', model: 'Модель', os: 'ОС',
+  ports: 'Порты', manufacturer: 'Производитель', model: 'Модель', os: 'ОС',
   device_type: 'Тип устройства',
 };
 const SCAN_STATUS_RU = {
@@ -741,10 +761,11 @@ function renderCompareList(containerId, title, items, withChanges) {
       const frag = document.createDocumentFragment();
       (item.changes || []).forEach((change) => {
         const name = COMPARE_FIELD_NAMES[change.field] || change.field;
-        const from = change.field === 'macs'
+        const isList = change.field === 'macs' || change.field === 'ports';
+        const from = isList
           ? (change.from || []).join(', ') || '—'
           : (change.from || '—');
-        const to = change.field === 'macs'
+        const to = isList
           ? (change.to || []).join(', ') || '—'
           : (change.to || '—');
         frag.appendChild(el('div', 'small', name + ': ' + from + ' → ' + to));
@@ -1444,6 +1465,7 @@ async function openDeviceDialog(device) {
   ];
   items.forEach((item) => details.appendChild(detail(item[0], item[1], item[2])));
 
+  const portsBox = $('device-ports'); clear(portsBox);
   const availabilityBox = $('device-availability'); clear(availabilityBox);
   const changesBox = $('device-changes'); clear(changesBox);
   const changeLogBox = $('device-change-log'); clear(changeLogBox);
@@ -1452,11 +1474,12 @@ async function openDeviceDialog(device) {
 
   if (STATIC_MODE) {
     const note = 'История, изменения, метрика доступности и события доступны в живом режиме дашборда (API сервера).';
-    [availabilityBox, changesBox, changeLogBox, historyBox, eventsBox].forEach((box) => box.appendChild(el('div', 'small', note)));
+    [portsBox, availabilityBox, changesBox, changeLogBox, historyBox, eventsBox].forEach((box) => box.appendChild(el('div', 'small', note)));
   } else {
     changesBox.appendChild(el('div', 'small', 'Загрузка…'));
     try {
       const data = await getJSON('/api/devices/' + device.id);
+      renderDevicePorts(portsBox, device, data);
       renderDeviceAvailability(availabilityBox, data);
       renderDeviceChanges(changesBox, data);
       renderDeviceChangeLog(changeLogBox, data);
@@ -1469,6 +1492,36 @@ async function openDeviceDialog(device) {
   const dialog = $('device-dialog');
   if (typeof dialog.showModal === 'function') dialog.showModal();
   else dialog.setAttribute('open', '');
+}
+// Открытые порты в карточке (ступень 1): текущий список портов и история
+// по сканам (какие порты были у устройства на каждом скане).
+function renderDevicePorts(box, device, data) {
+  clear(box);
+  const current = device.open_ports || [];
+  if (!current.length) {
+    box.appendChild(el('div', 'small', 'Открытых портов не найдено. '
+      + 'Порты собирает скан с --enable-ports или server.auto_scan_ports = true.'));
+  } else {
+    current.forEach((p) => {
+      const row = el('div', 'dialog-row');
+      row.appendChild(el('span', 'strong mono', String(p.port)));
+      row.appendChild(el('span', 'small', p.service || ''));
+      box.appendChild(row);
+    });
+  }
+  const history = (data && data.history) || [];
+  const withPorts = history.filter((h) => (h.ports || []).length);
+  if (withPorts.length) {
+    box.appendChild(el('div', 'small', 'История портов по сканам:'));
+    withPorts.slice(0, 10).forEach((h) => {
+      const row = el('div', 'dialog-row');
+      row.appendChild(el('span', 'small',
+        formatTime(h.started_at || h.finished_at)));
+      row.appendChild(el('span', 'mono small',
+        (h.ports || []).map((p) => p.port).join(', ')));
+      box.appendChild(row);
+    });
+  }
 }
 // Метрика доступности в карточке (п. 2.2): сводка + полоса точек
 // «один скан — одна точка» (зелёная — устройство в сети, красная — нет).
@@ -1695,6 +1748,14 @@ function bindControls() {
     const btn = $('device-problem-btn');
     btn.textContent = state.devices.problem ? 'Проблемные ✓' : 'Проблемные';
     btn.setAttribute('aria-pressed', state.devices.problem ? 'true' : 'false');
+    state.devices.offset = 0;
+    loadTab('devices');
+  });
+  $('device-ports-btn').addEventListener('click', () => {
+    state.devices.hasPorts = !state.devices.hasPorts;
+    const btn = $('device-ports-btn');
+    btn.textContent = state.devices.hasPorts ? 'С портами ✓' : 'С портами';
+    btn.setAttribute('aria-pressed', state.devices.hasPorts ? 'true' : 'false');
     state.devices.offset = 0;
     loadTab('devices');
   });

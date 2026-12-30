@@ -299,6 +299,9 @@
   .avail-dot { width: 12px; height: 12px; border-radius: 3px; display: inline-block; flex: none; }
   .avail-dot.online { background: var(--ok); }
   .avail-dot.offline { background: var(--danger); }
+  /* Ячейка портов в списке активов (ступень 1): бейджи в строку с переносом. */
+  .ports-cell { display: flex; gap: 4px; flex-wrap: wrap; align-items: center; }
+  .ports-cell .small { margin-top: 0; }
   @media (max-width: 1150px) { .kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
   @media (max-width: 700px) {
     .shell { padding: 18px 14px 36px; }
