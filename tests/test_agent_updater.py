@@ -182,6 +182,55 @@ class TestPlanUpdate:
             last_attempt=other) is not None
 
 
+# ---------- push-триггер: force в plan_update (6.4 фаза 2) ----------
+class TestPlanUpdateForce:
+    def test_force_bypasses_version_and_auto_update(self):
+        # Та же версия, что локальная, и auto_update выключен —
+        # force всё равно готовит задачу обновления.
+        cfg = dict(CONFIG_NEWER, auto_update=False)
+        task = updater.plan_update(cfg, current_version="9.9.9",
+                                   force=True)
+        assert task is not None
+        assert task["version"] == "9.9.9"
+
+    def test_force_bypasses_cooldown(self):
+        recent = {"version": "9.9.9", "at": time.time() - 5}
+        task = updater.plan_update(
+            CONFIG_NEWER, current_version="2.2.1",
+            last_attempt=recent, force=True)
+        assert task is not None
+
+    def test_force_requires_build_block(self):
+        assert updater.plan_update(None, force=True) is None
+        assert updater.plan_update(
+            {"auto_update": True}, current_version="2.2.1",
+            force=True) is None
+
+    def test_force_respects_pending(self):
+        assert updater.plan_update(
+            CONFIG_NEWER, current_version="2.2.1",
+            pending_dirs=["9.9.9"], force=True) is None
+
+    def test_force_requires_sha256(self):
+        # Целостность важнее сравнения версий: без SHA256 force не срабатывает,
+        # а нестандартная версия (force её не сравнивает) допустима.
+        cfg = {"auto_update": True,
+               "build": dict(CONFIG_NEWER["build"], sha256="")}
+        assert updater.plan_update(cfg, force=True) is None
+        cfg = {"auto_update": True,
+               "build": dict(CONFIG_NEWER["build"], version="beta")}
+        task = updater.plan_update(cfg, force=True)
+        assert task is not None and task["version"] == "beta"
+
+    def test_force_flag_from_server_config(self):
+        # process_server_update передаёт force из конфига сервера;
+        # plan_update сам читает только build/auto_update, поэтому
+        # проверка связки — что force_update в конфиге не мешает.
+        cfg = dict(CONFIG_NEWER, force_update=True)
+        task = updater.plan_update(cfg, current_version="2.2.1")
+        assert task is not None
+
+
 # ---------- staging: скачивание, сумма, распаковка ----------
 class TestStageUpdate:
     def test_happy_path(self, tmp_path):

@@ -113,6 +113,151 @@ def target_build(env):
     return build
 
 
+# ---------- push-триггер обновления (направление 6.4, фаза 2) ----------
+
+def _admin_headers(env):
+    return {"Authorization": f"Bearer {env['admin']}"}
+
+
+class TestForceUpdateTrigger:
+    def _config(self, env):
+        client = _Bearer(env["app"].test_client(), env["agent_token"])
+        return client.get("/api/v1/agents/config").get_json()["config"]
+
+    def test_config_force_update_default_false(self, env):
+        assert self._config(env)["force_update"] is False
+
+    def test_trigger_sets_flag_visible_in_config(self, env, target_build):
+        resp = env["app"].test_client().post(
+            f"/api/admin/v1/agents/{env['agent_id']}/trigger-update",
+            headers=_admin_headers(env),
+        )
+        assert resp.status_code == 200
+        body = resp.get_json()
+        assert body["ok"] is True
+        assert body["setting"]["key"] == "force_update"
+        assert self._config(env)["force_update"] is True
+
+    def test_update_status_clears_flag(self, env, target_build):
+        env["app"].test_client().post(
+            f"/api/admin/v1/agents/{env['agent_id']}/trigger-update",
+            headers=_admin_headers(env),
+        )
+        agent = _Bearer(env["app"].test_client(), env["agent_token"])
+        resp = agent.post(
+            "/api/v1/agents/update-status",
+            data=json.dumps({"status": "applied", "detail": "тест"}),
+            content_type="application/json",
+        )
+        assert resp.status_code == 200
+        assert self._config(env)["force_update"] is False
+
+    def test_trigger_unknown_agent_is_404(self, env):
+        resp = env["app"].test_client().post(
+            "/api/admin/v1/agents/agt_nope/trigger-update",
+            headers=_admin_headers(env),
+        )
+        assert resp.status_code == 404
+
+    def test_trigger_forbids_viewer(self, env):
+        resp = env["app"].test_client().post(
+            f"/api/admin/v1/agents/{env['agent_id']}/trigger-update",
+            headers={"Authorization": f"Bearer {env['viewer']}"},
+        )
+        assert resp.status_code == 403
+
+    def test_trigger_requires_auth(self, env):
+        resp = env["app"].test_client().post(
+            f"/api/admin/v1/agents/{env['agent_id']}/trigger-update",
+        )
+        assert resp.status_code == 401
+
+
+class TestBuildUploadHTTP:
+    """Загрузка сборок по HTTP: POST /api/admin/v1/builds (6.4 фаза 2)."""
+
+    def _post(self, env, *, version="3.3.3", raw=None,
+              filename="build.zip", promote=None, notes=None,
+              headers=None):
+        data = {}
+        if version is not None:
+            data["version"] = version
+        if promote is not None:
+            data["promote"] = promote
+        if notes is not None:
+            data["notes"] = notes
+        if raw is not None:
+            data["file"] = (io.BytesIO(raw), filename)
+        return env["app"].test_client().post(
+            "/api/admin/v1/builds", data=data,
+            content_type="multipart/form-data",
+            headers=headers or _admin_headers(env),
+        )
+
+    def test_upload_happy_path(self, env):
+        raw = _zip_bytes()
+        resp = self._post(env, raw=raw, notes="из GUI")
+        assert resp.status_code == 200
+        build = resp.get_json()["build"]
+        assert build["version"] == "3.3.3"
+        assert build["filename"] == "build.zip"
+        assert build["notes"] == "из GUI"
+        assert build["sha256"] == hashlib.sha256(raw).hexdigest()
+        path = os.path.join(
+            store.builds_dir(env["db_path"]), f"build-{build['id']}.zip"
+        )
+        assert os.path.isfile(path)
+        conn = store.get_server_connection(env["db_path"])
+        try:
+            items = store.list_agent_builds(conn)
+        finally:
+            conn.close()
+        assert any(b["version"] == "3.3.3" for b in items)
+
+    def test_upload_promote_sets_target(self, env):
+        resp = self._post(env, raw=_zip_bytes(), version="4.4.4",
+                          promote="true")
+        assert resp.status_code == 200
+        conn = store.get_server_connection(env["db_path"])
+        try:
+            target = store.get_target_build(conn)
+        finally:
+            conn.close()
+        assert target["version"] == "4.4.4"
+
+    def test_upload_missing_file_is_400(self, env):
+        assert self._post(env, raw=None).status_code == 400
+
+    def test_upload_missing_version_is_400(self, env):
+        resp = self._post(env, raw=_zip_bytes(), version=None)
+        assert resp.status_code == 400
+
+    def test_upload_not_zip_is_400(self, env):
+        resp = self._post(env, raw="обычные байты".encode("utf-8"))
+        assert resp.status_code == 400
+
+    def test_upload_duplicate_version_is_400(self, env, target_build):
+        resp = self._post(env, raw=_zip_bytes(), version="2.2.2")
+        assert resp.status_code == 400
+        assert "уже существует" in resp.get_json()["error"]
+
+    def test_upload_forbids_viewer(self, env):
+        resp = self._post(
+            env, raw=_zip_bytes(),
+            headers={"Authorization": f"Bearer {env['viewer']}"},
+        )
+        assert resp.status_code == 403
+
+    def test_upload_requires_auth(self, env):
+        resp = env["app"].test_client().post(
+            "/api/admin/v1/builds",
+            data={"version": "1.0.0",
+                  "file": (io.BytesIO(_zip_bytes()), "b.zip")},
+            content_type="multipart/form-data",
+        )
+        assert resp.status_code == 401
+
+
 # ---------- GET /api/v1/agents/config ----------
 class TestConfigEndpoint:
     def test_build_null_and_auto_update_default(self, env):

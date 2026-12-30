@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import secrets
+import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -144,7 +145,9 @@ def create_app(db_path=None, stale_after_seconds=None,
             "сервер отдаёт только API"
         )
     app = Flask(__name__)
-    app.config["MAX_CONTENT_LENGTH"] = 1024 * 1024
+    # 64 МиБ — предел тела запроса: загрузка сборок агента по HTTP
+    # (направление 6.4, фаза 2); отчёты и JSON-запросы остаются малыми.
+    app.config["MAX_CONTENT_LENGTH"] = 64 * 1024 * 1024
     app.config["JSON_AS_ASCII"] = False
 
     store_path = str(db_path or settings.get("storage.database"))
@@ -1183,8 +1186,10 @@ def create_app(db_path=None, stale_after_seconds=None,
         Агент опрашивает endpoint каждый цикл и применяет интервал
         отчётов на лету (client.run_agent). 200: ``{"ok": true,
         "config": {"report_interval_seconds": N, "auto_update": bool,
-        "build": {...}|null}}`` (направление 6.3: целевая сборка для
-        обновления и признак разрешённых автообновлений); 401 — токен
+        "force_update": bool, "build": {...}|null}}`` (направление 6.3:
+        целевая сборка для обновления и признак разрешённых
+        автообновлений; force_update — push-триггер обновления,
+        направление 6.4 фаза 2); 401 — токен
         агента отсутствует, неизвестен, отозван или истёк.
         """
         token = _bearer_token()
@@ -1216,6 +1221,7 @@ def create_app(db_path=None, stale_after_seconds=None,
                         agent_report_interval_seconds
                     ),
                     "auto_update": True,
+                    "force_update": False,
                 },
             )
             target = store.get_target_build(conn)
@@ -1329,6 +1335,11 @@ def create_app(db_path=None, stale_after_seconds=None,
                 agent["id"],
                 data.get("status"),
                 detail=data.get("detail") or "",
+            )
+            # Push-триггер израсходован: агент отчитался о результате
+            # обновления (направление 6.4, фаза 2).
+            store.clear_agent_update_trigger(
+                conn, agent["agent_id"], actor="agent"
             )
         except ValueError as exc:
             return _error(str(exc), 400)
@@ -1470,6 +1481,37 @@ def create_app(db_path=None, stale_after_seconds=None,
         _audit(actor=_actor_name(), action="agent_revoke", details=agent_id)
         return jsonify({"ok": True, "agent_id": agent_id}), 200
 
+    @app.post("/api/admin/v1/agents/<agent_id>/trigger-update")
+    def admin_agents_trigger_update(agent_id):
+        """Push-триггер: срочное обновление до целевой сборки.
+
+        Устанавливает агентскую настройку ``force_update=true``; агент
+        получит её при следующем опросе конфигурации и подготовит
+        обновление, минуя сравнение версий и кулдаун. Флаг снимается,
+        когда агент отчитается о результате (POST
+        /api/v1/agents/update-status). 404 — агент не найден.
+        """
+        conn = connect()
+        try:
+            setting = store.trigger_agent_update(
+                conn, agent_id.strip(), actor=_actor_name()
+            )
+        except ValueError as exc:
+            return _error(str(exc), 404)
+        finally:
+            conn.close()
+        _audit(
+            actor=_actor_name(), action="agent_update_trigger",
+            details=agent_id,
+        )
+        logger.info(
+            "Push-триггер обновления выдан через API: agent_id=%s",
+            agent_id,
+        )
+        return jsonify({
+            "ok": True, "agent_id": agent_id, "setting": setting,
+        }), 200
+
     @app.get("/api/admin/v1/settings")
     def admin_settings_list():
         """Настройки и эффективная конфигурация области (``config show``).
@@ -1602,6 +1644,66 @@ def create_app(db_path=None, stale_after_seconds=None,
         )
         return jsonify({"ok": True, "key_id": key_id}), 200
 
+    @app.post("/api/admin/v1/builds")
+    def admin_builds_upload():
+        """Загрузка сборки агента по HTTP (направление 6.4, фаза 2).
+
+        ``multipart/form-data``: поле ``file`` — zip-архив, поля
+        ``version`` (обязательное), ``notes``, ``promote`` ("true" —
+        сразу назначить целевой сборкой). Архив сохраняется во
+        временный файл и регистрируется через ``store.add_agent_build``
+        (SHA256 и размер считает сервер). 400 — нет файла, нет версии,
+        не ZIP или дубликат версии; 413 — тело больше лимита.
+        """
+        upload = request.files.get("file")
+        if upload is None or not (upload.filename or "").strip():
+            return _error("Поле 'file' с zip-архивом обязательно", 400)
+        version = str(request.form.get("version") or "").strip()
+        if not version:
+            return _error("Поле 'version' обязательно", 400)
+        notes = str(request.form.get("notes") or "")
+        promote = str(request.form.get("promote") or "").lower() in (
+            "true", "1", "yes", "on"
+        )
+        safe_name = os.path.basename(str(upload.filename or "build.zip"))
+        tmp_dir = tempfile.mkdtemp(prefix="ncheck-build-")
+        tmp_path = os.path.join(tmp_dir, safe_name)
+        try:
+            upload.save(tmp_path)
+            conn = connect()
+            try:
+                build = store.add_agent_build(
+                    conn, store_path, tmp_path, version,
+                    notes=notes, actor=_actor_name(),
+                )
+                if promote:
+                    build = store.set_target_build(
+                        conn, build["id"], actor=_actor_name()
+                    )
+            finally:
+                conn.close()
+        except ValueError as exc:
+            return _error(str(exc), 400)
+        except OSError as exc:
+            logger.error("Не удалось сохранить загруженную сборку: %s", exc)
+            return _error("Не удалось сохранить файл сборки", 500)
+        finally:
+            try:
+                os.remove(tmp_path)
+                os.rmdir(tmp_dir)
+            except OSError:
+                pass
+        _audit(
+            actor=_actor_name(), action="agent_build_upload_http",
+            details=(f"id={build['id']} version={build['version']} "
+                     f"promote={promote}"),
+        )
+        logger.info(
+            "Сборка загружена через API: версия=%s, id=%d",
+            build["version"], build["id"],
+        )
+        return jsonify({"ok": True, "build": build}), 200
+
     @app.post("/api/admin/v1/builds/<int:build_id>/promote")
     def admin_builds_promote(build_id):
         """Назначить сборку целевой (аналог ``agent build promote``)."""
@@ -1653,6 +1755,6 @@ def create_app(db_path=None, stale_after_seconds=None,
 
     @app.errorhandler(413)
     def too_large(_exc):
-        return _error("Отчёт слишком большой (лимит 1 МБ)", 413)
+        return _error("Запрос слишком большой (лимит 64 МБ)", 413)
 
     return app

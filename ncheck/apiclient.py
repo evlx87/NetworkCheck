@@ -24,6 +24,8 @@
 """
 
 import logging
+import os
+import re
 
 import requests
 
@@ -43,6 +45,21 @@ class ApiClientError(RuntimeError):
         super().__init__(message)
         self.status_code = status_code
         self.payload = payload
+
+
+def _error_message(response, payload=None):
+    """Сообщение об ошибке: из JSON-тела ``error`` либо начало тела."""
+    if payload is None:
+        try:
+            payload = response.json()
+        except ValueError:
+            payload = None
+    message = ""
+    if isinstance(payload, dict):
+        message = str(payload.get("error") or "")
+    if not message:
+        message = (response.text or "")[:200] or "пустой ответ сервера"
+    return message
 
 
 class ApiClient:
@@ -76,13 +93,14 @@ class ApiClient:
             headers["Authorization"] = f"Bearer {self.api_key}"
         return headers
 
-    def _request(self, method, path, json_body=None, params=None):
+    def _request(self, method, path, json_body=None, params=None,
+                 data=None, files=None):
         """Один запрос к API; возвращает распарсенный JSON-ответ."""
         url = self.base_url + path
         try:
             response = self._session.request(
-                method, url, json=json_body, params=params,
-                headers=self._headers(), timeout=self.timeout,
+                method, url, json=json_body, params=params, data=data,
+                files=files, headers=self._headers(), timeout=self.timeout,
             )
         except requests.RequestException as exc:
             logger.warning("Сетевая ошибка запроса %s %s: %s", method, url, exc)
@@ -162,6 +180,16 @@ class ApiClient:
             "POST", f"/api/admin/v1/agents/{agent_id}/revoke"
         )
 
+    def trigger_agent_update(self, agent_id):
+        """Push-триггер: срочное обновление до целевой сборки.
+
+        Устанавливает агентскую настройку ``force_update``; флаг
+        израсходуется, когда агент отчитается о результате обновления.
+        """
+        return self._request(
+            "POST", f"/api/admin/v1/agents/{agent_id}/trigger-update"
+        )
+
     # --- настройки агентов (интервалы и пр.) -----------------------------------
 
     def list_settings(self, agent=None):
@@ -218,3 +246,77 @@ class ApiClient:
         return self._request(
             "DELETE", f"/api/admin/v1/builds/{int(build_id)}"
         )
+
+    def upload_build(self, source_path, version, notes="", promote=False):
+        """Загрузка сборки агента по HTTP (multipart/form-data).
+
+        ``source_path`` — путь к zip-архиву на локальной машине; SHA256
+        и размер вычисляет сервер. ``promote=True`` — сразу назначить
+        сборку целевой для выдач агентам.
+        """
+        path = str(source_path)
+        with open(path, "rb") as fh:
+            return self._request(
+                "POST", "/api/admin/v1/builds",
+                data={
+                    "version": str(version),
+                    "notes": str(notes or ""),
+                    "promote": "true" if promote else "false",
+                },
+                files={"file": (os.path.basename(path), fh,
+                                "application/zip")},
+            )
+
+    # --- отчёты, события, сканы ---------------------------------------
+
+    def list_events(self, event_type=None, state=None, limit=None,
+                    offset=None):
+        """Журнал событий (дашборд-маршрут /api/events)."""
+        query = {}
+        if event_type:
+            query["event_type"] = event_type
+        if state:
+            query["state"] = state
+        if limit is not None:
+            query["limit"] = limit
+        if offset is not None:
+            query["offset"] = offset
+        return self._request("GET", "/api/events", params=query or None)
+
+    def list_scans(self, limit=None, offset=None):
+        """Список сканов (дашборд-маршрут /api/scans)."""
+        query = {}
+        if limit is not None:
+            query["limit"] = limit
+        if offset is not None:
+            query["offset"] = offset
+        return self._request("GET", "/api/scans", params=query or None)
+
+    def download_report(self, scan_id, fmt="xlsx"):
+        """Скачать отчёт по скану (/api/reports/download).
+
+        Возвращает кортеж ``(данные, имя_файла)``: байты отчёта и имя
+        из заголовка Content-Disposition сервера.
+        """
+        params = {"scan_id": int(scan_id), "format": str(fmt)}
+        url = self.base_url + "/api/reports/download"
+        try:
+            response = self._session.get(
+                url, params=params, headers=self._headers(),
+                timeout=self.timeout,
+            )
+        except requests.RequestException as exc:
+            raise ApiClientError(f"Сервер недоступен: {exc}") from exc
+        if response.status_code >= 400:
+            raise ApiClientError(
+                _error_message(response),
+                status_code=response.status_code,
+            )
+        filename = None
+        match = re.search(
+            'filename="?([^";]+)"?',
+            response.headers.get("Content-Disposition") or "",
+        )
+        if match:
+            filename = match.group(1)
+        return response.content, filename
