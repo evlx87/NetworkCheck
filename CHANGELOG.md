@@ -82,6 +82,17 @@
     `scripts/gen_config_example.py`;
   - дашборд: бейдж «Истекает сертификат» и фильтр по типу события.
 
+- **Покрытие тестами доведено до 100% строк** пакета `ncheck`:
+  добавлено 90 детерминированных офлайн-тестов (14 новых файлов
+  `tests/test_cov_*`) — error-ветки записи отчётов (Excel/JSON/PDF/HTML),
+  defensive-ветки БД и хранилища сервера (битый `raw_json`, некорректные
+  настройки, `sqlite3.Error`, пороговые предупреждения), fallback-ветки
+  опциональных зависимостей (hostlens/mac_vendor_lookup/impacket/tomllib),
+  сетевые пробы с моками (NetBIOS/LLMNR/TLS/SMB/SNMP), точки входа
+  `python -m ncheck[.agent|.server]`; исходники и конфиг покрытия не
+  изменялись, `pragma: no cover` не добавлялся. Suite: 1095 тестов,
+  6765/6765 строк (`source = ["ncheck"]`).
+
 ### Fixed
 
 - **SYN-скан портов без root под `CAP_NET_RAW`** (сервер/планировщик):
