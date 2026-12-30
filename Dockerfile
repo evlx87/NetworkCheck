@@ -16,10 +16,14 @@ COPY ncheck ./ncheck
 
 RUN pip install --no-cache-dir ".[server]"
 
-# База — в томе /data; сервер слушает все интерфейсы.
+# База — в томе /data; сервер слушает все интерфейсы (дашборд и API
+# отдаются через проброшенный порт). NC_ALLOW_REMOTE=1 — осознанное
+# разрешение внешнего bind: приватный режим ncheck/server/cli.py иначе
+# не позволит serve стартовать на 0.0.0.0.
 ENV NCHECK_DB=/data/ncheck.db \
     NCHECK_SERVER_HOST=0.0.0.0 \
-    NCHECK_SERVER_PORT=8080
+    NCHECK_SERVER_PORT=8080 \
+    NC_ALLOW_REMOTE=1
 
 VOLUME ["/data"]
 EXPOSE 8080
