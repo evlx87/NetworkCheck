@@ -1,0 +1,71 @@
+name: "🐛 Сообщить об ошибке"
+description: "Воспроизводимая ошибка в NetworkCheck"
+title: "[BUG]: "
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Спасибо, что помогаете улучшить NetworkCheck! Пожалуйста, опишите проблему
+        как можно подробнее — это ускорит исправление.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: "Что произошло?"
+      description: "Краткое и ясное описание сути ошибки."
+      placeholder: "Опишите, что именно пошло не так..."
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: "Шаги воспроизведения"
+      description: "Команды и действия, которые воспроизводят ошибку."
+      placeholder: |
+        1. Запустить `ncheck scan 192.168.1.0/24`
+        2. Перейти к ...
+        3. Увидеть ошибку ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: "Ожидаемое поведение"
+      description: "Что вы ожидали увидеть вместо ошибки."
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: "Версия NetworkCheck"
+      description: "Вывод команды `ncheck --version`."
+      placeholder: "2.1.3"
+    validations:
+      required: true
+  - type: dropdown
+    id: environment
+    attributes:
+      label: "Среда выполнения"
+      options:
+        - Linux
+        - WSL2 (mirrored networking)
+        - Windows
+        - macOS
+        - Другое
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: "Логи / вывод"
+      description: "Фрагмент лога или вывода команды. Не включайте секреты, токены и данные сети, которые не хотите раскрывать."
+      render: shell
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: "Перед отправкой"
+      options:
+        - label: "Я проверил(а) существующие и закрытые issue."
+          required: true
+        - label: "Я готов(а) приложить лог или точные шаги воспроизведения."
+          required: false

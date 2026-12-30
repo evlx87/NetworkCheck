@@ -1,0 +1,33 @@
+name: "💡 Предложить улучшение"
+description: "Новая идея или улучшение для NetworkCheck"
+title: "[FEAT]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Спасибо за идею! Опишите её так, чтобы было понятно, какую задачу она решает.
+  - type: textarea
+    id: problem
+    attributes:
+      label: "Какую задачу решает улучшение?"
+      description: "Опишите проблему или ограничение, которое хотите устранить. Например: «мне не хватает …»."
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: "Желаемое решение"
+      description: "Как вы видите реализацию. Команда, флаг, поведение, интерфейс."
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: "Альтернативы"
+      description: "Рассматривали ли вы другие подходы или обходные пути?"
+  - type: textarea
+    id: context
+    attributes:
+      label: "Дополнительный контекст"
+      description: "Ссылки, скриншоты, примеры из других инструментов."
