@@ -63,11 +63,27 @@ class FakeApi:
             ]},
             "create_key": {"ok": True, "key": "raw_key_value", "role": "admin"},
             "revoke_key": {"ok": True, "key_id": 3},
-            "list_builds": {"ok": True, "builds": [
+            # Контракт как у сервера: /api/v1/agent-builds → items.
+            "list_builds": {"ok": True, "items": [
                 {"id": 7, "version": "2.2.1", "is_target": 1},
             ]},
             "promote_build": {"ok": True, "build_id": 7},
             "delete_build": {"ok": True, "deleted": True},
+            "upload_build": {"ok": True, "build": {
+                "id": 8, "version": "2.2.2", "sha256": "ab" * 32,
+                "size_bytes": 123}},
+            "trigger_agent_update": {"ok": True, "agent_id": "agt_9",
+                                    "setting": {"key": "force_update",
+                                                "value": "true"}},
+            "list_events": {"ok": True, "items": [
+                {"id": 1, "event_type": "IP_CONFLICT",
+                 "ack_state": "open"},
+            ], "total": 1},
+            "list_scans": {"ok": True, "items": [
+                {"id": 4, "started_at": "2026-12-30T09:00:00+00:00",
+                 "subnet": "192.168.1.0/24"},
+            ], "total": 1},
+            "download_report": (b"REPORT", "report-scan-4.json"),
         }
 
     def _record(self, name, *args, **kwargs):
@@ -124,6 +140,25 @@ class FakeApi:
 
     def delete_build(self, build_id):
         return self._record("delete_build", build_id)
+
+    def upload_build(self, source_path, version, notes="",
+                      promote=False):
+        return self._record("upload_build", source_path, version,
+                            notes=notes, promote=promote)
+
+    def trigger_agent_update(self, agent_id):
+        return self._record("trigger_agent_update", agent_id)
+
+    def list_events(self, event_type=None, state=None, limit=None,
+                    offset=None):
+        return self._record("list_events", event_type=event_type,
+                            state=state, limit=limit, offset=offset)
+
+    def list_scans(self, limit=None, offset=None):
+        return self._record("list_scans", limit=limit, offset=offset)
+
+    def download_report(self, scan_id, fmt="xlsx"):
+        return self._record("download_report", scan_id, fmt=fmt)
 
 
 @pytest.fixture
@@ -268,6 +303,68 @@ def test_builds_promote_delete(ctrl):
     assert api.calls[-1] == ("delete_build", (7,), {})
     with pytest.raises(ValueError):
         controller.promote_build("нет")
+
+
+# --- фаза 2: триггер, загрузка сборок, отчёты/события/сканы -------------------------
+
+def test_builds_reads_items_payload(ctrl):
+    # Контракт сервера: /api/v1/agent-builds возвращает items.
+    controller, _ = ctrl
+    builds = controller.builds()
+    assert builds[0]["id"] == 7
+    assert builds[0]["version"] == "2.2.1"
+
+
+def test_trigger_agent_update_validates(ctrl):
+    controller, api = ctrl
+    result = controller.trigger_agent_update(" agt_9 ")
+    assert result["ok"] is True
+    assert api.calls[-1][1] == ("agt_9",)
+    with pytest.raises(ValueError):
+        controller.trigger_agent_update("")
+
+
+def test_upload_build_requires_file_and_version(ctrl, tmp_path):
+    controller, api = ctrl
+    with pytest.raises(ValueError):
+        controller.upload_build("", "2.2.2")
+    with pytest.raises(ValueError):
+        controller.upload_build(str(tmp_path / "missing.zip"), "2.2.2")
+    archive = tmp_path / "build.zip"
+    archive.write_bytes(b"PK\x03\x04fake")
+    with pytest.raises(ValueError):
+        controller.upload_build(str(archive), "   ")
+    result = controller.upload_build(str(archive), " 2.2.2 ",
+                                     notes=" n ", promote=True)
+    assert result["build"]["version"] == "2.2.2"
+    _, args, kwargs = api.calls[-1]
+    assert args == (str(archive), "2.2.2")
+    assert kwargs["notes"] == "n"
+    assert kwargs["promote"] is True
+
+
+def test_events_and_scans_lists(ctrl):
+    controller, api = ctrl
+    events = controller.events(event_type=" IP_CONFLICT ", limit=10)
+    assert events[0]["event_type"] == "IP_CONFLICT"
+    sent = {k: v for k, v in api.calls[-1][2].items() if v is not None}
+    assert sent == {"event_type": "IP_CONFLICT", "limit": 10}
+    scans = controller.scans(limit=5)
+    assert scans[0]["id"] == 4
+    sent = {k: v for k, v in api.calls[-1][2].items() if v is not None}
+    assert sent == {"limit": 5}
+
+
+def test_download_report_validates(ctrl):
+    controller, api = ctrl
+    with pytest.raises(ValueError):
+        controller.download_report("abc")
+    with pytest.raises(ValueError):
+        controller.download_report(4, fmt="exe")
+    data, filename = controller.download_report(4, fmt=" JSON ")
+    assert data == b"REPORT"
+    assert filename == "report-scan-4.json"
+    assert api.calls[-1][2] == {"fmt": "json"}
 
 
 # --- форматирование для таблиц ------------------------------------------------------------
