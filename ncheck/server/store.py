@@ -2231,6 +2231,10 @@ def device_detail(conn, device_id):
     # на HTTPS-портах устройства плюс дней до истечения на момент чтения.
     certificates = db.query_device_certificates(conn, device_id=device_id)
 
+    # SSH host keys (направление 2, п. 2.4): устойчивый отпечаток
+    # устройства на SSH-портах.
+    ssh_keys = db.query_device_ssh_keys(conn, device_id=device_id)
+
     return {
         "device": device,
         "history": history,
@@ -2240,6 +2244,7 @@ def device_detail(conn, device_id):
         "change_total": int(change_total),
         "availability": availability,
         "certificates": certificates,
+        "ssh_keys": ssh_keys,
         "events": events,
     }
 

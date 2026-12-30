@@ -9,6 +9,7 @@ NetworkCheck — обогащение данных о хостах.
   • resolve_hostnames_via_netbios      — NetBIOS через nmblookup (параллельно)
   • llmnr_probe                        — LLMNR PTR-запрос (multicast)
   • grab_http_info / grab_tls_info / grab_banner_simple
+  • grab_ssh_host_key                    — отпечаток SSH host-key (п. 2.4)
   • grab_ssdp / ping_ttl / ttl_to_os
   • gather_banners                     — собирает всё в один dict
   • format_banners_for_excel           — сжатые строки для Excel
@@ -26,7 +27,10 @@ NetworkCheck — обогащение данных о хостах.
 """
 
 import asyncio
+import base64
+import hashlib
 import logging
+import os
 import re
 import shutil
 import socket
@@ -591,6 +595,286 @@ def grab_banner_simple(ip, port, timeout=2):
         return ""
 
 
+# ---------- SSH host keys (направление 2, п. 2.4) ----------
+
+# RFC 3526, группа 14 (2048-bit MODP, генератор 2) — fallback для
+# diffie-hellman-group14-sha256, когда cryptography недоступен.
+_DH_GROUP14_P_HEX = (
+    "FFFFFFFF FFFFFFFF C90FDAA2 2168C234 C4C6628B 80DC1CD1"
+    "29024E08 8A67CC74 020BBEA6 3B139B22 514A0879 8E3404DD"
+    "EF9519B3 CD3A431B 302B0A6D F25F1437 4FE1356D 6D51C245"
+    "E485B576 625E7EC6 F44C42E9 A637ED6B 0BFF5CB6 F406B7ED"
+    "EE386BFB 5A899FA5 AE9F2411 7C4B1FE6 49286651 ECE45B3D"
+    "C2007CB8 A163BF05 98DA4836 1C55D39A 69163FA8 FD24CF5F"
+    "83655D23 DCA3AD96 1C62F356 208552BB 9ED52907 7096966D"
+    "670C354E 4ABC9804 F1746C08 CA18217C 32905E46 2E36CE3B"
+    "E39E772C 180E8603 9B2783A2 EC07A28F B5C55DF0 6F4C52C9"
+    "DE2BCBF6 95581718 3995497C EA956AE5 15D22618 98FA0510"
+    "15728E5A 8AACAA68 FFFFFFFF FFFFFFFF"
+)
+_DH_GROUP14_P = int(_DH_GROUP14_P_HEX.replace(" ", ""), 16)
+_DH_GROUP14_G = 2
+
+_SSH_MSG_KEXINIT = 20
+_SSH_MSG_KEXDH_INIT = 30
+_SSH_MSG_KEXDH_REPLY = 31
+
+_SSH_CLIENT_HOSTKEYS = ("ssh-ed25519,ssh-rsa,ecdsa-sha2-nistp256,"
+                        "ecdsa-sha2-nistp384,ecdsa-sha2-nistp521,ssh-dss")
+_SSH_CLIENT_CIPHERS = "aes128-ctr,aes256-ctr,aes192-ctr,aes256-cbc"
+_SSH_CLIENT_MACS = "hmac-sha2-256,hmac-sha2-512,hmac-sha1"
+_SSH_CLIENT_BANNER = "SSH-2.0-NetworkCheck_0.1"
+
+
+def _ssh_recv_exact(sock, count):
+    """Читает ровно ``count`` байт из сокета."""
+    chunks = []
+    remaining = count
+    while remaining > 0:
+        chunk = sock.recv(remaining)
+        if not chunk:
+            raise ConnectionError("SSH: соединение закрыто")
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    return b"".join(chunks)
+
+
+def _ssh_read_line(sock):
+    """Читает строку до перевода строки (SSH IDENT-баннеры)."""
+    buf = bytearray()
+    while not buf.endswith(b"\n"):
+        byte = sock.recv(1)
+        if not byte:
+            raise ConnectionError("SSH: соединение закрыто при чтении строки")
+        buf.extend(byte)
+        if len(buf) > 256:
+            raise ValueError("SSH: слишком длинная строка")
+    return bytes(buf).strip()
+
+
+def _ssh_read_packet(sock):
+    """Читает один бинарный пакет SSH (до NEWKEYS — без шифрования)."""
+    header = _ssh_recv_exact(sock, 4)
+    length = int.from_bytes(header, "big")
+    if length < 5 or length > 262144:
+        raise ValueError("SSH: некорректная длина пакета: %d" % length)
+    body = _ssh_recv_exact(sock, length)
+    padding_length = body[0]
+    payload = body[1:length - padding_length]
+    if not payload:
+        raise ValueError("SSH: пустой пакет")
+    return payload
+
+
+def _ssh_write_packet(sock, payload):
+    """Отправляет один нешифрованный пакет SSH (блок 8 байт, padding >= 4)."""
+    padding_length = 8 - ((5 + len(payload)) % 8)
+    if padding_length < 4:
+        padding_length += 8
+    padding = bytes((i * 7 + 3) % 251 for i in range(padding_length))
+    packet = bytes([padding_length]) + payload + padding
+    sock.sendall(len(packet).to_bytes(4, "big") + packet)
+
+
+def _ssh_str(data):
+    """Кодирует строку SSH (uint32 длина + байты)."""
+    return len(data).to_bytes(4, "big") + data
+
+
+def _ssh_mpint(value):
+    """Кодирует неотрицательное целое как SSH mpint."""
+    if value == 0:
+        return (0).to_bytes(4, "big")
+    raw = value.to_bytes((value.bit_length() + 8) // 8, "big")
+    return _ssh_str(raw)
+
+
+def _ssh_read_string(payload, offset):
+    """Читает SSH-строку по смещению; возвращает (байты, новое смещение)."""
+    if offset + 4 > len(payload):
+        raise ValueError("SSH: обрезанная строка в пакете")
+    length = int.from_bytes(payload[offset:offset + 4], "big")
+    if length > 65536 or offset + 4 + length > len(payload):
+        raise ValueError("SSH: некорректная строка в пакете")
+    return payload[offset + 4:offset + 4 + length], offset + 4 + length
+
+
+def _ssh_build_kexinit(kex_algorithms):
+    """Собирает SSH_MSG_KEXINIT клиента."""
+    payload = bytes([_SSH_MSG_KEXINIT]) + os.urandom(16)
+    for text in (
+        kex_algorithms,
+        _SSH_CLIENT_HOSTKEYS,
+        _SSH_CLIENT_CIPHERS,
+        _SSH_CLIENT_CIPHERS,
+        _SSH_CLIENT_MACS,
+        _SSH_CLIENT_MACS,
+        "none",
+        "none",
+        "",
+        "",
+    ):
+        payload += _ssh_str(text.encode("ascii"))
+    return payload + bytes([0]) + (0).to_bytes(4, "big")
+
+
+def _ssh_parse_kexinit(payload):
+    """Разбирает SSH_MSG_KEXINIT; возвращает список из 10 наборов алгоритмов."""
+    if not payload or payload[0] != _SSH_MSG_KEXINIT:
+        raise ValueError("SSH: ответ не KEXINIT")
+    lists = []
+    offset = 17
+    for _ in range(10):
+        text, offset = _ssh_read_string(payload, offset)
+        names = text.decode("ascii", errors="replace").split(",")
+        lists.append([name for name in names if name])
+    return lists
+
+
+def _ssh_pick_kex(client_kex, server_lists):
+    """Первый kex-алгоритм клиента, присутствующий в списке сервера."""
+    server_kex = server_lists[0] if server_lists else []
+    for name in client_kex:
+        if name in server_kex:
+            return name
+    return ""
+
+
+def _ssh_host_key_info(k_s_blob):
+    """Разбирает blob host-key: (key_type, key_bits)."""
+    key_type, offset = _ssh_read_string(k_s_blob, 0)
+    key_type = key_type.decode("ascii", errors="replace")
+    bits = None
+    try:
+        if key_type == "ssh-rsa":
+            n_blob, _ = _ssh_read_string(k_s_blob, offset)
+            bits = int.from_bytes(n_blob, "big").bit_length()
+        elif key_type == "ssh-ed25519":
+            key_blob, _ = _ssh_read_string(k_s_blob, offset)
+            bits = len(key_blob) * 8
+        elif key_type.startswith("ecdsa-sha2-nistp"):
+            bits = {"ecdsa-sha2-nistp256": 256,
+                    "ecdsa-sha2-nistp384": 384,
+                    "ecdsa-sha2-nistp521": 521}.get(key_type)
+        elif key_type == "ssh-dss":
+            bits = 1024
+    except (ValueError, IndexError):
+        bits = None
+    return key_type, bits
+
+
+def _ssh_fingerprint(k_s_blob):
+    """SHA256-отпечаток host-key в формате ssh-keygen -lf."""
+    digest = hashlib.sha256(k_s_blob).digest()
+    encoded = base64.b64encode(digest).decode("ascii").rstrip("=")
+    return "SHA256:" + encoded
+
+
+def grab_ssh_host_key(ip, port=22, timeout=3):
+    """Отпечаток SSH host-key устройства (направление 2, п. 2.4).
+
+    Выполняет минимальное рукопожатие SSH-2.0 (IDENT + KEXINIT + обмен
+    ключами) без аутентификации сервера: для инвентаризации важен сам
+    host-key как устойчивый отпечаток устройства (переживает смену MAC,
+    сетевой карты и DHCP). Поддерживаются curve25519-sha256 (через
+    cryptography — базовая зависимость) и fallback
+    diffie-hellman-group14-sha256 (чистая арифметика Python).
+
+    Возвращает dict:
+        fingerprint   str     "SHA256:..." — формат ssh-keygen -lf
+        key_type      str     "ssh-ed25519" / "ssh-rsa" / ...
+        key_bits      int|None
+        server_banner str     IDENT-строка SSH-сервера
+        kex           str     согласованный алгоритм обмена ключами
+    При любой ошибке возвращает пустой dict (тихий отказ, как у других
+    зондов).
+    """
+    info = {}
+    sock = None
+    try:
+        try:
+            from cryptography.hazmat.primitives.asymmetric.x25519 import (
+                X25519PrivateKey,
+            )
+            x25519_available = True
+        except Exception:
+            X25519PrivateKey = None
+            x25519_available = False
+
+        sock = socket.create_connection((ip, port), timeout=timeout)
+        sock.settimeout(timeout)
+
+        # 1. IDENT-обмен.
+        sock.sendall((_SSH_CLIENT_BANNER + "\r\n").encode("ascii"))
+        server_banner = _ssh_read_line(sock).decode("utf-8", errors="replace")
+        info["server_banner"] = server_banner[:120]
+        if not server_banner.startswith("SSH-"):
+            raise ValueError("SSH: ответ не SSH IDENT")
+
+        # 2. KEXINIT-обмен и согласование алгоритмов.
+        if x25519_available:
+            client_kex = ["curve25519-sha256",
+                          "curve25519-sha256@libssh.org",
+                          "diffie-hellman-group14-sha256"]
+        else:
+            client_kex = ["diffie-hellman-group14-sha256"]
+        _ssh_write_packet(sock, _ssh_build_kexinit(",".join(client_kex)))
+        server_lists = _ssh_parse_kexinit(_ssh_read_packet(sock))
+        kex = _ssh_pick_kex(client_kex, server_lists)
+        if not kex:
+            raise ValueError("SSH: нет общего алгоритма обмена ключами")
+        info["kex"] = kex
+
+        # 3. Обмен ключами; подпись сервера не проверяем — для отпечатка
+        #    нужен только blob host-key.
+        if kex.startswith("curve25519"):
+            from cryptography.hazmat.primitives.serialization import (
+                Encoding, PublicFormat,
+            )
+            private = X25519PrivateKey.generate()
+            q_c = private.public_key().public_bytes(
+                Encoding.Raw, PublicFormat.Raw)
+            _ssh_write_packet(
+                sock, bytes([_SSH_MSG_KEXDH_INIT]) + _ssh_str(q_c))
+            reply = _ssh_read_packet(sock)
+            if reply[0] != _SSH_MSG_KEXDH_REPLY:
+                raise ValueError("SSH: сервер не ответил KEXDH_REPLY")
+            _q_s, offset = _ssh_read_string(reply, 1)
+            k_s_blob, offset = _ssh_read_string(reply, offset)
+            _ssh_read_string(reply, offset)  # подпись — не проверяем
+        elif kex == "diffie-hellman-group14-sha256":
+            private_value = int.from_bytes(os.urandom(32), "big") | (1 << 255)
+            e_value = pow(_DH_GROUP14_G, private_value, _DH_GROUP14_P)
+            _ssh_write_packet(
+                sock, bytes([_SSH_MSG_KEXDH_INIT]) + _ssh_mpint(e_value))
+            reply = _ssh_read_packet(sock)
+            if reply[0] != _SSH_MSG_KEXDH_REPLY:
+                raise ValueError("SSH: сервер не ответил KEXDH_REPLY")
+            k_s_blob, offset = _ssh_read_string(reply, 1)
+            f_blob, offset = _ssh_read_string(reply, offset)
+            if not f_blob:
+                raise ValueError("SSH: пустой публичный ключ сервера")
+        else:
+            raise ValueError("SSH: неподдерживаемый kex: %s" % kex)
+
+        if not k_s_blob:
+            raise ValueError("SSH: пустой host-key")
+        key_type, bits = _ssh_host_key_info(k_s_blob)
+        info["fingerprint"] = _ssh_fingerprint(k_s_blob)
+        info["key_type"] = key_type
+        info["key_bits"] = bits
+    except Exception as e:
+        logger.debug("SSH %s:%s: host-key не получен: %s", ip, port, e)
+        return {}
+    finally:
+        if sock is not None:
+            try:
+                sock.close()
+            except Exception:
+                pass
+    return info
+
+
 def grab_ssdp(ip, timeout=2):
     """SSDP M-SEARCH → парсим ответ (Location, Server, ST),
     затем GET Location (UPnP XML) — модель, friendlyName, serialNumber.
@@ -701,6 +985,7 @@ def gather_banners(ip, open_ports, timeout=2):
     banners = {
         "http":     {},
         "tls":      {},
+        "ssh":      {},
         "simple":   {},
         "ssdp":     None,
         "ttl":      None,
@@ -721,6 +1006,13 @@ def gather_banners(ip, open_ports, timeout=2):
             info = grab_tls_info(ip, port, timeout)
             if any(info.values()):
                 banners["tls"][port] = info
+
+    # SSH host keys (направление 2, п. 2.4): устойчивый отпечаток
+    for port in ports:
+        if port in (22, 2222):
+            info = grab_ssh_host_key(ip, port, timeout)
+            if info:
+                banners["ssh"][port] = info
 
     # Простые баннеры (SSH/FTP/SMTP/VNC/MySQL)
     for port in ports:
@@ -745,8 +1037,9 @@ def gather_banners(ip, open_ports, timeout=2):
     except Exception as e:
         logger.debug("TTL для %s не определён: %s", ip, e)
 
-    logger.debug("Баннеры %s: http=%d, tls=%d, simple=%d, ssdp=%s, ttl=%s, ос=%r",
+    logger.debug("Баннеры %s: http=%d, tls=%d, ssh=%d, simple=%d, ssdp=%s, ttl=%s, ос=%r",
                  ip, len(banners["http"]), len(banners["tls"]),
+                 len(banners["ssh"]),
                  len(banners["simple"]),
                  "да" if banners["ssdp"] else "нет",
                  banners["ttl"], banners["os_guess"])
@@ -757,7 +1050,7 @@ def format_banners_for_excel(banners):
     """Сжимает словарь баннеров в короткие строки для Excel-столбцов."""
     if not banners:
         return {
-            "http": "", "tls": "", "simple": "",
+            "http": "", "tls": "", "ssh": "", "simple": "",
             "ssdp": "", "ttl": "", "os_guess": "",
         }
     out = {}
@@ -787,6 +1080,18 @@ def format_banners_for_excel(banners):
             bits.append(f"до {info['not_after']}")
         tls_parts.append(f"{port}: " + "; ".join(bits))
     out["tls"] = " | ".join(tls_parts)
+
+    ssh_parts = []
+    for port, info in banners.get("ssh", {}).items():
+        bits = []
+        if info.get("key_type"):
+            bits.append(str(info["key_type"]))
+        if info.get("fingerprint"):
+            bits.append(str(info["fingerprint"])[:31])
+        if info.get("server_banner"):
+            bits.append(str(info["server_banner"])[:40])
+        ssh_parts.append(f"{port}: " + "; ".join(bits))
+    out["ssh"] = " | ".join(ssh_parts)
 
     simple_parts = []
     for port, b in banners.get("simple", {}).items():

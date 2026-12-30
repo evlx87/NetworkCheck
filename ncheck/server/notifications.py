@@ -38,7 +38,8 @@ logger = logging.getLogger(__name__)
 
 # Типы событий, о которых уведомляем по умолчанию.
 DEFAULT_EVENT_TYPES = ("IP_CONFLICT", "DEVICE_NEW", "DEVICE_OFFLINE",
-                       "SUBNET_BUSY", "CERT_EXPIRING")
+                       "SUBNET_BUSY", "CERT_EXPIRING",
+                       "SSH_KEY_CHANGED")
 
 EVENT_TITLES = {
     "IP_CONFLICT": "Конфликт IP-адреса",
@@ -47,6 +48,7 @@ EVENT_TITLES = {
     "DEVICE_ONLINE": "Устройство вернулось в сети",
     "SUBNET_BUSY": "Подсеть заполнена",
     "CERT_EXPIRING": "Истекает TLS-сертификат",
+    "SSH_KEY_CHANGED": "Сменился SSH host-key устройства",
 }
 
 TELEGRAM_API = "https://api.telegram.org"
