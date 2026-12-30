@@ -24,6 +24,10 @@ agent = [
     "platformdirs==4.14.10",
     "ifaddr==0.2.0",
 ]
+# --- Клиент-администратор (GUI; запускается на Windows, в CI не нужен) ---
+gui = [
+    "PySide6>=6.6,<7",
+]
 # --- dev ---
 dev = [
     "ruff==0.17.8",
@@ -35,6 +39,7 @@ dev = [
 ncheck = "ncheck.cli:main"
 ncheck-server = "ncheck.server.cli:main"
 ncheck-agent = "ncheck.agent.cli:main"
+ncheck-admin-gui = "ncheck.admin_gui.ui_qt:main"
 
 [tool.setuptools.dynamic]
 version = { attr = "ncheck.__version__" }
@@ -69,6 +74,13 @@ source = ["ncheck"]
 [tool.coverage.report]
 precision = 1
 show_missing = true
+# Оболочка PySide6 не исполняется в CI (нет дисплея и зависимости);
+# прикладная логика живёт в ncheck/admin_gui/core.py и покрыта тестами,
+# а синтаксис GUI-модулей проверяет тест компиляции tests/test_admin_gui.py.
+omit = [
+    "ncheck/admin_gui/qt_app.py",
+    "ncheck/admin_gui/ui_qt.py",
+]
 exclude_lines = [
     "pragma: no cover",
     "if __name__ == .__main__.:",
