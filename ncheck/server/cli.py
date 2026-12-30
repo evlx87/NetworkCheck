@@ -154,6 +154,48 @@ def build_parser():
         "--agent", default=None, help="Показать настройки агента"
     )
 
+    agent_build = agent_sub.add_parser(
+        "build", help="Сборки агентов для обновлений (направление 6.3): "
+                      "загрузка zip, список, назначение целевой, удаление"
+    )
+    agent_build_sub = agent_build.add_subparsers(
+        dest="agent_build_command", required=True
+    )
+    agent_build_upload = agent_build_sub.add_parser(
+        "upload", help="Загрузить zip-сборку агента на сервер"
+    )
+    agent_build_upload.add_argument(
+        "archive", help="Путь к zip-архиву сборки "
+                        "(ncheck-agent-win64-<версия>.zip)"
+    )
+    agent_build_upload.add_argument(
+        "--version", required=True,
+        help="Версия агента в сборке, например 2.2.1"
+    )
+    agent_build_upload.add_argument(
+        "--notes", default="", help="Заметка к сборке (до 512 символов)"
+    )
+    agent_build_sub.add_parser(
+        "list", help="Список сборок (id, версия, размер, целевая)"
+    )
+    agent_build_promote = agent_build_sub.add_parser(
+        "promote", help="Назначить сборку целевой — агенты с включённым "
+                        "auto_update обновятся до неё"
+    )
+    agent_build_promote.add_argument(
+        "build_id", type=int, help="Id сборки из agent build list"
+    )
+    agent_build_delete = agent_build_sub.add_parser(
+        "delete", help="Удалить сборку (запись и файл; если это целевая — "
+                       "автоматические обновления остановятся)"
+    )
+    agent_build_delete.add_argument(
+        "build_id", type=int, help="Id сборки из agent build list"
+    )
+    agent_build_sub.add_parser(
+        "current", help="Текущая целевая сборка или «не назначена»"
+    )
+
     serve = sub.add_parser("serve", help="Запустить API и веб-дашборд")
     serve.add_argument("--host", default=settings.get("server.host"))
     serve.add_argument("--port", type=int, default=settings.get("server.port"))
@@ -232,6 +274,66 @@ def _server_log_file():
     logs_dir = settings.get("storage.logs_dir")
     os.makedirs(logs_dir, exist_ok=True)
     return os.path.join(logs_dir, "server.log")
+
+
+def _run_build_command(args, conn, parser):
+    """Команды ``ncheck-server agent build`` (направление 6.3)."""
+    db_path = settings.get("storage.database")
+    sub_cmd = args.agent_build_command
+    if sub_cmd == "upload":
+        try:
+            build = store.add_agent_build(
+                conn, db_path, args.archive, args.version,
+                notes=args.notes, actor="cli",
+            )
+        except (ValueError, OSError) as exc:
+            print(f"[!] {exc}", file=sys.stderr)
+            return 1
+        print(f"[+] Сборка загружена: id={build['id']}, "
+              f"версия={build['version']}, размер={build['size_bytes']} байт")
+        print(f"    sha256={build['sha256']}")
+        print("[i] Назначьте её целевой, чтобы агенты обновились: "
+              f"ncheck-server agent build promote {build['id']}")
+        return 0
+    if sub_cmd == "list":
+        rows = store.list_agent_builds(conn)
+        if not rows:
+            print("[i] Сборок нет. Загрузите: ncheck-server agent build "
+                  "upload <zip> --version <версия>")
+            return 0
+        for row in rows:
+            mark = "  ← целевая" if row["is_target"] else ""
+            print(f"id={row['id']}; версия={row['version']}; "
+                  f"размер={row['size_bytes']}; "
+                  f"загружена={row['uploaded_at']}; "
+                  f"заметка={row['notes'] or '—'}{mark}")
+        return 0
+    if sub_cmd == "promote":
+        try:
+            row = store.set_target_build(conn, args.build_id, actor="cli")
+        except ValueError as exc:
+            print(f"[!] {exc}", file=sys.stderr)
+            return 1
+        print(f"[+] Целевая сборка: {row['version']} (id={row['id']}). "
+              "Агенты с включённым auto_update обновятся до неё.")
+        return 0
+    if sub_cmd == "delete":
+        if store.delete_agent_build(conn, args.build_id, db_path=db_path,
+                                    actor="cli"):
+            print(f"[+] Сборка {args.build_id} удалена (запись и файл)")
+            return 0
+        print(f"[!] Сборка {args.build_id} не найдена", file=sys.stderr)
+        return 1
+    if sub_cmd == "current":
+        row = store.get_target_build(conn)
+        if row is None:
+            print("[i] Целевая сборка не назначена: автоматические "
+                  "обновления агентов не выполняются")
+            return 0
+        print(f"[i] Целевая сборка: id={row['id']}, версия={row['version']}, "
+              f"sha256={row['sha256']}")
+        return 0
+    parser.error(f"Неизвестная команда: {sub_cmd}")
 
 
 def main(argv=None):
@@ -350,6 +452,8 @@ def main(argv=None):
         store.init_server_db()
         conn = store.get_server_connection()
         try:
+            if args.agent_command == "build":
+                return _run_build_command(args, conn, parser)
             if args.agent_command == "list":
                 agents = store.list_agents(
                     conn,

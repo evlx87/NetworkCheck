@@ -10,7 +10,9 @@ user_version, общей для всего файла базы.
 import hashlib
 import json
 import logging
+import os
 import secrets
+import shutil
 import time
 from datetime import timedelta
 
@@ -86,6 +88,8 @@ CREATE INDEX IF NOT EXISTS idx_agent_reports_agent
 # регистрации (agent_enrollment_tokens legacy, не используются).
 # v7 (направление 6.2): настройки агентов — server-driven конфигурация
 # (интервал отчётов и другие параметры; таблица agent_settings).
+# v8 (направление 6.3): сборки агентов на сервере (pull-обновления):
+# таблица agent_builds и колонки статусов обновлений в agents.
 
 # Этап 4.2: отзыв токенов регистрации и жизненный цикл постоянных токенов
 # агентов (срок жизни, ротация, отзыв). Колонки добавляются к существующим
@@ -167,6 +171,32 @@ CREATE INDEX IF NOT EXISTS idx_agent_settings_agent
     ON agent_settings(agent_id);
 """
 
+# Направление 6.3: обновления агентов с сервера (pull-модель). Сервер
+# хранит сборки агента (zip + SHA256) в каталоге agent-builds рядом с БД;
+# загрузка и назначение целевой сборки — через CLI (ncheck-server agent
+# build ...), выдача агенту — через GET /api/v1/agents/config и
+# GET /api/v1/agents/builds/download. Колонки update_* в agents фиксируют
+# последний отчёт агента о применённом обновлении.
+AGENT_BUILDS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS agent_builds (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    version TEXT NOT NULL UNIQUE,
+    filename TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL DEFAULT 0,
+    notes TEXT NOT NULL DEFAULT '',
+    is_target INTEGER NOT NULL DEFAULT 0,
+    uploaded_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_agent_builds_target
+    ON agent_builds(is_target);
+
+ALTER TABLE agents ADD COLUMN update_status TEXT NOT NULL DEFAULT '';
+ALTER TABLE agents ADD COLUMN update_detail TEXT NOT NULL DEFAULT '';
+ALTER TABLE agents ADD COLUMN update_reported_at TEXT;
+"""
+
 SERVER_MIGRATIONS = (
     (1, SERVER_SCHEMA),
     (2, auth.AUTH_SCHEMA),
@@ -175,6 +205,7 @@ SERVER_MIGRATIONS = (
     (5, EVENT_STATE_SCHEMA),
     (6, ENROLL_REQUEST_SCHEMA),
     (7, AGENT_SETTINGS_SCHEMA),
+    (8, AGENT_BUILDS_SCHEMA),
 )
 
 # Актуальная версия серверной схемы.
@@ -731,7 +762,7 @@ def revoke_agent(conn, agent_id, now=None):
 
 # Допустимые ключи настроек. Значения валидируются при записи; при
 # выдаче агенту (effective_agent_config) неизвестные ключи отбрасываются.
-AGENT_SETTING_KEYS = ("report_interval_seconds",)
+AGENT_SETTING_KEYS = ("report_interval_seconds", "auto_update")
 
 
 def _validate_agent_setting(key, value):
@@ -761,6 +792,15 @@ def _validate_agent_setting(key, value):
                 f"{REPORT_INTERVAL_MAX_SECONDS} секунд"
             )
         raw = str(interval)
+    if key == "auto_update":
+        lowered = raw.lower()
+        if lowered in ("true", "1", "yes", "on"):
+            return "true"
+        if lowered in ("false", "0", "no", "off"):
+            return "false"
+        raise ValueError(
+            f"Значение {key} должно быть true или false: {value!r}"
+        )
     return raw
 
 
@@ -875,7 +915,217 @@ def effective_agent_config(conn, agent_id, defaults=None):
         )
     except (TypeError, ValueError):
         pass
+    if "auto_update" in cfg:
+        cfg["auto_update"] = str(cfg["auto_update"]).lower() == "true"
     return cfg
+
+
+# --- Сборки агентов и статусы обновлений (направление 6.3) -------------
+
+# Допустимый формат версии сборки: буквы/цифры плюс . - _, начинается
+# и заканчивается буквой или цифрой, длина до 64 символов.
+_BUILD_VERSION_ALLOWED = frozenset(
+    "abcdefghijklmnopqrstuvwxyz"
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    "0123456789.-_"
+)
+
+# Статусы отчётов агента об обновлении (POST /api/v1/agents/update-status).
+UPDATE_STATUSES = ("applied", "failed", "rolled_back", "skipped")
+
+
+def _validate_build_version(version):
+    """Проверяет строку версии сборки; возвращает очищенное значение."""
+    version = str(version or "").strip()
+    if not version or len(version) > 64:
+        raise ValueError("Версия сборки: непустая строка до 64 символов")
+    if not (version[0].isalnum() and version[-1].isalnum()):
+        raise ValueError(
+            "Версия сборки должна начинаться и заканчиваться буквой или цифрой"
+        )
+    if any(ch not in _BUILD_VERSION_ALLOWED for ch in version):
+        raise ValueError("Версия сборки: допустимы буквы, цифры, . - _")
+    return version
+
+
+def builds_dir(db_path):
+    """Каталог хранения сборок агентов: agent-builds рядом с файлом БД."""
+    directory = os.path.dirname(os.path.abspath(str(db_path)))
+    return os.path.join(directory, "agent-builds")
+
+
+def _build_file_path(db_path, build_id):
+    return os.path.join(builds_dir(db_path), f"build-{int(build_id)}.zip")
+
+
+def add_agent_build(conn, db_path, source_path, version, notes="",
+                    actor="cli"):
+    """Регистрирует сборку агента: проверяет zip, считает SHA256, копирует.
+
+    ``source_path`` — путь к архиву на диске (загрузка через CLI
+    ``ncheck-server agent build upload``). Дубликат версии запрещён.
+    Возвращает запись сборки; делает запись в журнал аудита.
+    """
+    version = _validate_build_version(version)
+    source_path = str(source_path)
+    if not os.path.isfile(source_path):
+        raise ValueError(f"Файл сборки не найден: {source_path}")
+    with open(source_path, "rb") as fh:
+        if fh.read(4) != b"PK\x03\x04":
+            raise ValueError("Файл сборки не является ZIP-архивом")
+    digest = hashlib.sha256()
+    size = 0
+    with open(source_path, "rb") as fh:
+        while True:
+            chunk = fh.read(256 * 1024)
+            if not chunk:
+                break
+            size += len(chunk)
+            digest.update(chunk)
+    sha256 = digest.hexdigest()
+    existing = conn.execute(
+        "SELECT id FROM agent_builds WHERE version = ?", (version,)
+    ).fetchone()
+    if existing is not None:
+        raise ValueError(
+            f"Сборка с версией {version} уже существует "
+            f"(id={existing['id']})"
+        )
+    cur = conn.execute(
+        """
+        INSERT INTO agent_builds
+            (version, filename, sha256, size_bytes, notes, uploaded_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        (version, os.path.basename(source_path), sha256, size,
+         str(notes or "")[:512], iso_utc(utc_now())),
+    )
+    build_id = int(cur.lastrowid)
+    try:
+        os.makedirs(builds_dir(db_path), exist_ok=True)
+        shutil.copyfile(source_path, _build_file_path(db_path, build_id))
+    except OSError:
+        conn.execute("DELETE FROM agent_builds WHERE id = ?", (build_id,))
+        conn.commit()
+        raise
+    conn.commit()
+    logger.info(
+        "Сборка агента загружена: версия=%s, id=%d, %d байт",
+        version, build_id, size,
+    )
+    auth.record_audit(
+        conn, actor=actor, action="agent_build_upload",
+        details=f"id={build_id} version={version} sha256={sha256[:12]}",
+    )
+    return get_build_by_id(conn, build_id)
+
+
+def list_agent_builds(conn):
+    """Список всех сборок, новые сверху."""
+    rows = conn.execute(
+        "SELECT * FROM agent_builds ORDER BY id DESC"
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def get_build_by_id(conn, build_id):
+    row = conn.execute(
+        "SELECT * FROM agent_builds WHERE id = ?", (int(build_id),)
+    ).fetchone()
+    return dict(row) if row is not None else None
+
+
+def get_target_build(conn):
+    """Текущая целевая сборка или None (целевая сборка не назначена)."""
+    row = conn.execute(
+        "SELECT * FROM agent_builds WHERE is_target = 1 "
+        "ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    return dict(row) if row is not None else None
+
+
+def set_target_build(conn, build_id, actor="cli"):
+    """Назначает сборку целевой: агенты с auto_update обновятся до неё.
+
+    Одновременно целевой может быть только одна сборка. Журнал аудита.
+    """
+    row = get_build_by_id(conn, build_id)
+    if row is None:
+        raise ValueError(f"Сборка не найдена: {build_id}")
+    conn.execute("UPDATE agent_builds SET is_target = 0")
+    conn.execute(
+        "UPDATE agent_builds SET is_target = 1 WHERE id = ?",
+        (int(build_id),),
+    )
+    conn.commit()
+    logger.info("Целевая сборка назначена: id=%s, версия=%s",
+                build_id, row["version"])
+    auth.record_audit(
+        conn, actor=actor, action="agent_build_promote",
+        details=f"id={build_id} version={row['version']}",
+    )
+    return get_build_by_id(conn, build_id)
+
+
+def delete_agent_build(conn, build_id, db_path=None, actor="cli"):
+    """Удаляет сборку: запись в БД и (если передан db_path) файл на диске.
+
+    True, если запись найдена. Удаление целевой сборки прекращает
+    автоматические обновления, пока не назначена новая.
+    """
+    row = get_build_by_id(conn, build_id)
+    if row is None:
+        return False
+    conn.execute("DELETE FROM agent_builds WHERE id = ?", (int(build_id),))
+    conn.commit()
+    if db_path:
+        try:
+            os.remove(_build_file_path(db_path, build_id))
+        except FileNotFoundError:
+            logger.warning("Файл сборки уже отсутствует: id=%s", build_id)
+        except OSError as exc:
+            logger.warning("Не удалось удалить файл сборки: id=%s: %s",
+                           build_id, exc)
+    logger.info("Сборка агента удалена: id=%s, версия=%s",
+                build_id, row["version"])
+    auth.record_audit(
+        conn, actor=actor, action="agent_build_delete",
+        details=f"id={build_id} version={row['version']}",
+    )
+    return True
+
+
+def record_agent_update_status(conn, agent_pk, status, detail=""):
+    """Сохраняет отчёт агента о результате обновления (направление 6.3).
+
+    ``status`` — один из UPDATE_STATUSES; результат виден в карточке
+    агента (CLI/дашборд/клиент-администратор). ValueError — неизвестный
+    статус.
+    """
+    status = str(status or "").strip().lower()
+    if status not in UPDATE_STATUSES:
+        raise ValueError(
+            f"Неизвестный статус обновления: {status}. Допустимые: "
+            + ", ".join(UPDATE_STATUSES)
+        )
+    reported_at = iso_utc(utc_now())
+    conn.execute(
+        """
+        UPDATE agents
+        SET update_status = ?, update_detail = ?, update_reported_at = ?
+        WHERE id = ?
+        """,
+        (status, str(detail or "")[:512], reported_at, int(agent_pk)),
+    )
+    conn.commit()
+    logger.debug("Статус обновления агента: agent_pk=%s, статус=%s",
+                 agent_pk, status)
+    return {
+        "agent_pk": int(agent_pk),
+        "status": status,
+        "detail": str(detail or "")[:512],
+        "reported_at": reported_at,
+    }
 
 
 def _valid_ipv4(value):

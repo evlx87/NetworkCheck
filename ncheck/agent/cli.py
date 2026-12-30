@@ -9,9 +9,12 @@ import sys
 from pathlib import Path
 
 from ncheck import __version__
+from ncheck.agent import updater
 from ncheck.agent.client import (
     AgentClientError,
     enroll,
+    fetch_agent_config,
+    load_state,
     run_agent,
 )
 from ncheck.agent.collector import build_report, collect_inventory
@@ -37,6 +40,103 @@ def _verify_value(ca_cert=None, insecure=False):
     if ca_cert:
         return str(Path(ca_cert).expanduser())
     return True
+
+
+def _run_update_command(args):
+    """Команды ``ncheck-agent update`` (направление 6.3, pull-модель)."""
+    sub_cmd = args.update_command
+    base = updater.updates_base_for(args.state_file)
+    if sub_cmd == "check":
+        try:
+            state = load_state(args.state_file)
+        except AgentClientError as exc:
+            print(f"[!] {exc}", file=sys.stderr)
+            return 1
+        config = fetch_agent_config(state, timeout=15)
+        if config is None:
+            print("[!] Сервер недоступен или вернул некорректную "
+                  "конфигурацию", file=sys.stderr)
+            return 1
+        task = updater.plan_update(
+            config,
+            current_version=__version__,
+            pending_dirs=updater.pending_versions(base),
+            last_attempt=updater.load_update_state(base).get("last_attempt"),
+        )
+        build = config.get("build")
+        auto = config.get("auto_update", True)
+        print(f"[i] Локальная версия агента: {__version__}")
+        print(f"[i] auto_update (настройка сервера): {auto}")
+        if isinstance(build, dict) and build.get("version"):
+            sha = str(build.get("sha256") or "")[:12]
+            print(f"[i] Целевая сборка на сервере: {build['version']} "
+                  f"(sha256={sha}…)")
+        else:
+            print("[i] Целевая сборка на сервере не назначена")
+        if task is not None:
+            print(f"[+] Доступно обновление: {task['version']}")
+            if not updater.auto_update_supported():
+                print("[i] Автоподмена возможна только в службе Windows — "
+                      "примените обновление вручную")
+            elif updater.install_directory():
+                print("[i] Агент подготовит и применит обновление сам "
+                      "в следующем цикле")
+            else:
+                print("[i] Подготовка выполнится автоматически; для "
+                      "применения нужен запуск службой Windows")
+        else:
+            print("[i] Обновлений нет: локальная версия актуальна, "
+                  "автообновление выключено или сборка уже подготовлена")
+        return 0
+    if sub_cmd == "status":
+        result = updater.read_pending_result(base)
+        state_data = updater.load_update_state(base)
+        attempt = state_data.get("last_attempt") or {}
+        backups = updater.list_backups(base)
+        pending = updater.pending_versions(base)
+        print(f"[i] Каталог обновлений: {base}")
+        if result:
+            print(f"[+] Последний результат helper'а: {result.get('status')} "
+                  f"— {result.get('detail') or 'без пояснений'}")
+        else:
+            print("[i] Неотправленных результатов обновления нет")
+        if attempt.get("version"):
+            print(f"[i] Последняя попытка подготовки: "
+                  f"версия={attempt['version']}, момент={attempt.get('at')}")
+        if pending:
+            print(f"[i] Подготовленные сборки (ожидают применения): "
+                  f"{', '.join(pending)}")
+        if backups:
+            tail = ", ".join(backups[-3:])
+            print(f"[i] копий для отката ({len(backups)}): {tail}")
+        else:
+            print("[i] Копий для отката пока нет")
+        return 0
+    if sub_cmd == "rollback":
+        if not updater.auto_update_supported():
+            print("[!] Откат доступен только на Windows (служба "
+                  "«NetworkCheck Agent»)", file=sys.stderr)
+            return 1
+        if not args.yes:
+            answer = input(
+                "Откатить к предыдущей версии? [y/N] "
+            ).strip().lower()
+            if answer not in ("y", "yes", "д", "да"):
+                print("[i] Откат отменён")
+                return 0
+        try:
+            state = load_state(args.state_file)
+        except AgentClientError as exc:
+            print(f"[!] {exc}", file=sys.stderr)
+            return 1
+        ok, message = updater.rollback_update(state, args.state_file)
+        if ok:
+            print(f"[+] {message}")
+            return 0
+        print(f"[!] {message}", file=sys.stderr)
+        return 1
+    print(f"[!] Неизвестная команда: {sub_cmd}", file=sys.stderr)
+    return 1
 
 
 def build_parser():
@@ -87,6 +187,37 @@ def build_parser():
     run.add_argument("--once", action="store_true",
                      help="Отправить один отчёт и завершиться")
     run.add_argument("--timeout", type=float, default=15)
+
+    update_parent = argparse.ArgumentParser(add_help=False)
+    update_parent.add_argument(
+        "--state-file", default=default_state_file(),
+        help="Файл состояния агента",
+    )
+
+    update = sub.add_parser(
+        "update",
+        help="Обновления агента с сервера (направление 6.3, pull-модель): "
+             "проверка, статус результата, откат к предыдущей версии",
+    )
+    update_sub = update.add_subparsers(dest="update_command", required=True)
+    update_sub.add_parser(
+        "check", parents=[update_parent],
+        help="Есть ли на сервере целевая сборка новее текущей версии",
+    )
+    update_sub.add_parser(
+        "status", parents=[update_parent],
+        help="Последний результат обновления и состояние подготовки",
+    )
+    update_rollback = update_sub.add_parser(
+        "rollback", parents=[update_parent],
+        help="Откат к предыдущей версии (служба Windows, права "
+             "администратора)",
+    )
+    update_rollback.add_argument(
+        "--yes", action="store_true",
+        help="Не запрашивать подтверждение отката",
+    )
+
     return parser
 
 
@@ -142,6 +273,8 @@ def main(argv=None):
         if not ok:
             logger.error("агент завершил работу с ошибкой")
         return 0 if ok else 1
+    if args.command == "update":
+        return _run_update_command(args)
     logger.debug("команда не распознана, выводится справка")
     parser.print_help()
     return 1

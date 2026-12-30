@@ -109,7 +109,10 @@ ncheck-server serve --cert server.pem --key server.key  # встроенный H
 | POST | `/api/v1/agents/enroll` | не требуется (контур агентов) | Создание заявки на регистрацию агента |
 | GET | `/api/v1/agents/enroll/<request_id>` | не требуется (контур агентов) | Состояние заявки; после одобрения выдаёт токен агента (один раз) |
 | POST | `/api/v1/agents/report` | токен агента `agnt_` (Bearer) | Приём отчёта агента (инвентарь) |
-| GET | `/api/v1/agents/config` | токен агента `agnt_` (Bearer) | Актуальная конфигурация агента (интервал отчётов) |
+| GET | `/api/v1/agents/config` | токен агента `agnt_` (Bearer) | Конфигурация агента: интервал отчётов, `auto_update`, целевая сборка |
+| GET | `/api/v1/agents/builds/download` | токен агента `agnt_` (Bearer) | Целевая сборка агента (zip); 404 — не назначена, 410 — файл удалён |
+| POST | `/api/v1/agents/update-status` | токен агента `agnt_` (Bearer) | Результат обновления: `applied`/`failed`/`rolled_back`/`skipped` |
+| GET | `/api/v1/agent-builds` | API-ключ | Список сборок на сервере (чтение; управление — CLI) |
 
 При `server.auth_required = true` все эндпоинты, кроме `/api/health` и `/api/v1/agents/*`, требуют API-ключ: запрос без ключа получает **401**, с ключом недостаточной роли — **403** (см. «Коды ошибок»).
 
@@ -367,8 +370,53 @@ curl -s http://127.0.0.1:8080/api/v1/agents/config \
 ```
 
 - Аутентификация: только `Authorization: Bearer agnt_...` (API-ключи RBAC здесь не работают).
-- **200**: `{"ok": true, "config": {"report_interval_seconds": 300}}`. Приоритет: настройка агента > глобальная настройка > `server.agent_report_interval_seconds`; управление — `ncheck-server agent config show/set/reset/list`, хранение в таблице `agent_settings` (серверная схема v7).
+- **200**: `{"ok": true, "config": {"report_interval_seconds": 300, "auto_update": true, "build": {...}|null}}`. Приоритет настроек: настройка агента > глобальная настройка > значения по умолчанию конфигурации сервера; управление — `ncheck-server agent config show/set/reset/list`, хранение в таблице `agent_settings` (серверная схема v7). Поле `build` (направление 6.3) — целевая сборка: `version`, `sha256`, `size_bytes`, `filename`, `download`; `null`, если сборка не назначена. `auto_update` — разрешены ли автоматические обновления (настройка `auto_update`, по умолчанию `true`).
 - **401**: нет/неизвестный/отозванный/истёкший токен — как у `/api/v1/agents/report`.
+
+### `GET /api/v1/agents/builds/download`
+
+Скачивание целевой сборки агента (направление 6.3, pull-модель). Агент
+вызывает его, узнав о новой версии через `/api/v1/agents/config`.
+
+```bash
+curl -s -OJ http://127.0.0.1:8080/api/v1/agents/builds/download \
+  -H "Authorization: Bearer agnt_<токен_агента>"
+```
+
+- Аутентификация: только `Authorization: Bearer agnt_...`.
+- **200**: zip-архив (`application/zip`); контрольную сумму SHA256 агент
+  сверяет со значением из конфигурации до применения.
+- **404**: целевая сборка не назначена (`ncheck-server agent build
+  promote <id>` не выполнялся).
+- **410**: запись о сборке есть, но файл удалён или повреждён на диске.
+- **401**: нет/неизвестный/отозванный/истёкший токен.
+
+### `POST /api/v1/agents/update-status`
+
+Отчёт агента о результате применения обновления (направление 6.3).
+Сохраняется в карточке агента для администратора.
+
+```bash
+curl -s -X POST http://127.0.0.1:8080/api/v1/agents/update-status \
+  -H "Authorization: Bearer agnt_<токен_агента>" \
+  -H 'Content-Type: application/json' \
+  -d '{"status": "applied", "detail": "сборка 2.2.1 -> 2.2.2 применена"}'
+```
+
+- **200**: `{"ok": true, "update": {"agent_pk": N, "status": "...", "detail": "...", "reported_at": "..."}}`.
+- Допустимые статусы: `applied`, `failed`, `rolled_back`, `skipped`.
+- **400**: тело не JSON-объект или неизвестный статус.
+- **401**: проблемы с токеном агента — как у `/api/v1/agents/report`.
+
+### `GET /api/v1/agent-builds`
+
+Список сборок агентов на сервере (направление 6.3). Чтение доступно
+любому аутентифицированному API-ключу; загрузка сборок и назначение
+целевой — CLI `ncheck-server agent build ...` (HTTP-загрузка появится
+вместе с клиентом-администратором, направление 6.4).
+
+- Аутентификация: любой API-ключ (в том числе роль viewer).
+- **200**: `{"items": [{id, version, filename, sha256, size_bytes, notes, is_target, uploaded_at}, ...], "total": N}` — новые сверху.
 
 ## Примеры curl
 

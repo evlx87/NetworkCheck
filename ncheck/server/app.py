@@ -3,13 +3,14 @@
 """Flask-приложение: API агентов, чтение базы и веб-дашборд."""
 
 import logging
+import os
 import secrets
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
 
-from flask import Flask, Response, g, jsonify, request
+from flask import Flask, Response, g, jsonify, request, send_file
 
 from ncheck import __version__, db, freeips, reports
 from ncheck.agent_schema import ReportValidationError
@@ -1145,8 +1146,10 @@ def create_app(db_path=None, stale_after_seconds=None,
 
         Агент опрашивает endpoint каждый цикл и применяет интервал
         отчётов на лету (client.run_agent). 200: ``{"ok": true,
-        "config": {"report_interval_seconds": N}}``; 401 — токен агента
-        отсутствует, неизвестен, отозван или истёк.
+        "config": {"report_interval_seconds": N, "auto_update": bool,
+        "build": {...}|null}}`` (направление 6.3: целевая сборка для
+        обновления и признак разрешённых автообновлений); 401 — токен
+        агента отсутствует, неизвестен, отозван или истёк.
         """
         token = _bearer_token()
         if not token:
@@ -1176,16 +1179,146 @@ def create_app(db_path=None, stale_after_seconds=None,
                     "report_interval_seconds": int(
                         agent_report_interval_seconds
                     ),
+                    "auto_update": True,
                 },
             )
+            target = store.get_target_build(conn)
         finally:
             conn.close()
+        if target is not None:
+            config["build"] = {
+                "version": target["version"],
+                "sha256": target["sha256"],
+                "size_bytes": target["size_bytes"],
+                "filename": target["filename"],
+                "download": "/api/v1/agents/builds/download",
+            }
+        else:
+            config["build"] = None
         logger.debug(
             "Конфигурация агента выдана: agent_id=%s, интервал=%s с, IP=%s",
             agent["agent_id"], config.get("report_interval_seconds"),
             request.remote_addr or "?",
         )
         return jsonify({"ok": True, "config": config}), 200
+
+    @app.get("/api/v1/agents/builds/download")
+    def agent_build_download():
+        """Целевая сборка агента для скачивания (направление 6.3).
+
+        Bearer-токен агента; 200 — zip-архив (application/zip),
+        404 — целевая сборка не назначена, 410 — файл удалён с диска,
+        401 — токен агента отсутствует, неизвестен, отозван или истёк.
+        """
+        token = _bearer_token()
+        if not token:
+            return _error(
+                "Требуется Authorization: Bearer <токен агента>", 401
+            )
+        conn = connect()
+        try:
+            status = store.agent_token_status(conn, token)
+            if status == "unknown":
+                return _error("Неизвестный токен агента", 401)
+            if status != "ok":
+                return _error(
+                    "Токен агента отозван или истёк: требуется повторная "
+                    "регистрация — выполните ncheck-agent enroll --force, "
+                    "затем администратор одобряет заявку "
+                    "(ncheck-server agent pending / approve)",
+                    401,
+                )
+            agent = store.authenticate_agent(conn, token)
+            if agent is None:
+                return _error("Неизвестный токен агента", 401)
+            target = store.get_target_build(conn)
+        finally:
+            conn.close()
+        if target is None:
+            return _error("Целевая сборка агента не назначена", 404)
+        path = os.path.join(
+            store.builds_dir(store_path), f"build-{target['id']}.zip"
+        )
+        if not os.path.isfile(path):
+            logger.error(
+                "Файл сборки отсутствует на диске: id=%s, путь=%s",
+                target["id"], path,
+            )
+            return _error("Файл сборки повреждён или удалён с диска", 410)
+        logger.debug(
+            "Выдана сборка агента: версия=%s, агент_id=%s, IP=%s",
+            target["version"], agent["agent_id"], request.remote_addr or "?",
+        )
+        return send_file(
+            path, mimetype="application/zip", as_attachment=True,
+            download_name=target["filename"],
+        )
+
+    @app.post("/api/v1/agents/update-status")
+    def agent_update_status():
+        """Отчёт агента о результате обновления (направление 6.3).
+
+        Тело: ``{"status": "applied"|"failed"|"rolled_back"|"skipped",
+        "detail": "..."}``. Сохраняется в карточке агента для
+        администратора (CLI/дашборд/клиент-администратор). 400 — некорректное
+        тело или статус; 401 — токен агента отсутствует, неизвестен,
+        отозван или истёк.
+        """
+        token = _bearer_token()
+        if not token:
+            return _error(
+                "Требуется Authorization: Bearer <токен агента>", 401
+            )
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return _error("Ожидался JSON-объект", 400)
+        conn = connect()
+        try:
+            status = store.agent_token_status(conn, token)
+            if status == "unknown":
+                return _error("Неизвестный токен агента", 401)
+            if status != "ok":
+                return _error(
+                    "Токен агента отозван или истёк: требуется повторная "
+                    "регистрация — выполните ncheck-agent enroll --force, "
+                    "затем администратор одобряет заявку "
+                    "(ncheck-server agent pending / approve)",
+                    401,
+                )
+            agent = store.authenticate_agent(conn, token)
+            if agent is None:
+                return _error("Неизвестный токен агента", 401)
+            result = store.record_agent_update_status(
+                conn,
+                agent["id"],
+                data.get("status"),
+                detail=data.get("detail") or "",
+            )
+        except ValueError as exc:
+            return _error(str(exc), 400)
+        finally:
+            conn.close()
+        logger.debug(
+            "Статус обновления принят: агент_id=%s, статус=%s",
+            agent["agent_id"], result["status"],
+        )
+        return jsonify({"ok": True, "update": result}), 200
+
+    @app.get("/api/v1/agent-builds")
+    def agent_builds_list():
+        """Список сборок агентов на сервере (направление 6.3).
+
+        Чтение доступно любому аутентифицированному API-ключу; управление
+        загрузкой и назначением целевой сборки — CLI ``ncheck-server agent
+        build`` (загрузка по HTTP появится вместе с клиентом-администратором,
+        направление 6.4).
+        """
+        conn = connect()
+        try:
+            items = store.list_agent_builds(conn)
+        finally:
+            conn.close()
+        return jsonify({"items": items, "total": len(items)}), 200
 
     @app.errorhandler(404)
     def not_found(_exc):

@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 import requests
 
 from ncheck import __version__
+from ncheck.agent import updater
 from ncheck.agent.collector import build_report
 from ncheck.agent_schema import (
     REPORT_INTERVAL_MAX_SECONDS,
@@ -411,9 +412,28 @@ def send_inventory_once(state, report=None, timeout=15, post=None,
     return result
 
 
+def _flush_update_result_quietly(state, state_file):
+    """Отчёт о результате обновления не должен влиять на цикл отчётов."""
+    try:
+        updater.flush_update_result(state, state_file)
+    except Exception as exc:  # pragma: no cover — страховка
+        logger.debug("сбой отправки статуса обновления: %s", exc)
+
+
+def _process_server_update_quietly(config, state, state_file, get=None,
+                                   post=None):
+    """Логика обновлений выполняется по возможности: ошибки цикла не рвёт."""
+    try:
+        updater.process_server_update(
+            config, state, state_file, getter=get, poster=post
+        )
+    except Exception as exc:  # pragma: no cover — страховка
+        logger.debug("сбой логики обновления агента: %s", exc)
+
+
 def run_agent(state_file, interval=300, once=False, timeout=15, post=None,
               report_builder=build_report, stop_event=None, stream=None,
-              get=None, fetch_config=True):
+              get=None, fetch_config=True, manage_updates=True):
     """Цикл периодической отправки. При once возвращает успех одного запуска.
 
     Направление 6.2: при ``fetch_config`` каждый цикл агент запрашивает
@@ -422,6 +442,11 @@ def run_agent(state_file, interval=300, once=False, timeout=15, post=None,
     из CLI ``--interval``). Ошибки конфигурации (недоступность сервера,
     некорректное значение) цикл не рвут: действует последний известный
     интервал.
+
+    Направление 6.3: при ``manage_updates`` и доступной конфигурации агент
+    проверяет целевую сборку на сервере (план/подготовка/helper —
+    ncheck/agent/updater.py) и отправляет на сервер результат предыдущего
+    обновления. Ошибки обновлений на цикл отчётов не влияют.
     """
     if interval <= 0:
         raise ValueError("interval должен быть больше нуля")
@@ -434,6 +459,7 @@ def run_agent(state_file, interval=300, once=False, timeout=15, post=None,
         ok = True
         try:
             logger.debug("итерация цикла: сбор и отправка отчёта")
+            _flush_update_result_quietly(state, state_file)
             if fetch_config:
                 config = fetch_agent_config(
                     state, timeout=timeout, get=get
@@ -446,6 +472,10 @@ def run_agent(state_file, interval=300, once=False, timeout=15, post=None,
                         interval, server_interval,
                     )
                     interval = server_interval
+                if manage_updates and config is not None:
+                    _process_server_update_quietly(
+                        config, state, state_file, get=get, post=post
+                    )
             result = send_inventory_once(
                 state, timeout=timeout, post=post,
                 report_builder=report_builder,
