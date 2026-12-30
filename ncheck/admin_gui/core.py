@@ -12,9 +12,10 @@
 
 * нормализация и проверка ввода перед запросом (идентификаторы, роли,
   непустые ключи настроек) — ошибки ввода поднимаются как ``ValueError``;
-* единая точка для операций MVP-экранов: заявки на регистрацию, агенты
-  (ротация/отзыв токенов), настройки области (интервалы отчётов),
-  API-ключи, сборки агентов;
+* единая точка для операций экранов: заявки на регистрацию, агенты
+  (ротация/отзыв токенов, push-триггер обновления), настройки
+  области (интервалы отчётов), API-ключи, сборки агентов (включая
+  загрузку по HTTP), отчёты, события, сканы;
 * форматирование данных для табличного отображения (:func:`rows_for_table`) —
   списки словарей превращаются в пары «заголовки / строки строк».
 
@@ -24,17 +25,22 @@
 """
 
 import logging
+import os
 
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["AdminController", "ROLES", "SECRET_FIELDS"]
+__all__ = ["AdminController", "ROLES", "SECRET_FIELDS",
+           "REPORT_FORMATS"]
 
 #: Роли API-ключей, которые выдаёт клиент-администратор.
 ROLES = ("admin", "viewer")
 
 #: Поля ответа, содержащие одноразовые секреты (показывать ровно один раз).
 SECRET_FIELDS = ("token", "api_key")
+
+#: Форматы отчётов, поддерживаемые сервером (/api/reports/download).
+REPORT_FORMATS = ("html", "xlsx", "json", "pdf")
 
 
 def _require_text(value, name):
@@ -170,8 +176,8 @@ class AdminController:
     # --- сборки агентов ----------------------------------------------------------------
 
     def builds(self):
-        """Список сборок агентов на сервере."""
-        return list(self.api.list_builds().get("builds") or [])
+        """Список сборок агентов на сервере (поле ``items``)."""
+        return list(self.api.list_builds().get("items") or [])
 
     def promote_build(self, build_id):
         """Назначить сборку целевой для выдач агентам."""
@@ -186,6 +192,81 @@ class AdminController:
         result = self.api.delete_build(bid)
         logger.info("Сборка %s удалена", bid)
         return result
+
+    def upload_build(self, source_path, version, notes="",
+                      promote=False):
+        """Загрузка сборки агента с локальной машины (направление 6.4,
+        фаза 2).
+
+        Проверяет, что файл архива существует и версия непуста; SHA256
+        и размер вычисляет сервер. ``promote=True`` — сразу назначить
+        сборку целевой для выдач агентам.
+        """
+        path = str(source_path or "").strip()
+        if not path or not os.path.isfile(path):
+            raise ValueError(f"Файл сборки не найден: {source_path!r}")
+        ver = _require_text(version, "версия сборки")
+        result = self.api.upload_build(
+            path, ver, notes=str(notes or "").strip(),
+            promote=bool(promote),
+        )
+        logger.info("Сборка %s загружена через API", ver)
+        return result
+
+    def trigger_agent_update(self, agent_id):
+        """Push-триггер: срочное обновление до целевой сборки.
+
+        Агент подхватит флаг при следующем опросе конфигурации и
+        подготовит обновление, минуя сравнение версий и кулдаун;
+        флаг израсходуется, когда агент отчитается о результате.
+        """
+        aid = _require_text(agent_id, "идентификатор агента")
+        result = self.api.trigger_agent_update(aid)
+        logger.info("Push-триггер выдан агенту %s", aid)
+        return result
+
+    # --- отчёты, события, сканы (направление 6.4, фаза 2) ----------
+
+    def events(self, event_type=None, state=None, limit=None,
+               offset=None):
+        """Журнал событий с фильтрами (вкладка «События»)."""
+        query = {}
+        if event_type and str(event_type).strip():
+            query["event_type"] = str(event_type).strip()
+        if state and str(state).strip():
+            query["state"] = str(state).strip()
+        if limit is not None:
+            query["limit"] = int(limit)
+        if offset is not None:
+            query["offset"] = int(offset)
+        return list(self.api.list_events(**query).get("items") or [])
+
+    def scans(self, limit=None, offset=None):
+        """История сканирований (источник вкладки «Отчёты»)."""
+        query = {}
+        if limit is not None:
+            query["limit"] = int(limit)
+        if offset is not None:
+            query["offset"] = int(offset)
+        return list(self.api.list_scans(**query).get("items") or [])
+
+    def download_report(self, scan_id, fmt="xlsx"):
+        """Скачать отчёт по скану; возвращает (байты, имя файла).
+
+        Идентификатор скана — положительное число, формат — из
+        ``REPORT_FORMATS`` (не зависит от регистра и обрамющих пробелов).
+        """
+        sid = _require_id(scan_id, "идентификатор скана")
+        fmt_normalized = str(fmt or "").strip().lower()
+        if fmt_normalized not in REPORT_FORMATS:
+            raise ValueError(
+                f"формат отчёта должен быть одним из "
+                f"{REPORT_FORMATS}: {fmt!r}"
+            )
+        data, filename = self.api.download_report(sid, fmt=fmt_normalized)
+        logger.info("Отчёт сформирован: скан %s, формат %s",
+                    sid, fmt_normalized)
+        return data, filename
 
 
 def rows_for_table(payload, columns, fields):

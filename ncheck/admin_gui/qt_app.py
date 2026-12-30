@@ -8,9 +8,11 @@
 исполняется в CI без дисплея; вся прикладная логика вынесена в
 безголовый :mod:`ncheck.admin_gui.core` и покрыта тестами.
 
-MVP-экраны: заявки на регистрацию (одобрение/отклонение), агенты
-(ротация/отзыв токенов, интервал отчётов), API-ключи (выпуск/отзыв),
-сборки (promote/delete), настройки области (глобальные и по агенту).
+Экраны: заявки на регистрацию (одобрение/отклонение), агенты
+(ротация/отзыв токенов, интервал отчётов, push-триггер обновления),
+API-ключи (выпуск/отзыв), сборки (загрузка по HTTP, promote/delete),
+отчёты (скачивание по сканам), события (журнал с фильтром),
+настройки области (глобальные и по агенту).
 Одноразовые секреты (токен, сырой API-ключ) показываются ровно один раз
 в диалоге и нигде не сохраняются.
 """
@@ -23,6 +25,7 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
     QDialog,
+    QFileDialog,
     QFormLayout,
     QHBoxLayout,
     QHeaderView,
@@ -40,7 +43,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ncheck.admin_gui.core import ROLES, AdminController
+from ncheck.admin_gui.core import (REPORT_FORMATS, ROLES,
+                                   AdminController)
 from ncheck.apiclient import ApiClient, ApiClientError
 
 logger = logging.getLogger(__name__)
@@ -205,6 +209,7 @@ class AgentsTab(ListTab):
         self.add_button("Ротация токена", self.rotate_token)
         self.add_button("Отозвать", self.revoke_selected)
         self.add_button("Интервал отчётов…", self.set_interval)
+        self.add_button("Обновить сейчас", self.trigger_update)
 
     def rotate_token(self):
         item = self.selected()
@@ -256,6 +261,28 @@ class AgentsTab(ListTab):
             "report_interval_seconds", seconds, agent=item["agent_id"]
         )
         self.refresh()
+
+    def trigger_update(self):
+        item = self.selected()
+        if item is None:
+            QMessageBox.information(self, "Обновление",
+                                    "Выберите агента.")
+            return
+        answer = QMessageBox.question(
+            self, "Push-триггер",
+            f"Запросить срочное обновление агента {item['agent_id']} "
+            "до целевой сборки?\n"
+            "Агент подхватит флаг при следующем опросе конфигурации "
+            "(минуя сравнение версий и кулдаун).",
+        )
+        if answer != QMessageBox.Yes:
+            return
+        self.controller.trigger_agent_update(item["agent_id"])
+        QMessageBox.information(
+            self, "Триггер выдан",
+            "Флаг израсходуется, когда агент отчитается о результате "
+            "обновления.",
+        )
 
 
 class KeysTab(ListTab):
@@ -314,7 +341,7 @@ class KeysTab(ListTab):
 
 
 class BuildsTab(ListTab):
-    """Сборки агентов: назначение целевой и удаление (загрузка — CLI)."""
+    """Сборки агентов: загрузка по HTTP, назначение целевой, удаление."""
 
     FIELDS = ("id", "version", "filename", "size_bytes", "is_target")
 
@@ -322,14 +349,48 @@ class BuildsTab(ListTab):
         return self.controller.builds()
 
     def build(self):
+        self.add_button("Загрузить сборку…", self.upload_build)
         self.add_button("Назначить целевой", self.promote_selected)
         self.add_button("Удалить", self.delete_selected)
-        note = QLabel(
-            "Загрузка сборок выполняется командой ncheck-server "
-            "(CLI-путь; см. docs/api.md)."
+
+    def upload_build(self):
+        path, _filter = QFileDialog.getOpenFileName(
+            self, "Выберите сборку агента", "",
+            "ZIP-архив (*.zip);Все файлы (*.*)",
         )
-        note.setWordWrap(True)
-        self.buttons_row.addWidget(note)
+        if not path:
+            return
+        version, ok = QInputDialog.getText(
+            self, "Версия сборки", "Версия (например, 2.2.2):"
+        )
+        if not ok or not version.strip():
+            return
+        notes, ok = QInputDialog.getText(
+            self, "Заметки сборки", "Заметки (необязательно):"
+        )
+        if not ok:
+            return
+        answer = QMessageBox.question(
+            self, "Загрузка сборки",
+            f"Загрузить {path} как версию {version.strip()}?\n"
+            "Сразу назначить целевой сборкой?",
+        )
+        if answer != QMessageBox.Yes:
+            return
+        result = self.controller.upload_build(
+            path, version, notes=notes, promote=True
+        )
+        build = result.get("build") or {}
+        QMessageBox.information(
+            self, "Сборка загружена",
+            "Версия: {version}\nSHA256: {sha256}\n"
+            "Размер: {size} байт".format(
+                version=build.get("version", ""),
+                sha256=build.get("sha256", ""),
+                size=build.get("size_bytes", ""),
+            ),
+        )
+        self.refresh()
 
     def promote_selected(self):
         item = self.selected()
@@ -360,6 +421,71 @@ class BuildsTab(ListTab):
             return
         self.controller.delete_build(item["id"])
         self.refresh()
+
+
+class ReportsTab(ListTab):
+    """История сканов: скачивание отчёта в выбранном формате."""
+
+    FIELDS = ("id", "started_at", "subnet", "mode", "total_hosts",
+              "online_count", "offline_count", "conflict_count")
+
+    def fetch(self):
+        return self.controller.scans(limit=50)
+
+    def build(self):
+        self.add_button("Скачать отчёт…", self.download_selected)
+
+    def download_selected(self):
+        item = self.selected()
+        if item is None:
+            QMessageBox.information(self, "Отчёт",
+                                    "Выберите скан.")
+            return
+        fmt, ok = QInputDialog.getItem(
+            self, "Формат отчёта", "Формат:", list(REPORT_FORMATS),
+            1, False,
+        )
+        if not ok:
+            return
+        data, filename = self.controller.download_report(
+            item["id"], fmt=fmt
+        )
+        target, _filter = QFileDialog.getSaveFileName(
+            self, "Сохранить отчёт",
+            filename or f"report-scan-{item['id']}",
+            "Все файлы (*.*)",
+        )
+        if not target:
+            return
+        with open(target, "wb") as fh:
+            fh.write(data)
+        QMessageBox.information(
+            self, "Отчёт сохранён", f"Сохранено в файл:\n{target}"
+        )
+
+
+class EventsTab(ListTab):
+    """Журнал событий с фильтром по типу."""
+
+    FIELDS = ("id", "created_at", "event_type", "ip", "hostname",
+              "ack_state")
+
+    def __init__(self, controller, title_text):
+        super().__init__(controller, title_text)
+        self.buttons_row.insertWidget(0, QLabel(
+            "Фильтр типа (пусто — все):"))
+        self.type_edit = QLineEdit()
+        self.type_edit.setPlaceholderText(
+            "IP_CONFLICT, DEVICE_NEW, DEVICE_OFFLINE, …")
+        self.buttons_row.addWidget(self.type_edit)
+        apply_btn = QPushButton(text="Применить")
+        apply_btn.clicked.connect(self.refresh)
+        self.buttons_row.addWidget(apply_btn)
+
+    def fetch(self):
+        return self.controller.events(
+            event_type=self.type_edit.text().strip() or None, limit=100
+        )
 
 
 class SettingsTab(QWidget):
@@ -477,9 +603,12 @@ class MainWindow(QMainWindow):
         self.agents_tab = AgentsTab(controller, "Агенты")
         self.keys_tab = KeysTab(controller, "API-ключи")
         self.builds_tab = BuildsTab(controller, "Сборки")
+        self.reports_tab = ReportsTab(controller, "Отчёты")
+        self.events_tab = EventsTab(controller, "События")
         self.settings_tab = SettingsTab(controller)
         for tab in (self.enrollments_tab, self.agents_tab, self.keys_tab,
-                    self.builds_tab, self.settings_tab):
+                    self.builds_tab, self.reports_tab, self.events_tab,
+                    self.settings_tab):
             build = getattr(tab, "build", None)
             if callable(build):
                 build()
