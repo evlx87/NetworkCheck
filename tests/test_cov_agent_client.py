@@ -41,16 +41,6 @@ def _state(**overrides):
     return base
 
 
-# ---------- _mask_secret ----------
-def test_mask_secret_empty_string_returns_placeholder():
-    assert client._mask_secret("") == "<пусто>"
-
-
-def test_mask_secret_none_returns_placeholder():
-    # None приводится к "" и должен давать тот же плейсхолдер.
-    assert client._mask_secret(None) == "<пусто>"
-
-
 # ---------- send_inventory_once: HTTP 429 ----------
 def test_send_inventory_once_429_raises_rate_limited(caplog):
     """429: warning о частоте и специализированное AgentRateLimited."""

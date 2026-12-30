@@ -45,15 +45,31 @@ def open_app(tmp_db_path):
 
 
 def _enrolled_agent_token(tmp_db_path):
-    """Регистрирует агента напрямую через store, возвращает токен."""
+    """Регистрирует агента через store (заявка + одобрение), отдаёт токен."""
     store.init_server_db(tmp_db_path)
     conn = store.get_server_connection(tmp_db_path)
     try:
-        raw, _ = store.create_enrollment_token(conn, max_uses=1)
-        result = store.enroll_agent(conn, raw, name="ext-host")
+        store.create_enroll_request(conn, "req-ext", hostname="ext-host")
+        store.approve_enroll_request(conn, "req-ext")
+        state = store.get_enroll_request(conn, "req-ext")
     finally:
         conn.close()
-    return result["agent_token"]
+    return state["agent_token"]
+
+
+def test_open_mode_export_audits_local_actor(open_app, tmp_db_path):
+    """Открытый режим: выгрузка без ключа попадает в аудит с актором local."""
+    response = open_app.test_client().get("/api/export/free-ips?format=json")
+    assert response.status_code == 200
+    conn = store.get_server_connection(tmp_db_path)
+    try:
+        rows = conn.execute(
+            "SELECT actor, action FROM audit_log"
+        ).fetchall()
+    finally:
+        conn.close()
+    actions = {row["action"]: row["actor"] for row in rows}
+    assert actions.get("export_free_ips") == "local"
 
 
 class TestPaginationValidation:
@@ -128,7 +144,7 @@ class TestAuditResilience:
 
 
 class TestEnrollmentErrors:
-    """/api/v1/agents/enroll: валидация и отказ по токену."""
+    """/api/v1/agents/enroll: валидация тела заявки и конфликты."""
 
     def test_enroll_requires_json_object(self, open_app):
         """Не-объект JSON (список или битый текст) — 400."""
@@ -143,36 +159,50 @@ class TestEnrollmentErrors:
         assert broken.status_code == 400
 
     def test_enroll_field_validation(self, open_app):
-        """Пустой токен и не-строковое имя — 400."""
+        """Пустой request_id и не-строковые поля — 400."""
         client = open_app.test_client()
         response = client.post("/api/v1/agents/enroll",
-                               json={"token": "   ", "name": "host"})
+                               json={"request_id": "   ",
+                                     "hostname": "host"})
         assert response.status_code == 400
-        assert "токен регистрации" in response.get_json()["error"]
+        assert "request_id" in response.get_json()["error"]
         response = client.post("/api/v1/agents/enroll",
-                               json={"token": "enr_x", "name": 7})
+                               json={"request_id": "rid-x", "hostname": 7})
         assert response.status_code == 400
-        assert "name" in response.get_json()["error"]
+        assert "hostname/os_info" in response.get_json()["error"]
+        response = client.post("/api/v1/agents/enroll",
+                               json={"request_id": "rid-x", "os_info": 5})
+        assert response.status_code == 400
 
-    def test_enroll_invalid_token_denied_and_audited(self, tmp_db_path):
-        """Неизвестный токен регистрации — 401 + запись в аудит."""
+    def test_enroll_replayed_request_returns_conflict(self, tmp_db_path):
+        """Повтор уже обработанной заявки — 409."""
         store.init_server_db(tmp_db_path)
+        conn = store.get_server_connection(tmp_db_path)
+        try:
+            store.create_enroll_request(conn, "rid-conf")
+            store.reject_enroll_request(conn, "rid-conf")
+        finally:
+            conn.close()
         app = create_app(db_path=tmp_db_path, auth_required=False,
                          rate_limit_enabled=False)
         app.config.update(TESTING=True)
         response = app.test_client().post(
-            "/api/v1/agents/enroll", json={"token": "enr_unknown",
-                                           "name": "h"}
+            "/api/v1/agents/enroll",
+            json={"request_id": "rid-conf", "hostname": "h"},
         )
-        assert response.status_code == 401
+        assert response.status_code == 409
         assert response.get_json()["ok"] is False
-        conn = store.get_server_connection(tmp_db_path)
-        try:
-            actions = [row["action"] for row in conn.execute(
-                "SELECT action FROM audit_log").fetchall()]
-        finally:
-            conn.close()
-        assert "agent_enroll_denied" in actions
+
+    def test_enroll_bad_ttl_config_returns_500(self, tmp_db_path):
+        """Некорректная конфигурация ttl заявок — видимая ошибка 500."""
+        app = create_app(db_path=tmp_db_path, auth_required=False,
+                         rate_limit_enabled=False,
+                         enroll_request_ttl_hours=0)
+        response = app.test_client().post(
+            "/api/v1/agents/enroll",
+            json={"request_id": "rid-ttl", "hostname": "h"},
+        )
+        assert response.status_code == 500
 
 
 class TestReportErrors:

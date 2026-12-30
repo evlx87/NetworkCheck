@@ -62,11 +62,16 @@ def make_payload(**overrides):
     return payload
 
 
-def enroll(conn, token_ttl_days=None, **token_kwargs):
-    """Создаёт токен регистрации и сразу обменивает его на агента."""
-    raw, _ = store.create_enrollment_token(conn, now=NOW, **token_kwargs)
-    return store.enroll_agent(conn, raw, now=NOW,
-                              token_ttl_days=token_ttl_days)
+def enroll(conn, token_ttl_days=None):
+    """Создаёт заявку на регистрацию и одобряет её (агент + токен)."""
+    request_id = "req-" + store.secrets.token_hex(8)
+    store.create_enroll_request(conn, request_id, now=NOW)
+    result = store.approve_enroll_request(conn, request_id, now=NOW,
+                                          token_ttl_days=token_ttl_days)
+    state = store.get_enroll_request(conn, request_id)
+    result["agent_token"] = state["agent_token"]
+    result["enrolled_at"] = state["decided_at"]
+    return result
 
 
 def agent_record(conn, agent):
@@ -87,64 +92,47 @@ def test_migrate_server_schema_rejects_newer_schema(conn):
     assert store.pending_server_migrations(conn) == []
 
 
-def test_create_enrollment_token_validates_arguments(conn):
-    """ttl_minutes <= 0 и max_uses < 1 — ValueError, токен не создаётся."""
+def test_request_functions_validate_input(conn):
+    """Некорректные идентификаторы и ttl — ошибки, агенты не создаются."""
+    with pytest.raises(store.EnrollmentError):
+        store.create_enroll_request(conn, "  ", now=NOW)
     with pytest.raises(ValueError):
-        store.create_enrollment_token(conn, ttl_minutes=0, now=NOW)
-    with pytest.raises(ValueError):
-        store.create_enrollment_token(conn, ttl_minutes=-5, now=NOW)
-    with pytest.raises(ValueError):
-        store.create_enrollment_token(conn, max_uses=0, now=NOW)
+        store.create_enroll_request(conn, "rid-v", ttl_hours=0, now=NOW)
+    assert store.get_enroll_request(conn, None) is None
+    assert store.reject_enroll_request(conn, None) is False
+    with pytest.raises(store.EnrollmentError):
+        store.approve_enroll_request(conn, None)
     assert conn.execute(
-        "SELECT COUNT(*) AS n FROM agent_enrollment_tokens"
+        "SELECT COUNT(*) AS n FROM agents"
     ).fetchone()["n"] == 0
 
 
-def test_list_enrollment_tokens_marks_broken_expiry_as_expired(conn):
-    """Нечитаемый expires_at трактуется как состояние expired."""
+def test_request_with_broken_expiry_is_treated_as_expired(conn):
+    """Нечитаемый expires_at означает истёкшую заявку."""
     conn.execute(
-        "INSERT INTO agent_enrollment_tokens"
-        " (token_hash, label, created_at, expires_at, max_uses, used_count)"
-        " VALUES ('h-broken', 'broken', ?, 'not-a-date', 1, 0)",
+        "INSERT INTO agent_enroll_requests"
+        " (request_id, created_at, expires_at, status)"
+        " VALUES ('rid-broken', ?, 'garbage', 'pending')",
         (NOW,),
     )
     conn.commit()
-    items = store.list_enrollment_tokens(conn, now=NOW)
-    assert len(items) == 1
-    assert items[0]["state"] == "expired"
-    assert items[0]["label"] == "broken"
-
-
-def test_enroll_agent_rejects_bad_registration_tokens(conn):
-    """Пустой/нестроковый/неизвестный токен регистрации — EnrollmentError."""
-    for bad in ("", None, 123, "enr_does_not_exist"):
-        with pytest.raises(store.EnrollmentError):
-            store.enroll_agent(conn, bad, now=NOW)
-    assert conn.execute(
-        "SELECT COUNT(*) AS n FROM agents"
-    ).fetchone()["n"] == 0
-
-
-def test_enroll_agent_treats_unparseable_expiry_as_expired(conn):
-    """expires_at без корректной даты означает истёкший токен."""
-    raw = "enr_broken_expiry"
-    conn.execute(
-        "INSERT INTO agent_enrollment_tokens"
-        " (token_hash, label, created_at, expires_at, max_uses, used_count)"
-        " VALUES (?, '', ?, 'garbage', 1, 0)",
-        (store._token_hash(raw), NOW),
-    )
-    conn.commit()
+    state = store.get_enroll_request(conn, "rid-broken", now=NOW)
+    assert state["status"] == "expired"
+    assert store.list_enroll_requests(conn, now=NOW) == []
     with pytest.raises(store.EnrollmentError):
-        store.enroll_agent(conn, raw, now=NOW)
+        store.approve_enroll_request(conn, "rid-broken", now=NOW)
+    # Повторный create с тем же id: expires_at='garbage' не удаляется
+    # чисткой (лексикографическое сравнение), заявка истекла.
+    with pytest.raises(store.EnrollmentError, match="истекла"):
+        store.create_enroll_request(conn, "rid-broken", now=NOW)
     assert conn.execute(
         "SELECT COUNT(*) AS n FROM agents"
     ).fetchone()["n"] == 0
 
 
-def test_enroll_agent_raises_when_used_count_race_is_lost(db_file, conn):
+def test_approve_raises_when_claim_race_is_lost(db_file, conn):
     """Условный UPDATE проиграл гонку (rowcount != 1) — отказ и откат."""
-    raw, _ = store.create_enrollment_token(conn, max_uses=2, now=NOW)
+    store.create_enroll_request(conn, "rid-race", now=NOW)
 
     class LostCursor:
         """Курсор с навсегда нулевым rowcount (проигранная гонка)."""
@@ -163,7 +151,7 @@ def test_enroll_agent_raises_when_used_count_race_is_lost(db_file, conn):
         def execute(self, sql, parameters=()):
             cursor = super().execute(sql, parameters)
             if sql.lstrip().upper().startswith(
-                    "UPDATE AGENT_ENROLLMENT_TOKENS"):
+                    "UPDATE AGENT_ENROLL_REQUESTS"):
                 return LostCursor(cursor)
             return cursor
 
@@ -171,38 +159,40 @@ def test_enroll_agent_raises_when_used_count_race_is_lost(db_file, conn):
     race_conn.row_factory = sqlite3.Row
     try:
         with pytest.raises(store.EnrollmentError):
-            store.enroll_agent(race_conn, raw, now=NOW)
+            store.approve_enroll_request(race_conn, "rid-race", now=NOW)
     finally:
         race_conn.close()
 
-    # Транзакция откачена: токен не израсходован, агент не создан.
+    # Транзакция откачена: заявка остаётся pending, агент не создан.
     row = conn.execute(
-        "SELECT used_count FROM agent_enrollment_tokens"
+        "SELECT status FROM agent_enroll_requests WHERE request_id = ?",
+        ("rid-race",),
     ).fetchone()
-    assert row["used_count"] == 0
+    assert row["status"] == "pending"
     assert conn.execute(
         "SELECT COUNT(*) AS n FROM agents"
     ).fetchone()["n"] == 0
 
 
-def test_enroll_agent_rolls_back_on_unexpected_error(conn, monkeypatch):
+def test_approve_rolls_back_on_unexpected_error(conn, monkeypatch):
     """Неожиданная ошибка внутри транзакции — rollback и проброс."""
-    raw, _ = store.create_enrollment_token(conn, now=NOW)
+    store.create_enroll_request(conn, "rid-boom", now=NOW)
 
-    def boom(count):
-        raise RuntimeError("сбой генератора токенов")
+    def boom(token):
+        raise RuntimeError("сбой хеширования токена")
 
-    monkeypatch.setattr(store.secrets, "token_hex", boom)
+    monkeypatch.setattr(store, "_token_hash", boom)
     with pytest.raises(RuntimeError):
-        store.enroll_agent(conn, raw, now=NOW)
+        store.approve_enroll_request(conn, "rid-boom", now=NOW)
 
     assert conn.execute(
         "SELECT COUNT(*) AS n FROM agents"
     ).fetchone()["n"] == 0
     row = conn.execute(
-        "SELECT used_count FROM agent_enrollment_tokens"
+        "SELECT status FROM agent_enroll_requests WHERE request_id = ?",
+        ("rid-boom",),
     ).fetchone()
-    assert row["used_count"] == 0
+    assert row["status"] == "pending"
 
 
 def test_authenticate_agent_rejects_invalid_and_expired_tokens(conn):

@@ -194,136 +194,250 @@ def test_save_state_cleanup_error_is_swallowed(tmp_path, monkeypatch):
 
 
 # ---------- enroll ----------
+def _post_pending_captured(capture, status=200):
+    """Подмена POST: захватывает запрос, возвращает «pending»."""
+    def fake_post(url, **kwargs):
+        capture.update(url=url, kwargs=kwargs)
+        return _Resp(status, {"status": "pending",
+                              "request_id": kwargs["json"]["request_id"]})
+    return fake_post
+
+
+def _get_seq(*responses):
+    """Последовательность ответов опроса; последний повторяется."""
+    state = {"n": 0}
+
+    def fake_get(url, **kwargs):
+        resp = responses[min(state["n"], len(responses) - 1)]
+        state["n"] += 1
+        return resp
+    return fake_get
+
+
 def test_enroll_existing_file_without_force(tmp_path):
     path = tmp_path / "agent.json"
     path.write_text("{})", encoding="utf-8")
 
     with pytest.raises(client.AgentClientError, match="--force"):
-        client.enroll("https://srv.local", "T", str(path))
+        client.enroll("https://srv.local", str(path))
 
 
-def test_enroll_requires_nonempty_token(monkeypatch, tmp_path):
-    posted = []
-    monkeypatch.setattr(
-        client.requests, "post", lambda *a, **kw: posted.append(a))
-
-    for bad in ("", "   ", None, 42):
-        with pytest.raises(client.AgentClientError,
-                       match="Не передан токен регистрации"):
-            client.enroll("https://srv.local", bad, _state_file(tmp_path))
-    assert posted == []
+def test_enroll_rejects_non_positive_wait_and_interval(tmp_path):
+    with pytest.raises(ValueError, match="wait должен быть больше нуля"):
+        client.enroll("https://srv.local", _state_file(tmp_path), wait=0)
+    with pytest.raises(ValueError, match="interval должен быть больше нуля"):
+        client.enroll("https://srv.local", _state_file(tmp_path), interval=0)
 
 
 def test_enroll_success_writes_state(monkeypatch, tmp_path):
-    seen = {}
-
-    def fake_post(url, **kwargs):
-        seen["url"] = url
-        seen.update(kwargs)
-        return _Resp(201, {
-            "agent_id": "AG-9",
-            "agent_token": "TOK-9",
-            "enrolled_at": "2026-06-01T10:00:00+00:00",
-        })
-
-    monkeypatch.setattr(client.requests, "post", fake_post)
+    posted = {}
+    approved = _Resp(200, {
+        "status": "approved", "agent_id": "AG-9", "agent_token": "TOK-9",
+        "decided_at": "2026-06-01T10:00:00+00:00",
+    })
     monkeypatch.setattr(client.socket, "gethostname", lambda: "HOST-X")
     path = tmp_path / "agent.json"
+    stream = io.StringIO()
 
-    state = client.enroll("https://srv.local/", "  REG-TOKEN  ", str(path),
-                          name=None, timeout=7, verify=False)
+    state = client.enroll(
+        "https://srv.local/", str(path), timeout=7, verify=False,
+        post=_post_pending_captured(posted),
+        get=_get_seq(_Resp(200, {"status": "pending"}), approved),
+        sleep=lambda seconds: None, stream=stream,
+    )
 
-    assert seen["url"] == "https://srv.local/api/v1/agents/enroll"
-    assert seen["json"] == {"token": "REG-TOKEN", "name": "HOST-X"}
-    assert seen["timeout"] == 7
-    assert seen["verify"] is False
-    assert seen["headers"]["User-Agent"].startswith("NetworkCheck-Agent/")
-    # Токен регистрации сохранён очищенным, server_url нормализован.
+    assert posted["url"] == "https://srv.local/api/v1/agents/enroll"
+    body = posted["kwargs"]["json"]
+    assert set(body) == {"request_id", "hostname", "os_info"}
+    assert len(body["request_id"]) == 36
+    assert body["hostname"] == "HOST-X"
+    assert posted["kwargs"]["timeout"] == 7
+    assert posted["kwargs"]["verify"] is False
+    assert posted["kwargs"]["headers"]["User-Agent"].startswith(
+        "NetworkCheck-Agent/")
     assert state["agent_token"] == "TOK-9"
     assert state["server_url"] == "https://srv.local"
     assert state["enrolled_at"] == "2026-06-01T10:00:00+00:00"
     assert state["verify"] is False
     assert json.loads(path.read_text(encoding="utf-8")) == state
+    output = stream.getvalue()
+    assert "Заявка на регистрацию отправлена" in output
+    assert "Агент зарегистрирован: AG-9" in output
 
 
-def test_enroll_success_default_timestamp(monkeypatch, tmp_path):
-    monkeypatch.setattr(
-        client.requests, "post",
-        lambda url, **kw: _Resp(201, {"agent_id": "A", "agent_token": "T"}))
+def test_enroll_default_os_info_and_timestamp(monkeypatch, tmp_path):
+    monkeypatch.setattr(client.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(client.platform, "release", lambda: "11")
+    posted = {}
+    approved = _Resp(200, {"status": "approved",
+                           "agent_id": "A", "agent_token": "T"})
 
-    state = client.enroll("https://srv.local", "T", _state_file(tmp_path))
+    state = client.enroll(
+        "https://srv.local", _state_file(tmp_path),
+        post=_post_pending_captured(posted),
+        get=_get_seq(approved), sleep=lambda seconds: None,
+    )
 
+    assert posted["kwargs"]["json"]["os_info"] == "Windows 11"
     # enrolled_at заполняется текущим UTC-временем без микросекунд.
     assert state["enrolled_at"].endswith("+00:00")
     assert "+" not in state["enrolled_at"][:-6]
 
 
-def test_enroll_connection_error(monkeypatch, tmp_path):
+def test_enroll_explicit_os_info_kept(tmp_path):
+    posted = {}
+
+    client.enroll(
+        "https://srv.local", _state_file(tmp_path), os_info="Ubuntu 24.04",
+        post=_post_pending_captured(posted),
+        get=_get_seq(_Resp(200, {"status": "approved",
+                                 "agent_id": "A", "agent_token": "T"})),
+        sleep=lambda s: None,
+    )
+
+    assert posted["kwargs"]["json"]["os_info"] == "Ubuntu 24.04"
+
+
+def test_enroll_connection_error_on_post(tmp_path):
     def broken_post(*args, **kwargs):
         raise requests.ConnectionError("сеть упала")
 
-    monkeypatch.setattr(client.requests, "post", broken_post)
-
     with pytest.raises(client.AgentClientError,
                        match="Не удалось подключиться к серверу"):
-        client.enroll("https://srv.local", "T", _state_file(tmp_path))
+        client.enroll("https://srv.local", _state_file(tmp_path),
+                      post=broken_post)
 
 
-def test_enroll_http_error_with_json_detail(monkeypatch, tmp_path):
-    monkeypatch.setattr(
-        client.requests, "post",
-        lambda url, **kw: _Resp(400, {"error": "токен истёк"}))
+def test_enroll_rate_limited_on_post(tmp_path):
+    limited = _Resp(429, {"error": "лимит"})
 
+    with pytest.raises(client.AgentRateLimited, match="429"):
+        client.enroll("https://srv.local", _state_file(tmp_path),
+                      post=lambda url, **kw: limited)
+
+
+@pytest.mark.parametrize("resp,expected", [
+    (_Resp(400, {"error": "заявка отклонена"}), "HTTP 400"),
+    (_Resp(409, {"error": "уже обработана"}), "уже обработана"),
+])
+def test_enroll_post_http_error_details(tmp_path, resp, expected):
     with pytest.raises(client.AgentClientError) as excinfo:
-        client.enroll("https://srv.local", "T", _state_file(tmp_path))
+        client.enroll("https://srv.local", _state_file(tmp_path),
+                      post=lambda url, **kw: resp)
 
-    assert "HTTP 400" in str(excinfo.value)
-    assert "токен истёк" in str(excinfo.value)
+    assert expected in str(excinfo.value)
 
 
-def test_enroll_http_error_with_plain_text(monkeypatch, tmp_path):
-    monkeypatch.setattr(
-        client.requests, "post",
-        lambda url, **kw: _Resp(502, text="шлюз вернул ошибку",
-                                bad_json=True))
+def test_enroll_post_plain_text_error(tmp_path):
+    gateway = _Resp(502, text="шлюз вернул ошибку", bad_json=True)
 
     with pytest.raises(client.AgentClientError, match="шлюз вернул ошибку"):
-        client.enroll("https://srv.local", "T", _state_file(tmp_path))
+        client.enroll("https://srv.local", _state_file(tmp_path),
+                      post=lambda url, **kw: gateway)
 
 
-def test_enroll_bad_json_body(monkeypatch, tmp_path):
-    monkeypatch.setattr(
-        client.requests, "post",
-        lambda url, **kw: _Resp(201, bad_json=True))
+def test_enroll_poll_404_unknown_request(tmp_path):
+    missing = _Resp(404, {"error": "не найдена"})
+
+    with pytest.raises(client.AgentClientError, match="не узнаёт заявку"):
+        client.enroll(
+            "https://srv.local", _state_file(tmp_path),
+            post=_post_pending_captured({}), get=_get_seq(missing),
+            sleep=lambda seconds: None,
+        )
+
+
+def test_enroll_poll_rejected(tmp_path):
+    rejected = _Resp(200, {"status": "rejected"})
 
     with pytest.raises(client.AgentClientError,
-                       match="некорректный JSON регистрации"):
-        client.enroll("https://srv.local", "T", _state_file(tmp_path))
+                       match="отклонена администратором"):
+        client.enroll(
+            "https://srv.local", _state_file(tmp_path),
+            post=_post_pending_captured({}), get=_get_seq(rejected),
+            sleep=lambda seconds: None,
+        )
 
 
-@pytest.mark.parametrize("payload", [
-    {},                                   # нет полей
-    {"agent_id": "A"},                    # нет токена
-    {"agent_token": "T"},                 # нет id
-    ["массив"],                           # не dict
+def test_enroll_poll_expired(tmp_path):
+    expired = _Resp(200, {"status": "expired"})
+
+    with pytest.raises(client.AgentClientError, match="истекла"):
+        client.enroll(
+            "https://srv.local", _state_file(tmp_path),
+            post=_post_pending_captured({}), get=_get_seq(expired),
+            sleep=lambda seconds: None,
+        )
+
+
+def test_enroll_poll_approved_without_token(tmp_path):
+    empty = _Resp(200, {"status": "approved"})
+
+    with pytest.raises(client.AgentClientError, match="agent_id/agent_token"):
+        client.enroll(
+            "https://srv.local", _state_file(tmp_path),
+            post=_post_pending_captured({}), get=_get_seq(empty),
+            sleep=lambda seconds: None,
+        )
+
+
+def test_enroll_poll_network_error_then_approved(tmp_path):
+    calls = {"n": 0}
+    approved = _Resp(200, {"status": "approved",
+                           "agent_id": "AG-N", "agent_token": "TOK-N"})
+
+    def flaky_get(url, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise requests.ConnectionError("reset")
+        return approved
+
+    state = client.enroll(
+        "https://srv.local", _state_file(tmp_path),
+        post=_post_pending_captured({}), get=flaky_get,
+        sleep=lambda seconds: None,
+    )
+
+    assert state["agent_id"] == "AG-N"
+    assert calls["n"] == 2
+
+
+@pytest.mark.parametrize("resp", [
+    _Resp(200, {"status": "weird"}),   # неизвестный статус заявки
+    _Resp(200, bad_json=True),         # некорректный JSON при опросе
+    _Resp(500),                        # неожиданный HTTP-код
 ])
-def test_enroll_incomplete_payload(monkeypatch, tmp_path, payload):
-    monkeypatch.setattr(
-        client.requests, "post", lambda url, **kw: _Resp(201, payload))
+def test_enroll_poll_transient_errors_end_with_timeout(tmp_path, resp):
+    with pytest.raises(client.AgentClientError, match="не одобрил заявку за"):
+        client.enroll(
+            "https://srv.local", _state_file(tmp_path),
+            post=_post_pending_captured({}), get=_get_seq(resp),
+            wait=0.05, interval=0.01, sleep=lambda seconds: None,
+        )
 
-    with pytest.raises(client.AgentClientError,
-                       match="agent_id/agent_token"):
-        client.enroll("https://srv.local", "T", _state_file(tmp_path))
+
+def test_enroll_wait_timeout_always_pending(tmp_path):
+    pending = _Resp(200, {"status": "pending"})
+
+    with pytest.raises(client.AgentClientError, match="не одобрил заявку за"):
+        client.enroll(
+            "https://srv.local", _state_file(tmp_path),
+            post=_post_pending_captured({}), get=_get_seq(pending),
+            wait=0.05, interval=0.01, sleep=lambda seconds: None,
+        )
 
 
-def test_enroll_force_overwrites_existing(tmp_path, monkeypatch):
+def test_enroll_force_overwrites_existing(tmp_path):
     path = tmp_path / "agent.json"
     path.write_text("старое содержимое", encoding="utf-8")
-    monkeypatch.setattr(
-        client.requests, "post",
-        lambda url, **kw: _Resp(201, {"agent_id": "A2", "agent_token": "T2"}))
+    approved = _Resp(200, {"status": "approved",
+                           "agent_id": "A2", "agent_token": "T2"})
 
-    state = client.enroll("https://srv.local", "T", str(path), force=True)
+    state = client.enroll(
+        "https://srv.local", str(path), force=True,
+        post=_post_pending_captured({}, status=201),
+        get=_get_seq(approved), sleep=lambda seconds: None,
+    )
 
     assert state["agent_id"] == "A2"
     assert json.loads(path.read_text(encoding="utf-8"))["agent_id"] == "A2"
