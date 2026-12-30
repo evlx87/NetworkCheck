@@ -624,7 +624,6 @@ enrich_max_concurrent = 32
 | `NCHECK_SERVER_ENROLL_WINDOW_MINUTES` | `server.enroll_window_minutes` |
 | `NCHECK_SERVER_AGENT_TOKEN_TTL_DAYS` | `server.agent_token_ttl_days` |
 | `NCHECK_SERVER_REPORT_HISTORY_LIMIT` | `server.report_history_limit` |
-| `NCHECK_ENROLL_TOKEN` | Токен регистрации для `ncheck-agent enroll` (читается самим агентом) |
 | `NCHECK_DEFAULT_REPORT` | `reports.default_excel` |
 | `NCHECK_RETENTION_DAYS` | `retention.known_retention_days` |
 | `NCHECK_NOTIFY_ENABLED` | `notifications.enabled` |
