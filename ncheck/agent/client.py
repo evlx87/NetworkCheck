@@ -42,6 +42,14 @@ class AgentTokenRejected(AgentClientError):
     """
 
 
+class AgentRateLimited(AgentClientError):
+    """Сервер ограничил частоту запросов (HTTP 429) — временный лимит.
+
+    В отличие от отклонённого отчёта, повтор осмысленен: цикл агента
+    пропускает текущую итерацию и пробует снова после паузы.
+    """
+
+
 def normalize_server_url(url):
     value = str(url or "").strip().rstrip("/")
     parsed = urlsplit(value)
@@ -143,7 +151,7 @@ def enroll(server_url, enrollment_token, state_file, name=None,
     if response.status_code == 429:
         logger.warning("сервер ограничивает частоту регистрации (HTTP 429): %s",
                        base_url)
-        raise AgentClientError(
+        raise AgentRateLimited(
             "Сервер ограничивает частоту регистрации (HTTP 429): "
             "повторите попытку позже"
         )
@@ -212,7 +220,11 @@ def send_inventory_once(state, report=None, timeout=15, post=None,
         )
     if response.status_code == 429:
         logger.warning("сервер ограничивает частоту отправки (HTTP 429): "
-                       "отчёт не отправлен, повторите позже")
+                       "отчёт не отправлен, повторим позже")
+        raise AgentRateLimited(
+            "Сервер ограничивает частоту отправки (HTTP 429): "
+            "отчёт не отправлен, повторите попытку позже"
+        )
     if response.status_code != 200:
         logger.error("сервер отклонил отчёт: HTTP %s: %s",
                      response.status_code, _response_error(response))
@@ -269,6 +281,13 @@ def run_agent(state_file, interval=300, once=False, timeout=15, post=None,
                 file=sys.stderr, flush=True,
             )
             return False
+        except AgentRateLimited as exc:
+            # HTTP 429 — временное ограничение частоты: цикл продолжит
+            # работу после паузы (в режиме --once это код возврата 1).
+            ok = False
+            logger.warning("сервер ограничивает частоту отправки: %s", exc)
+            now = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S")
+            print(f"[{now}] [~] {exc}", file=sys.stderr, flush=True)
         except Exception as exc:
             ok = False
             logger.error("сбой при отправке отчёта: %s", exc)

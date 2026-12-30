@@ -154,20 +154,13 @@ def _build_snapshot_ipv6(network, known_devices, timestamp,
             dtype, conf = classify_device(dev["open_ports"],
                                           dev.get("manufacturer", ""))
             if dtype:
-                cur_conf = dev.get("confidence") or 0
-                prev_type = dev.get("device_type") or ""
-                if not prev_type or conf >= cur_conf:
-                    dev["device_type"] = dtype
-                    if conf > cur_conf:
-                        dev["confidence"] = conf
-                    logger.debug("IPv6 %s: тип %s (было %s), уверенность %.2f",
-                                 dev["ip"], dtype, prev_type or "—",
-                                 conf)
-                else:
-                    logger.debug(
-                        "IPv6 %s: класс %s не применён — уже есть %s "
-                        "(уверенность %.2f ≥ %.2f)",
-                        dev["ip"], dtype, prev_type, cur_conf, conf)
+                # Устройства снимка создаются заново на фазе NDP:
+                # предыдущей классификации у них нет, тип применяется
+                # напрямую, без сравнения с существующим.
+                dev["device_type"] = dtype
+                dev["confidence"] = conf
+                logger.debug("IPv6 %s: тип %s (уверенность %.2f)",
+                             dev["ip"], dtype, conf)
             dev["passive_only"] = not dev["open_ports"]
         _log_phase("ports6", t0, devices=len(online_devices))
 
