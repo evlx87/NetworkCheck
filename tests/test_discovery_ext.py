@@ -476,3 +476,106 @@ def test_module_import_degrades_without_netbios_and_nmap(monkeypatch):
     assert module.NBNSQueryResponse is None
     assert module.nmap is None
     assert module.HAS_NMAP is False
+
+
+# ---------- Подстройка nmap-аргументов под привилегии ----------
+def test_prepare_nmap_args_root_unchanged():
+    # root (euid == 0) — аргументы не трогаем.
+    args, changed = discovery.prepare_nmap_args("-T4 -sS", euid=0)
+    assert args == "-T4 -sS"
+    assert changed is False
+
+
+def test_prepare_nmap_args_no_priv_tokens_unchanged():
+    # -sT/-Pn не требуют raw-пакетов — не меняем даже без root.
+    args, changed = discovery.prepare_nmap_args("-T4 -sT -Pn", euid=1000,
+                                                has_cap=False)
+    assert args == "-T4 -sT -Pn"
+    assert changed is False
+
+
+def test_prepare_nmap_args_no_cap_downgrades_sS_to_sT():
+    args, changed = discovery.prepare_nmap_args("-T4 -sS -Pn", euid=1000,
+                                                has_cap=False)
+    assert args == "-T4 -sT -Pn"
+    assert changed is True
+
+
+def test_prepare_nmap_args_with_cap_adds_privileged():
+    args, changed = discovery.prepare_nmap_args("-T4 -sS", euid=1000,
+                                                has_cap=True)
+    assert args == "--privileged -T4 -sS"
+    assert changed is True
+
+
+def test_prepare_nmap_args_with_cap_idempotent():
+    # --privileged уже есть — не дублируем.
+    args, changed = discovery.prepare_nmap_args("--privileged -T4 -sS",
+                                                euid=1000, has_cap=True)
+    assert args == "--privileged -T4 -sS"
+    assert changed is False
+
+
+def test_prepare_nmap_args_empty_and_none():
+    assert discovery.prepare_nmap_args(None, euid=1000,
+                                       has_cap=False) == (None, False)
+    assert discovery.prepare_nmap_args("", euid=1000,
+                                       has_cap=True) == ("", False)
+
+
+def test_prepare_nmap_args_no_cap_other_priv_token_unchanged():
+    # -O без -sS и без cap: аргументы не меняем (nmap откажет сам).
+    args, changed = discovery.prepare_nmap_args("-T4 -O", euid=1000,
+                                                has_cap=False)
+    assert args == "-T4 -O"
+    assert changed is False
+
+
+def test_has_raw_capability_caches_result(monkeypatch):
+    monkeypatch.setattr(discovery, "_cap_state",
+                        {"checked": False, "has": False})
+    calls = {"n": 0}
+
+    class _Sock:
+        def close(self):
+            pass
+
+    def fake_socket(*a, **k):
+        calls["n"] += 1
+        return _Sock()
+
+    monkeypatch.setattr(discovery, "socket", types.SimpleNamespace(
+        AF_INET=2, SOCK_RAW=3, IPPROTO_RAW=255, socket=fake_socket))
+    assert discovery.has_raw_capability() is True
+    assert discovery.has_raw_capability() is True
+    assert calls["n"] == 1  # второй вызов — из кэша
+
+
+def test_has_raw_capability_false_on_permission_error(monkeypatch):
+    monkeypatch.setattr(discovery, "_cap_state",
+                        {"checked": False, "has": False})
+
+    def fake_socket(*a, **k):
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(discovery, "socket", types.SimpleNamespace(
+        AF_INET=2, SOCK_RAW=3, IPPROTO_RAW=255, socket=fake_socket))
+    assert discovery.has_raw_capability() is False
+
+
+def test_warn_arp_permission_marks_warned_once(monkeypatch):
+    state = {"warned": False}
+    monkeypatch.setattr(discovery, "_arp_perm_state", state)
+    discovery._warn_arp_permission(
+        PermissionError(1, "Operation not permitted"))
+    assert state["warned"] is True
+    # повторный вызов не падает и состояние не меняет
+    discovery._warn_arp_permission(OSError(1, "Operation not permitted"))
+    assert state["warned"] is True
+
+
+def test_warn_arp_permission_ignores_other_errors(monkeypatch):
+    state = {"warned": False}
+    monkeypatch.setattr(discovery, "_arp_perm_state", state)
+    discovery._warn_arp_permission(ValueError("bad packet"))
+    assert state["warned"] is False

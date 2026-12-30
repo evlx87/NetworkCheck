@@ -18,7 +18,8 @@ sudo .venv/bin/ncheck --check      # пробный ARP-запрос к перв
 |---|---|
 | `ARP-скан вернул 0 устройств` | Запуск через `sudo`; правильная подсеть (`--subnet` / `scan.subnet`); в WSL2 — mirrored networking (`networkingMode=mirrored` в `.wslconfig`, затем `wsl --shutdown`) |
 | `--check` возвращает 1 | Интерфейсы (`ip addr`), firewall, доступность выбранного хоста; попробуйте другой IP вручную (`ping`) |
-| Порты пустые без root | SYN `-sS` требует root: запустите `sudo` или явно укажите TCP-connect `--nmap-args="-T4 -sT"` (без root CLI сам заменяет `-sS` на `-sT`, если находит его в аргументах) |
+| Порты пустые без root | SYN `-sS` требует root или `CAP_NET_RAW`: с capabilities nmap получает `--privileged` автоматически, без них `-sS` заменяется на `-sT` (единая точка — `ncheck.discovery.prepare_nmap_args`). Для полного SYN-скана выдайте процессу `CAP_NET_RAW` |
+| Устройства есть, но порты/тип пустые (сервер) | Сервер под systemd с `User=ncheck`: nmap отказывает `-sS` без `--privileged`, даже с `CAP_NET_RAW`. Проверьте лог на `Скан портов … не удался` / `requires root privileges` и что юнит выдаёт `AmbientCapabilities=CAP_NET_RAW`; без capabilities будет connect-скан `-sT` |
 | `python-nmap не найден` / nmap не работает | `sudo apt install nmap`, затем переустановить пакет (`pip install -e .`) |
 | PowerShell не найден (WSL) | Установите PowerShell или проверьте путь `/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe`; используется как fallback DNS/NetBIOS-резолвинга |
 | Нет `snmpget` / `nmblookup` | `sudo apt install snmp` / `samba-common-bin`; без них соответствующие проверки просто пропускаются |
