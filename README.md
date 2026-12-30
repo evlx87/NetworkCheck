@@ -1,5 +1,9 @@
 # NetworkCheck
 
+[![CI](https://github.com/evlx87/NetworkCheck/actions/workflows/ci.yml/badge.svg)](https://github.com/evlx87/NetworkCheck/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)
+
 **NetworkCheck** — консольный сканер локальной IPv4-сети для инвентаризации устройств, наблюдения за изменениями и формирования отчётов.
 
 Пакет умеет обнаруживать хосты через ARP и пассивный трафик, обогащать профили устройств, сканировать порты и баннеры, классифицировать оборудование, вести реестр и историю сканов, строить Excel/JSON/PDF/HTML-отчёты, а также хранить устройства и их активы в SQLite.
