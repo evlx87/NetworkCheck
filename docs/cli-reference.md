@@ -151,8 +151,9 @@ ncheck-server [--version] <команда>
 ├── scheduler             # автономный планировщик скана (сервис/cron, R12)
 ├── scan-once               # один сетевой скан и выход
 ├── key      create | list | revoke   # API-ключи RBAC
-└── agent    pending | approve | reject | list | rotate | revoke
-                                      # заявки на регистрацию и агенты (agnt_)
+└── agent    pending | approve | reject | list | rotate | revoke | config
+                                      # заявки на регистрацию, агенты (agnt_),
+                                      # server-driven конфигурация
 ```
 
 Подкоманда обязательна (`required=True`); без неё печатается справка и возвращается код 1. Все команды, кроме `serve`/`scan-once`/`init-db`, инициализируют схему БД перед работой.
@@ -227,6 +228,10 @@ ncheck-server [--version] <команда>
 | `agent list` | — | Агенты: `agent_id`, статус (`online`/`offline`/`pending`/`revoked`), хост, версия, `last_seen`, срок токена |
 | `agent rotate <agent_id>` | позиционный id агента из `agent list` | Ротация постоянного токена: старый токен немедленно недействителен, новый `agnt_...` показывается один раз |
 | `agent revoke <agent_id>` | позиционный id агента | Отозвать агента: его токен перестаёт приниматься |
+| `agent config show` | `--agent <agent_id>` | Актуальная конфигурация (глобальная или агента): `report_interval_seconds` |
+| `agent config set <key> <value>` | `--agent <agent_id>` | Задать настройку (глобально или для агента); `report_interval_seconds` — 10–86400 с; аудит `agent_setting_set` |
+| `agent config reset <key>` | `--agent <agent_id>` | Сбросить настройку: действует глобальная настройка или `server.agent_report_interval_seconds` |
+| `agent config list` | `--agent <agent_id>` | Сохранённые настройки (все, глобальные или по агенту) |
 
 ### `init-db` и `notify-test`
 

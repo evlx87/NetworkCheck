@@ -117,6 +117,43 @@ def build_parser():
     )
     agent_revoke.add_argument("agent_id", help="Id агента из agent list")
 
+    agent_config = agent_sub.add_parser(
+        "config", help="Настройки агентов (server-driven конфигурация, "
+                       "направление 6.2): интервал отчётов"
+    )
+    agent_config_sub = agent_config.add_subparsers(
+        dest="agent_config_command", required=True
+    )
+    agent_config_show = agent_config_sub.add_parser(
+        "show", help="Актуальная конфигурация (глобальная или агента)"
+    )
+    agent_config_show.add_argument(
+        "--agent", default=None, help="Id агента из agent list"
+    )
+    agent_config_set = agent_config_sub.add_parser(
+        "set", help="Задать настройку (глобально или для агента)"
+    )
+    agent_config_set.add_argument(
+        "key", help="Ключ настройки, например report_interval_seconds"
+    )
+    agent_config_set.add_argument("value", help="Значение настройки")
+    agent_config_set.add_argument(
+        "--agent", default=None, help="Id агента из agent list"
+    )
+    agent_config_reset = agent_config_sub.add_parser(
+        "reset", help="Сбросить настройку (глобальную или агентскую)"
+    )
+    agent_config_reset.add_argument("key", help="Ключ настройки")
+    agent_config_reset.add_argument(
+        "--agent", default=None, help="Id агента из agent list"
+    )
+    agent_config_list = agent_config_sub.add_parser(
+        "list", help="Сохранённые настройки"
+    )
+    agent_config_list.add_argument(
+        "--agent", default=None, help="Показать настройки агента"
+    )
+
     serve = sub.add_parser("serve", help="Запустить API и веб-дашборд")
     serve.add_argument("--host", default=settings.get("server.host"))
     serve.add_argument("--port", type=int, default=settings.get("server.port"))
@@ -384,6 +421,65 @@ def main(argv=None):
                 print(f"    Момент ротации: {rotated_at}")
                 print("[!] Старый токен больше не действует; новый "
                       "показывается один раз.")
+                return 0
+            if args.agent_command == "config":
+                try:
+                    default_interval = int(settings.get(
+                        "server.agent_report_interval_seconds"
+                    ))
+                except (TypeError, ValueError):
+                    parser.error(
+                        "server.agent_report_interval_seconds должен "
+                        "быть целым числом"
+                    )
+                defaults = {
+                    "report_interval_seconds": default_interval,
+                }
+                scope_arg = args.agent or ""
+                sub_cmd = args.agent_config_command
+                if sub_cmd == "show":
+                    config = store.effective_agent_config(
+                        conn, scope_arg, defaults=defaults
+                    )
+                    label = (f"агента {args.agent}" if args.agent
+                             else "глобальная (для всех агентов)")
+                    print(f"[i] Конфигурация {label}:")
+                    for key in sorted(config):
+                        print(f"    {key} = {config[key]}")
+                    return 0
+                if sub_cmd == "set":
+                    try:
+                        record = store.set_agent_setting(
+                            conn, scope_arg, args.key, args.value,
+                            actor="cli",
+                        )
+                    except ValueError as exc:
+                        print(f"[!] {exc}", file=sys.stderr)
+                        return 1
+                    scope = record["agent_id"] or "(глобально)"
+                    print(f"[+] Настройка {record['key']}="
+                          f"{record['value']} сохранена ({scope})")
+                    return 0
+                if sub_cmd == "reset":
+                    if store.unset_agent_setting(conn, scope_arg,
+                                                 args.key, actor="cli"):
+                        scope = args.agent or "(глобально)"
+                        print(f"[+] Настройка {args.key} сброшена "
+                              f"({scope}): действует глобальная настройка "
+                              "или значение конфигурации сервера")
+                        return 0
+                    print(f"[!] Настройка {args.key} не найдена",
+                          file=sys.stderr)
+                    return 1
+                # list
+                rows = store.list_agent_settings(conn, args.agent)
+                if not rows:
+                    print("[i] Настроек нет")
+                    return 0
+                for row in rows:
+                    scope = row["agent_id"] or "(глобально)"
+                    print(f"{scope}; {row['key']}={row['value']}; "
+                          f"обновлено={row['updated_at']}")
                 return 0
             # revoke
             if store.revoke_agent(conn, args.agent_id):

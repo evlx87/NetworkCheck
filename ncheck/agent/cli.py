@@ -81,7 +81,9 @@ def build_parser():
     run = sub.add_parser("run", help="Отправлять отчёт один раз или периодически")
     run.add_argument("--state-file", default=default_state_file())
     run.add_argument("--interval", type=int, default=300,
-                     help="Интервал между отчётами в секундах (по умолчанию 300)")
+                     help="Начальный интервал между отчётами в секундах "
+                          "(по умолчанию 300); сервер может задать свой "
+                          "через /api/v1/agents/config (направление 6.2)")
     run.add_argument("--once", action="store_true",
                      help="Отправить один отчёт и завершиться")
     run.add_argument("--timeout", type=float, default=15)

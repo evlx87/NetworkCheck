@@ -10,6 +10,13 @@ logger = logging.getLogger(__name__)
 
 REPORT_SCHEMA_VERSION = 1
 
+# Направление 6.2 (server-driven конфигурация агентов): границы интервала
+# отчётов. Общая константа клиента и сервера: сервер валидирует значение
+# при записи (store.set_agent_setting), агент — при применении
+# (client._config_interval).
+REPORT_INTERVAL_MIN_SECONDS = 10
+REPORT_INTERVAL_MAX_SECONDS = 86400
+
 
 class ReportValidationError(ValueError):
     """Структура отчёта агента не прошла проверку."""

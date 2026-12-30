@@ -62,6 +62,10 @@ DEFAULT_CONFIG = {
         "port": 8080,
         "scan_interval_seconds": 600,
         "agent_stale_after_seconds": 900,
+        # Интервал отчётов агента по умолчанию, секунды (направление
+        # 6.2). Сервер отдаёт его агенту через GET /api/v1/agents/config;
+        # переопределение — в БД: ncheck-server agent config set.
+        "agent_report_interval_seconds": 300,
         "auto_scan": True,
         # Сканировать ли открытые порты в фоновых сканах сервера
         # (serve/scheduler). Результат виден в дашборде: колонка «Порты»

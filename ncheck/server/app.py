@@ -60,7 +60,8 @@ def create_app(db_path=None, stale_after_seconds=None,
                auth_required=None, rate_limit_enabled=None,
                api_rate_limit_per_minute=None, enroll_attempts=None,
                enroll_window_minutes=None, agent_token_ttl_days=None,
-               enroll_request_ttl_hours=None, include_dashboard=None):
+               enroll_request_ttl_hours=None, include_dashboard=None,
+               agent_report_interval_seconds=None):
     """Создаёт приложение. Для тестов можно передать временный путь БД.
 
     ``auth_required`` — обязательна ли аутентификация /api/* ключами RBAC
@@ -93,6 +94,10 @@ def create_app(db_path=None, stale_after_seconds=None,
     if enroll_request_ttl_hours is None:
         enroll_request_ttl_hours = settings.get(
             "server.enroll_request_ttl_hours"
+        )
+    if agent_report_interval_seconds is None:
+        agent_report_interval_seconds = settings.get(
+            "server.agent_report_interval_seconds"
         )
     if include_dashboard is None:
         include_dashboard = bool(settings.get("server.dashboard_enabled"))
@@ -1133,6 +1138,54 @@ def create_app(db_path=None, stale_after_seconds=None,
         )
         result["ok"] = True
         return jsonify(result), 200
+
+    @app.get("/api/v1/agents/config")
+    def agent_config():
+        """Актуальная конфигурация агента с сервера (направление 6.2).
+
+        Агент опрашивает endpoint каждый цикл и применяет интервал
+        отчётов на лету (client.run_agent). 200: ``{"ok": true,
+        "config": {"report_interval_seconds": N}}``; 401 — токен агента
+        отсутствует, неизвестен, отозван или истёк.
+        """
+        token = _bearer_token()
+        if not token:
+            return _error(
+                "Требуется Authorization: Bearer <токен агента>", 401
+            )
+        conn = connect()
+        try:
+            status = store.agent_token_status(conn, token)
+            if status == "unknown":
+                return _error("Неизвестный токен агента", 401)
+            if status != "ok":
+                return _error(
+                    "Токен агента отозван или истёк: требуется повторная "
+                    "регистрация — выполните ncheck-agent enroll --force, "
+                    "затем администратор одобряет заявку "
+                    "(ncheck-server agent pending / approve)",
+                    401,
+                )
+            agent = store.authenticate_agent(conn, token)
+            if agent is None:
+                return _error("Неизвестный токен агента", 401)
+            config = store.effective_agent_config(
+                conn,
+                agent["agent_id"],
+                defaults={
+                    "report_interval_seconds": int(
+                        agent_report_interval_seconds
+                    ),
+                },
+            )
+        finally:
+            conn.close()
+        logger.debug(
+            "Конфигурация агента выдана: agent_id=%s, интервал=%s с, IP=%s",
+            agent["agent_id"], config.get("report_interval_seconds"),
+            request.remote_addr or "?",
+        )
+        return jsonify({"ok": True, "config": config}), 200
 
     @app.errorhandler(404)
     def not_found(_exc):

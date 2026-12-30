@@ -88,6 +88,7 @@
 | `port` | int | `8080` | Порт сервера |
 | `scan_interval_seconds` | int | `600` | Периодичность фонового сетевого скана |
 | `agent_stale_after_seconds` | int | `900` | Через сколько секунд без отчёта агент считается offline |
+| `agent_report_interval_seconds` | int | `300` | Интервал отчётов агента по умолчанию, секунды (направление 6.2): сервер передаёт его агенту через `GET /api/v1/agents/config`; переопределение по агенту — `ncheck-server agent config set report_interval_seconds <N> --agent <id>` |
 | `auto_scan` | bool | `true` | Запускать ли фоновый сетевой скан вместе с сервером (отключается также `serve --no-scheduler`); скан можно вынести в автономный планировщик `ncheck-server scheduler` (R12) |
 | `auto_scan_ports` | bool | `false` | Сканировать ли открытые порты в фоновых сканах сервера (`serve`/`scheduler`); требует nmap, переопределяется `--enable-ports`. Результат виден в дашборде: колонка «Порты», карточка устройства, отчёты по скану |
 | `dashboard_enabled` | bool | `true` | Отдавать ли веб-дашборд («/») вместе с API. `false` — режим «только API»: страница дашборда отвечает 404, работают `/api/*`. То же самое дают `serve --no-dashboard` и `NCHECK_SERVER_DASHBOARD` |

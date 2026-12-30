@@ -128,6 +128,16 @@ COMMENTS = {
             "pre": ["Через сколько секунд без отчёта агент считается offline."],
             "post": [],
         },
+        "agent_report_interval_seconds": {
+            "pre": [
+                "Интервал отчётов агента по умолчанию, секунды",
+                "(направление 6.2). Сервер отдаёт его агенту через",
+                "GET /api/v1/agents/config; переопределение — в БД:",
+                "ncheck-server agent config set report_interval_seconds N",
+                "[--agent ID].",
+            ],
+            "post": [],
+        },
         "auto_scan": {
             "pre": [
                 "Запускать ли фоновый сетевой скан вместе с сервером.",
