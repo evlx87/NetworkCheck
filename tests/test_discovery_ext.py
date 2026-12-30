@@ -532,6 +532,11 @@ def test_prepare_nmap_args_no_cap_other_priv_token_unchanged():
 
 
 def test_has_raw_capability_caches_result(monkeypatch):
+    # На Windows-ранере os.name == "nt" и проба raw-сокета
+    # намеренно пропускается: эмулируем POSIX-ветку,
+    # чтобы проверялись сама проба и кэш (monkeypatch
+    # восстановит os.name после теста).
+    monkeypatch.setattr(discovery.os, "name", "posix")
     monkeypatch.setattr(discovery, "_cap_state",
                         {"checked": False, "has": False})
     calls = {"n": 0}
@@ -552,6 +557,8 @@ def test_has_raw_capability_caches_result(monkeypatch):
 
 
 def test_has_raw_capability_false_on_permission_error(monkeypatch):
+    # Та же эмуляция POSIX-ветки: на nt проба не выполняется.
+    monkeypatch.setattr(discovery.os, "name", "posix")
     monkeypatch.setattr(discovery, "_cap_state",
                         {"checked": False, "has": False})
 
