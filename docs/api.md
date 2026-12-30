@@ -114,7 +114,7 @@ ncheck-server serve --cert server.pem --key server.key  # встроенный H
 | POST | `/api/v1/agents/enroll` | не требуется (контур агентов) | Создание заявки на регистрацию агента |
 | GET | `/api/v1/agents/enroll/<request_id>` | не требуется (контур агентов) | Состояние заявки; после одобрения выдаёт токен агента (один раз) |
 | POST | `/api/v1/agents/report` | токен агента `agnt_` (Bearer) | Приём отчёта агента (инвентарь) |
-| GET | `/api/v1/agents/config` | токен агента `agnt_` (Bearer) | Конфигурация агента: интервал отчётов, `auto_update`, целевая сборка |
+| GET | `/api/v1/agents/config` | токен агента `agnt_` (Bearer) | Конфигурация агента: интервал отчётов, `auto_update`, `force_update` (push-триггер), целевая сборка |
 | GET | `/api/v1/agents/builds/download` | токен агента `agnt_` (Bearer) | Целевая сборка агента (zip); 404 — не назначена, 410 — файл удалён |
 | POST | `/api/v1/agents/update-status` | токен агента `agnt_` (Bearer) | Результат обновления: `applied`/`failed`/`rolled_back`/`skipped` |
 | GET | `/api/v1/agent-builds` | API-ключ | Список сборок на сервере (чтение; управление — CLI) |
@@ -388,7 +388,7 @@ curl -s http://127.0.0.1:8080/api/v1/agents/config \
 ```
 
 - Аутентификация: только `Authorization: Bearer agnt_...` (API-ключи RBAC здесь не работают).
-- **200**: `{"ok": true, "config": {"report_interval_seconds": 300, "auto_update": true, "build": {...}|null}}`. Приоритет настроек: настройка агента > глобальная настройка > значения по умолчанию конфигурации сервера; управление — `ncheck-server agent config show/set/reset/list`, хранение в таблице `agent_settings` (серверная схема v7). Поле `build` (направление 6.3) — целевая сборка: `version`, `sha256`, `size_bytes`, `filename`, `download`; `null`, если сборка не назначена. `auto_update` — разрешены ли автоматические обновления (настройка `auto_update`, по умолчанию `true`).
+- **200**: `{"ok": true, "config": {"report_interval_seconds": 300, "auto_update": true, "build": {...}|null}}`. Приоритет настроек: настройка агента > глобальная настройка > значения по умолчанию конфигурации сервера; управление — `ncheck-server agent config show/set/reset/list`, хранение в таблице `agent_settings` (серверная схема v7). Поле `build` (направление 6.3) — целевая сборка: `version`, `sha256`, `size_bytes`, `filename`, `download`; `null`, если сборка не назначена. `auto_update` — разрешены ли автоматические обновления (настройка `auto_update`, по умолчанию `true`). Поле `force_update` (направление 6.4, фаза 2) — push-триггер обновления: `true`, если администратор запросил срочное обновление (`POST /api/admin/v1/agents/<agent_id>/trigger-update`); флаг израсходуется, когда агент отчитается о результате (`POST /api/v1/agents/update-status`).
 - **401**: нет/неизвестный/отозванный/истёкший токен — как у `/api/v1/agents/report`.
 
 ### `GET /api/v1/agents/builds/download`
@@ -429,10 +429,10 @@ curl -s -X POST http://127.0.0.1:8080/api/v1/agents/update-status \
 ### `GET /api/v1/agent-builds`
 
 Список сборок агентов на сервере (направление 6.3). Чтение доступно
-любому аутентифицированному API-ключу. Назначение целевой сборки и
-удаление доступны и по HTTP (`/api/admin/v1/builds/*`, направление
-6.4); загрузка архива по-прежнему только через CLI
-`ncheck-server agent build upload ...`.
+любому аутентифицированному API-ключу. Назначение целевой сборки, удаление
+и загрузка архива доступны и по HTTP (`/api/admin/v1/builds/*`, направление
+6.4, фаза 2); CLI `ncheck-server agent build upload ...` остаётся для загрузки
+сборки на самом сервере.
 
 - Аутентификация: любой API-ключ (в том числе роль viewer).
 - **200**: `{"items": [{id, version, filename, sha256, size_bytes, notes, is_target, uploaded_at}, ...], "total": N}` — новые сверху.
@@ -442,7 +442,8 @@ curl -s -X POST http://127.0.0.1:8080/api/v1/agents/update-status \
 HTTP-зеркала операций CLI `ncheck-server`: одобрение заявок на
 регистрацию агентов, ротация и отзыв их токенов, настройки области
 (интервал отчётов, автообновление), выпуск и отзыв API-ключей,
-назначение и удаление целевых сборок. Общие правила:
+назначение и удаление целевых сборок, загрузка сборок по HTTP и
+push-триггер обновления агента (фаза 2). Общие правила:
 
 - роль **admin** (префикс `/api/admin/` в таблице ролей); при
   `server.auth_required = false` аутентификация отключена целиком;
@@ -491,13 +492,20 @@ raw_key = api.create_key("operator", label="ci-bot")["key"]  # один раз
  сразу недействителен. Неизвестный агент — **404**.
 - `POST /api/admin/v1/agents/<agent_id>/revoke` — отзыв; повторный
   отзыв — **404**.
+- `POST /api/admin/v1/agents/<agent_id>/trigger-update` — push-триггер
+  срочного обновления (направление 6.4, фаза 2): устанавливает агентскую
+  настройку `force_update=true` (аудит `agent_update_trigger`); агент
+  получит флаг при следующем опросе конфигурации и подготовит обновление,
+  минуя сравнение версий и кулдаун. Флаг снимается, когда агент отчитается
+  о результате (`POST /api/v1/agents/update-status`). Неизвестный агент — **404**.
 
 ### Настройки
 
 - `GET /api/admin/v1/settings?agent=<id>` — `settings` (строки
   хранилища) и `effective` (итоговая конфигурация области; без
   параметра — глобальная область). Допустимые ключи:
-  `report_interval_seconds`, `auto_update`.
+  `report_interval_seconds`, `auto_update`, `force_update` (флаг push-триггера;
+  удобнее выставлять через `trigger-update`).
 - `PUT /api/admin/v1/settings` — тело `{"key", "value", "agent"?}`;
   невалидный ключ или значение — **400**, неизвестный агент — **400**.
 - `DELETE /api/admin/v1/settings?key=…&agent=…` — сброс к глобальной
@@ -513,11 +521,16 @@ raw_key = api.create_key("operator", label="ci-bot")["key"]  # один раз
 
 ### Сборки
 
+- `POST /api/admin/v1/builds` — загрузка сборки по HTTP (направление
+  6.4, фаза 2): `multipart/form-data`, поле `file` — zip-архив, поля
+  `version` (обязательное), `notes`, `promote` (`"true"` — сразу назначить
+  целевой). SHA256 и размер вычисляет сервер; дубликат версии — **400**,
+  не-ZIP — **400**, тело больше лимита (64 МиБ) — **413**. Ответ
+  `{"ok": true, "build": {...}}`.
 - `POST /api/admin/v1/builds/<build_id>/promote` — назначить целевой;
   неизвестная сборка — **404**.
 - `DELETE /api/admin/v1/builds/<build_id>` — удалить файл и запись;
-  не найдена — **404**. Загрузка новых сборок по HTTP пока не
-  реализована (CLI `ncheck-server agent build upload ...`).
+  не найдена — **404**.
 
 ## Примеры curl
 

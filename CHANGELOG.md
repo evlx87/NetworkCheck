@@ -8,6 +8,24 @@
 
 ### Added
 
+- **Клиент-администратор, фаза 2: загрузка сборок по HTTP, push-триггер
+  обновлений (направление 6.4, PR-C)**:
+  - `POST /api/admin/v1/builds` — загрузка сборки агента по HTTP (`multipart/form-data`: файл, версия, заметки, немедленный promote);
+    SHA256 и размер вычисляет сервер; предел тела запроса поднят до 64 МиБ;
+  - `POST /api/admin/v1/agents/<agent_id>/trigger-update` — push-триггер:
+    агентская настройка `force_update`; агент подхватывает её при следующем
+    опросе конфигурации и готовит обновление, минуя сравнение версий и
+    кулдаун; флаг израсходуется отчётом агента о результате (`POST
+    /api/v1/agents/update-status`);
+  - агент (`ncheck/agent/updater.py`): `plan_update(force=True)` — принудительная
+    подготовка обновления даже при выключенном `auto_update` и равных
+    версиях (проверки блока build, SHA256 и pending сохранены);
+  - `ncheck.apiclient.ApiClient`: методы `upload_build`, `trigger_agent_update`,
+    `list_events`, `list_scans`, `download_report` (данные + имя файла из
+    Content-Disposition);
+  - тесты: контракты и RBAC новых маршрутов, цепочка триггер → конфигурация
+    агента → отчёт о результате, multipart-загрузка с ошибками, force в
+    плане обновления, клиентские методы через адаптер test_client.
 - **Клиент-администратор — GUI поверх управленческого API
   (направление 6.4, PR-B, MVP)**:
   - пакет `ncheck/admin_gui/`: безголовый контроллер `AdminController`

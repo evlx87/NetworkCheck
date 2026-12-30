@@ -762,7 +762,9 @@ def revoke_agent(conn, agent_id, now=None):
 
 # Допустимые ключи настроек. Значения валидируются при записи; при
 # выдаче агенту (effective_agent_config) неизвестные ключи отбрасываются.
-AGENT_SETTING_KEYS = ("report_interval_seconds", "auto_update")
+AGENT_SETTING_KEYS = (
+    "report_interval_seconds", "auto_update", "force_update",
+)
 
 
 def _validate_agent_setting(key, value):
@@ -792,7 +794,7 @@ def _validate_agent_setting(key, value):
                 f"{REPORT_INTERVAL_MAX_SECONDS} секунд"
             )
         raw = str(interval)
-    if key == "auto_update":
+    if key in ("auto_update", "force_update"):
         lowered = raw.lower()
         if lowered in ("true", "1", "yes", "on"):
             return "true"
@@ -882,6 +884,37 @@ def list_agent_settings(conn, agent_id=None):
     return [dict(row) for row in rows]
 
 
+def trigger_agent_update(conn, agent_id, actor="cli", now=None):
+    """Push-триггер обновления агента (направление 6.4, фаза 2).
+
+    Устанавливает агентскую настройку ``force_update=true``: агент
+    получит её при следующем опросе конфигурации и немедленно
+    подготовит обновление до целевой сборки, минуя сравнение версий
+    и кулдаун. Флаг снимается, когда агент отчитается о результате
+    (clear_agent_update_trigger). ValueError — агент не найден.
+    """
+    agent_id = str(agent_id or "").strip()
+    row = conn.execute(
+        "SELECT id FROM agents WHERE agent_id = ?", (agent_id,)
+    ).fetchone()
+    if row is None:
+        raise ValueError(f"Агент не найден: {agent_id}")
+    return set_agent_setting(
+        conn, agent_id, "force_update", "true", actor=actor, now=now
+    )
+
+
+def clear_agent_update_trigger(conn, agent_id, actor="agent"):
+    """Снимает флаг ``force_update`` агента (после отчёта об обновлении).
+
+    True, если флаг был установлен и удалён. Глобальные настройки и
+    прочие ключи не затрагиваются.
+    """
+    return unset_agent_setting(
+        conn, str(agent_id or "").strip(), "force_update", actor=actor
+    )
+
+
 def effective_agent_config(conn, agent_id, defaults=None):
     """Актуальная конфигурация агента (направление 6.2).
 
@@ -917,6 +950,8 @@ def effective_agent_config(conn, agent_id, defaults=None):
         pass
     if "auto_update" in cfg:
         cfg["auto_update"] = str(cfg["auto_update"]).lower() == "true"
+    if "force_update" in cfg:
+        cfg["force_update"] = str(cfg["force_update"]).lower() == "true"
     return cfg
 
 

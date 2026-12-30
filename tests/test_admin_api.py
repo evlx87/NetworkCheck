@@ -10,8 +10,10 @@ test_client (без реального сокета). Тесты изолиро�
 (``tmp_db_path`` / ``api_client`` из ``conftest.py``).
 """
 
+import io
 import secrets
 import zipfile
+from pathlib import Path
 from urllib.parse import urlparse, urlencode
 
 import pytest
@@ -349,6 +351,133 @@ def test_build_unknown_is_404(api_client):
 
 # --- клиент ncheck.apiclient: валидация параметров ------------------------------
 
+# --- push-триггер и загрузка сборок по HTTP (направление 6.4, фаза 2) ---
+
+def _seed_agent_row(tmp_db_path, hostname):
+    conn = _conn(tmp_db_path)
+    try:
+        _seed_agent(conn, hostname=hostname)
+        row = conn.execute(
+            "SELECT agent_id FROM agents WHERE hostname = ?",
+            (hostname,),
+        ).fetchone()
+    finally:
+        conn.close()
+    return row
+
+
+def test_trigger_update_unknown_agent_is_404(api_client):
+    resp = api_client.post("/api/admin/v1/agents/agt_missing/trigger-update")
+    assert resp.status_code == 404
+
+
+def test_trigger_update_forbids_viewer(viewer_client, tmp_db_path):
+    row = _seed_agent_row(tmp_db_path, "trigger-host")
+    resp = viewer_client.post(
+        f"/api/admin/v1/agents/{row['agent_id']}/trigger-update"
+    )
+    assert resp.status_code == 403
+
+
+def test_trigger_update_requires_auth(anon_client):
+    resp = anon_client.post("/api/admin/v1/agents/agt_x/trigger-update")
+    assert resp.status_code == 401
+
+
+def test_trigger_update_sets_flag_and_audits(api_client, tmp_db_path):
+    row = _seed_agent_row(tmp_db_path, "trigger-host")
+    resp = api_client.post(
+        f"/api/admin/v1/agents/{row['agent_id']}/trigger-update"
+    )
+    assert resp.status_code == 200
+    body = resp.get_json()
+    assert body["ok"] is True
+    assert body["setting"]["key"] == "force_update"
+    assert body["setting"]["value"] == "true"
+    conn = _conn(tmp_db_path)
+    try:
+        actions = [
+            r["action"] for r in
+            conn.execute("SELECT action FROM audit_log").fetchall()
+        ]
+    finally:
+        conn.close()
+    assert "agent_update_trigger" in actions
+    assert "agent_setting_set" in actions
+
+
+def _multipart_build_post(client, path, *, version, filename="b.zip",
+                          raw=None, promote=None, notes=None):
+    data = {}
+    if version is not None:
+        data["version"] = version
+    if promote is not None:
+        data["promote"] = promote
+    if notes is not None:
+        data["notes"] = notes
+    if raw is not None:
+        data["file"] = (io.BytesIO(raw), filename)
+    return client.post(path, data=data,
+                      content_type="multipart/form-data")
+
+
+def test_upload_build_missing_file_is_400(api_client):
+    resp = api_client.post(
+        "/api/admin/v1/builds", data={"version": "1.0.0"}
+    )
+    assert resp.status_code == 400
+
+
+def test_upload_build_missing_version_is_400(api_client, tmp_path):
+    raw = Path(_make_zip(tmp_path / "nov.zip")).read_bytes()
+    resp = _multipart_build_post(
+        api_client, "/api/admin/v1/builds", version=None, raw=raw
+    )
+    assert resp.status_code == 400
+
+
+def test_upload_build_not_zip_is_400(api_client):
+    resp = _multipart_build_post(
+        api_client, "/api/admin/v1/builds", version="1.0.0",
+        raw="не архив".encode("utf-8"),
+    )
+    assert resp.status_code == 400
+    assert "ZIP" in resp.get_json()["error"]
+
+
+def test_upload_build_duplicate_version_is_400(api_client, tmp_path,
+                                             tmp_db_path):
+    conn = _conn(tmp_db_path)
+    try:
+        first = _make_zip(tmp_path / "first.zip")
+        store.add_agent_build(conn, tmp_db_path, first, "5.5.5")
+        conn.commit()
+    finally:
+        conn.close()
+    raw = Path(_make_zip(tmp_path / "second.zip")).read_bytes()
+    resp = _multipart_build_post(
+        api_client, "/api/admin/v1/builds", version="5.5.5", raw=raw
+    )
+    assert resp.status_code == 400
+    assert "уже существует" in resp.get_json()["error"]
+
+
+def test_upload_build_forbids_viewer(viewer_client, tmp_path):
+    raw = Path(_make_zip(tmp_path / "v.zip")).read_bytes()
+    resp = _multipart_build_post(
+        viewer_client, "/api/admin/v1/builds", version="1.0.0", raw=raw
+    )
+    assert resp.status_code == 403
+
+
+def test_upload_build_requires_auth(anon_client, tmp_path):
+    raw = Path(_make_zip(tmp_path / "v.zip")).read_bytes()
+    resp = _multipart_build_post(
+        anon_client, "/api/admin/v1/builds", version="1.0.0", raw=raw
+    )
+    assert resp.status_code == 401
+
+
 def test_apiclient_validates_base_url():
     with pytest.raises(ValueError):
         apiclient.ApiClient("")
@@ -442,6 +571,8 @@ class _WrappedResponse:
         self.status_code = resp.status_code
         self.text = resp.get_data(as_text=True)
         self._raw = resp.get_data()
+        self.content = self._raw
+        self.headers = resp.headers
 
     def json(self):
         import json as _json
@@ -458,7 +589,7 @@ class _TestClientAdapter:
         self._client = flask_client
 
     def request(self, method, url, json=None, params=None,
-                headers=None, timeout=None):
+                headers=None, timeout=None, data=None, files=None):
         import json as _json
 
         parsed = urlparse(url)
@@ -471,10 +602,28 @@ class _TestClientAdapter:
         if query:
             path = f"{path}?{urlencode(query)}"
         kwargs = {"method": method, "headers": headers or {}}
-        if json is not None:
+        if files is not None:
+            # requests-стиль: {имя: (filename, поток, content_type)};
+            # формат werkzeug multipart — данные-кортежи (поток, имя).
+            merged = dict(data or {})
+            for name, value in files.items():
+                if isinstance(value, tuple):
+                    filename, stream, _ctype = value
+                else:
+                    filename, stream = None, value
+                merged[name] = (stream, filename)
+            kwargs["data"] = merged
+            kwargs["content_type"] = "multipart/form-data"
+        elif json is not None:
             kwargs["data"] = _json.dumps(json)
             kwargs["content_type"] = "application/json"
+        elif data is not None:
+            kwargs["data"] = data
         return _WrappedResponse(self._client.open(path, **kwargs))
+
+    def get(self, url, params=None, headers=None, timeout=None):
+        return self.request("GET", url, params=params,
+                            headers=headers, timeout=timeout)
 
 
 @pytest.fixture
@@ -577,3 +726,83 @@ def test_apiclient_end_to_end(real_client, tmp_db_path, tmp_path):
         next(k for k in real_client.list_keys()["keys"]
              if k["label"] == "ttl-test")["id"]
     )
+
+
+# --- фаза 2 направления 6.4: клиентские методы через адаптер -------
+
+def test_apiclient_download_report_stub():
+    """download_report: имя из Content-Disposition и маппинг ошибок."""
+
+    class _Resp:
+        status_code = 200
+        text = ""
+        content = b"binary-body"
+        headers = {
+            "Content-Disposition":
+                'attachment; filename="report-scan-1-20260101.json"'
+        }
+
+        def json(self):
+            raise ValueError("nope")
+
+    class _Sess:
+        def get(self, url, params=None, headers=None, timeout=None):
+            assert url.endswith("/api/reports/download")
+            assert params == {"scan_id": 1, "format": "json"}
+            return _Resp()
+
+    client = apiclient.ApiClient("http://srv:8080", session=_Sess())
+    data, filename = client.download_report(1, fmt="json")
+    assert data == b"binary-body"
+    assert filename == "report-scan-1-20260101.json"
+
+    class _ErrResp(_Resp):
+        status_code = 400
+
+        def json(self):
+            return {"error": "format должен быть html, xlsx, json или pdf"}
+
+    class _ErrSess:
+        def get(self, *args, **kwargs):
+            return _ErrResp()
+
+    client = apiclient.ApiClient("http://srv:8080", session=_ErrSess())
+    with pytest.raises(apiclient.ApiClientError) as excinfo:
+        client.download_report(1)
+    assert excinfo.value.status_code == 400
+    assert "format" in str(excinfo.value)
+
+
+def test_apiclient_phase2_end_to_end(real_client, tmp_db_path, tmp_path):
+    """Загрузка сборки, push-триггер, события/сканы через ApiClient."""
+    # Загрузка сборки по HTTP (multipart) и немедленный promote.
+    source = _make_zip(tmp_path / "gui-upload.zip")
+    uploaded = real_client.upload_build(
+        source, "7.7.7", notes="из GUI", promote=True
+    )
+    assert uploaded["build"]["version"] == "7.7.7"
+    assert uploaded["build"]["sha256"]
+    assert any(
+        b["version"] == "7.7.7" for b in real_client.list_builds()["items"]
+    )
+    conn = _conn(tmp_db_path)
+    try:
+        target = store.get_target_build(conn)
+    finally:
+        conn.close()
+    assert target["version"] == "7.7.7"
+    real_client.delete_build(uploaded["build"]["id"])
+
+    # Push-триггер: флаг виден в строках настроек области агента.
+    row = _seed_agent_row(tmp_db_path, "phase2-host")
+    triggered = real_client.trigger_agent_update(row["agent_id"])
+    assert triggered["ok"] is True
+    scoped = real_client.list_settings(agent=row["agent_id"])
+    rows = {r["key"]: r["value"] for r in scoped["settings"]}
+    assert rows.get("force_update") == "true"
+
+    # Дашборд-маршруты: события и сканы.
+    events = real_client.list_events(limit=5)
+    assert "items" in events and "total" in events
+    scans = real_client.list_scans(limit=5)
+    assert "items" in scans

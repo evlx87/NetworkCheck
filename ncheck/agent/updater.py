@@ -279,7 +279,7 @@ def parse_version(value):
 
 
 def plan_update(config, current_version=None, pending_dirs=(),
-                last_attempt=None):
+                last_attempt=None, force=False):
     """Решение об автоматическом обновлении; словарь задачи или None.
 
     Требуется одновременно: блок ``build`` в конфигурации сервера с
@@ -287,10 +287,22 @@ def plan_update(config, current_version=None, pending_dirs=(),
     не выключен настройкой сервера, этой версии ещё нет в pending и
     прошлая попытка (если была) старше кулдауна. Сравнение версий только
     числовое: «2.2.1» > «2.2.0»; нестандартные форматы игнорируются.
+
+    ``force=True`` (push-триггер клиент-администратора, направление
+    6.4 фаза 2): пропускает сравнение версий, кулдаун и настройку
+    ``auto_update`` — администратор явно попросил обновиться до
+    целевой сборки сейчас; проверки наличия блока build и уже
+    подготовленной версии в pending сохраняются.
     """
     if not isinstance(config, dict):
         return None
-    if not config.get("auto_update", True):
+    force = bool(force)
+    if force:
+        logger.info(
+            "Push-триггер с сервера: подготовка обновления вне зависимости "
+            "от настройки auto_update и сравнения версий"
+        )
+    elif not config.get("auto_update", True):
         logger.debug("Автообновление выключено настройкой сервера")
         return None
     build = config.get("build")
@@ -304,22 +316,23 @@ def plan_update(config, current_version=None, pending_dirs=(),
             "пропущено: %r", build,
         )
         return None
-    local = parse_version(
-        current_version if current_version is not None else __version__
-    )
-    target = parse_version(version)
-    if local is None or target is None:
-        logger.warning(
-            "Нельзя сравнить версии (локальная=%r, сборка=%r) — "
-            "автообновление пропущено", current_version, version,
+    if not force:
+        local = parse_version(
+            current_version if current_version is not None else __version__
         )
-        return None
-    if target <= local:
-        logger.debug(
-            "Локальная версия %s не ниже целевой %s — обновление не нужно",
-            current_version, version,
-        )
-        return None
+        target = parse_version(version)
+        if local is None or target is None:
+            logger.warning(
+                "Нельзя сравнить версии (локальная=%r, сборка=%r) — "
+                "автообновление пропущено", current_version, version,
+            )
+            return None
+        if target <= local:
+            logger.debug(
+                "Локальная версия %s не ниже целевой %s — обновление не нужно",
+                current_version, version,
+            )
+            return None
     if version in set(pending_dirs):
         logger.info(
             "Сборка %s уже подготовлена — ожидание применения службой",
@@ -327,7 +340,7 @@ def plan_update(config, current_version=None, pending_dirs=(),
         )
         return None
     attempt = last_attempt if isinstance(last_attempt, dict) else {}
-    if attempt.get("version") == version:
+    if not force and attempt.get("version") == version:
         try:
             elapsed = time.time() - float(attempt.get("at") or 0)
         except (TypeError, ValueError):
@@ -668,6 +681,8 @@ def process_server_update(config, state, state_file, base_dir=None,
             current_version=version_now,
             pending_dirs=pending_versions(base),
             last_attempt=load_update_state(base).get("last_attempt"),
+            force=bool(config.get("force_update"))
+            if isinstance(config, dict) else False,
         )
         if task is None:
             return None
