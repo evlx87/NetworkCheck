@@ -75,10 +75,10 @@ ncheck-server serve --cert server.pem --key server.key  # встроенный H
 
 Пути `/api/v1/agents/*` аутентифицируются **не** RBAC-ключами:
 
-- регистрация — одноразовым/многоразовым токеном регистрации **`enr_`** в теле запроса;
-- отчёты — постоянным токеном агента **`agnt_`** в заголовке `Authorization: Bearer`.
+- регистрация — **заявкой**: агент сам генерирует `request_id` (UUID) и передаёт его с именем компьютера и ОС; одобрение выполняет администратор на сервере (`ncheck-server agent pending / approve / reject`);
+- отчёты — постоянным токеном агента **`agnt_`** в заголовке `Authorization: Bearer`. Токен выдаётся при одобрении и передаётся агенту ровно один раз.
 
-Идентификатор агента имеет вид `agt_<hex>`. Все токены в БД хранятся только хешами.
+Идентификатор агента имеет вид `agt_<hex>`. Токены в БД хранятся только хешами.
 
 ## Таблица всех эндпоинтов
 
@@ -102,14 +102,12 @@ ncheck-server serve --cert server.pem --key server.key  # встроенный H
 | GET | `/api/export/devices` | ключ, **operator** | Выгрузка устройств/активов: CSV/JSON/XLSX |
 | GET | `/api/export/events` | ключ, **operator** | Выгрузка событий: CSV/JSON/XLSX |
 | GET | `/api/export/free-ips` | ключ, **operator** | Выгрузка отчёта о свободных IP: CSV/JSON/XLSX (`?subnet=` можно повторять) |
-| GET | `/api/tokens` | ключ, **admin** | Токены регистрации агентов (метаданные без секретов) |
-| POST | `/api/tokens` | ключ, **admin** | Выпуск токена регистрации (сырой токен показывается один раз) |
-| DELETE | `/api/tokens/<id>` | ключ, **admin** | Отзыв токена регистрации |
 | GET | `/api/notifications` | ключ, **operator** | Каналы уведомлений: состояние, маскированные детали, статистика доставки |
 | POST | `/api/notifications/test` | ключ, **operator** | Тестовая доставка через настроенный канал |
 | GET | `/api/reports/download` | ключ, **operator** | Отчёт по скану: `format=html|xlsx|json|pdf` |
 | POST | `/api/events/<id>/state` | ключ, **operator** | Состояние события: `open`/`ack`/`resolved` (журнал аудита) |
-| POST | `/api/v1/agents/enroll` | токен регистрации `enr_` в теле | Регистрация агента, выдача постоянного токена |
+| POST | `/api/v1/agents/enroll` | не требуется (контур агентов) | Создание заявки на регистрацию агента |
+| GET | `/api/v1/agents/enroll/<request_id>` | не требуется (контур агентов) | Состояние заявки; после одобрения выдаёт токен агента (один раз) |
 | POST | `/api/v1/agents/report` | токен агента `agnt_` (Bearer) | Приём отчёта агента (инвентарь) |
 
 При `server.auth_required = true` все эндпоинты, кроме `/api/health` и `/api/v1/agents/*`, требуют API-ключ: запрос без ключа получает **401**, с ключом недостаточной роли — **403** (см. «Коды ошибок»).
@@ -304,24 +302,40 @@ CLI: `ncheck free-ips` (см. `docs/cli-reference.md`).
 
 ## Эндпоинты агентов `/api/v1/agents/*`
 
-Контур токенов регистрации и отчётов; к ключам RBAC не относится. Токены выдаются CLI сервера: `ncheck-server token create` (регистрационный `enr_`) и `ncheck-server agent rotate` (постоянный `agnt_`).
+Контур заявок и отчётов агентов; к ключам RBAC не относится. Регистрация — через заявку с одобрением на сервере: агент создаёт заявку, администратор одобряет её CLI (`ncheck-server agent approve`), постоянный токен `agnt_` выдаётся при одобрении (ротация/отзыв — `ncheck-server agent rotate/revoke`).
 
 ### `POST /api/v1/agents/enroll`
 
-Обмен токена регистрации на постоянный токен агента.
+Создаёт заявку на регистрацию агента.
 
 ```bash
 curl -s -X POST http://127.0.0.1:8080/api/v1/agents/enroll \
   -H 'Content-Type: application/json' \
-  -d '{"token": "enr_<токен_регистрации>", "name": "host-01"}'
+  -d '{"request_id": "<uuid-агента>", "hostname": "host-01", "os_info": "Windows 11"}'
 ```
 
-- Тело: `token` (строка, обязательна), `name` (строка, необязательна — имя компьютера).
-- **201**: `{"agent_id": "agt_...", "agent_token": "agnt_...", "enrolled_at": "...", "ok": true}` — токен агента показывается **один раз**.
-- **400**: тело не JSON-объект, пустой `token`, `name` не строка.
-- **401**: токен регистрации не найден, истёк, отозван или израсходован (`used_count >= max_uses`) — единое сообщение `Токен регистрации недействителен или истёк`; событие `agent_enroll_denied` в аудите.
+- Тело: `request_id` (непустая строка, UUID, генерируется агентом), `hostname`, `os_info` (строки, необязательны).
+- **200**: `{"request_id": "...", "status": "pending", "hostname": "...", "os_info": "...", "created_at": "...", "expires_at": "...", ...}` — заявка создана; повторный POST с тем же `request_id` возвращает текущее состояние без дублирования.
+- **400**: тело не JSON-объект, пустой `request_id`, `hostname`/`os_info` не строка.
+- **409**: заявка уже обработана администратором или истекла — потребуется новый enroll (новый `request_id`).
 - **429**: превышен лимит попыток регистрации по IP (см. выше).
+- Срок жизни заявки — `server.enroll_request_ttl_hours` (по умолчанию 24 часа); просроченные заявки удаляются при создании новых. Аудит: `enroll_request_created`.
 - Срок жизни постоянного токена задаётся `server.agent_token_ttl_days` (0/не задано — бессрочно).
+
+### `GET /api/v1/agents/enroll/<request_id>`
+
+Опрос состояния заявки агентом до одобрения.
+
+```bash
+curl -s http://127.0.0.1:8080/api/v1/agents/enroll/<request_id>
+```
+
+- **200**, поле `status`:
+  - `pending` — ожидается одобрение администратора;
+  - `approved` — заявка одобрена; в **первом** ответе содержит `agent_token` (выдаётся **ровно один раз**) и `agent_id`; последующие ответы — без токена;
+  - `rejected` — заявка отклонена администратором;
+  - `expired` — срок действия заявки истёк.
+- **404**: заявка не найдена.
 
 ### `POST /api/v1/agents/report`
 
@@ -338,7 +352,7 @@ curl -s -X POST http://127.0.0.1:8080/api/v1/agents/report \
 - Тело — отчёт схемы **`schema_version = 1`** (`ncheck/agent_schema.py`): обязательны `collected_at` (ISO-дата/время) и `inventory` (объект); внутри `inventory` обязателен `hostname`; опционально `fqdn`, `domain`, `os_family`, `os_name`, `os_version`, `kernel`, `architecture`, `manufacturer`, `model`, `os`, `hardware_id`, `cpu_model`, `primary_ip` (IPv4), `part_of_domain`, `cpu_logical_count`, `memory_total_bytes`, `uptime_seconds`, `macs[]`, `network_interfaces[]`, `disks[]`. Дополнительные поля допускаются.
 - **200**: `{"accepted": true, "agent_id": "...", "device_id": <id|null>, "received_at": "...", "ok": true}`. Отчёт валидируется, устройство ищется/создаётся через `db.upsert_device` (сначала по MAC, затем по IP, статус `occupied`), в `agent_reports` хранится история не дольше `server.report_history_limit` (по умолчанию 100) на агента.
 - **400**: тело не JSON-объект или отчёт не прошёл валидацию схемы.
-- **401**: нет Bearer-токена; неизвестный токен (`Неизвестный токен агента`); отозванный/истёкший токен — с инструкцией: выпустить новый токен регистрации (`ncheck-server token create`) и выполнить `ncheck-agent enroll --force`.
+- **401**: нет Bearer-токена; неизвестный токен (`Неизвестный токен агента`); отозванный/истёкший токен — с инструкцией: выполнить `ncheck-agent enroll --force`, затем администратор одобряет заявку (`ncheck-server agent pending / approve`).
 - **413**: отчёт больше 1 МБ.
 
 ## Примеры curl

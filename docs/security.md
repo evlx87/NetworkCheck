@@ -24,7 +24,7 @@ stderr. Установочный скрипт `deploy/setup_ubuntu.sh` (сете
 | Контур | Что аутентифицирует | Носитель | Где проверяется |
 |---|---|---|---|
 | **API-ключи RBAC** (`nk_`) | людей/системы, читающих `/api/*` | заголовок `Authorization: Bearer nk_...` | `before_request` в `app.py` |
-| **Токены агентов** (`enr_`/`agnt_`) | агентов инвентаризации | токен регистрации в теле enroll; `Authorization: Bearer agnt_...` для отчётов | `store.enroll_agent` / `store.authenticate_agent` |
+| **Контур агентов** (заявки + `agnt_`) | агентов инвентаризации | заявка `request_id` (UUID агента) в теле enroll; `Authorization: Bearer agnt_...` для отчётов | `store.create_enroll_request` / `store.approve_enroll_request` / `store.authenticate_agent` |
 
 Пути `/api/v1/agents/*` аутентифицируются только токенами агентов —
 ключи RBAC к ним **не относятся** и не требуются. Публичен также
@@ -69,13 +69,17 @@ stderr. Установочный скрипт `deploy/setup_ubuntu.sh` (сете
 с ключом недостаточной роли — **403**. Оба случая пишутся в журнал
 аудита (`auth_failed`, `access_denied`).
 
-## Токены агентов: срок жизни, ротация, отзыв
+## Контур агентов: заявки, срок жизни, ротация, отзыв
 
-- **Токены регистрации** (`enr_`, таблица `agent_enrollment_tokens`):
-  в БД только хеш; по умолчанию одноразовые (`max_uses = 1`) и
-  живут 60 минут (`ncheck-server token create --expires-minutes`,
-  `--max-uses`). Статусы: `active` / `expired` / `revoked`.
-  Отзыв: `ncheck-server token revoke <id>`.
+- **Заявки на регистрацию** (`agent_enroll_requests`): секретов на
+  клиентской машине нет — агент сам генерирует `request_id` (UUID) и
+  передаёт имя компьютера и ОС. Одобрение/отклонение — на сервере
+  (`ncheck-server agent pending/approve/reject`). Срок действия
+  заявки — `server.enroll_request_ttl_hours` (по умолчанию 24 часа);
+  просроченные заявки удаляются при создании новых. Токен, выданный
+  при одобрении, передаётся агенту ровно один раз (`issued_token`
+  затем очищается). Попытки создания заявок ограничены rate limit'ом
+  (`enroll_attempts`/`enroll_window_minutes`).
 - **Постоянные токены** (`agnt_`, таблица `agents`): в БД только
   хеш. Срок жизни задаётся `server.agent_token_ttl_days` (0 —
   бессрочно); при регистрации вычисляется `token_expires_at`.
@@ -96,8 +100,8 @@ stderr. Установочный скрипт `deploy/setup_ubuntu.sh` (сете
 | `auth_failed` | неудачная аутентификация API-ключом |
 | `access_denied` | ключ без нужной роли (403) |
 | `api_key_created` / `api_key_revoked` | выпуск и отзыв API-ключей |
-| `agent_enrolled` / `agent_enroll_denied` | регистрация агента и отказ |
-| `enroll_token_revoked` | отзыв токена регистрации |
+| `enroll_request_created` | создание заявки на регистрацию агентом |
+| `enroll_request_approved` / `enroll_request_rejected` | одобрение/отклонение заявки администратором |
 | `agent_token_rotated` / `agent_revoked` | ротация и отзыв агента |
 | `export_devices` / `export_events` | выгрузки данных через `/api/export/*` |
 

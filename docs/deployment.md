@@ -337,8 +337,10 @@ Workflow `.github/workflows/release.yml` срабатывает на теги `v
 
 1. Скачайте zip из [релизов](https://github.com/evlx87/NetworkCheck/releases)
    и распакуйте каталог `ncheck-agent` (например, в `C:\ncheck-agent`).
-2. Выпустите токен регистрации на сервере и запустите `enroll.bat`, указав
-   URL сервера и токен `enr_...`.
+2. Запустите `enroll.bat` и укажите IP-адрес сервера и порт (пусто —
+   8080): агент отправит заявку и будет ждать одобрения. На сервере
+   выполните `ncheck-server agent pending`, затем
+   `ncheck-server agent approve <id>`.
 3. Для постоянной работы — `install-task.cmd` от администратора (UAC
    запрашивается автоматически; внутри запуск с `-ExecutionPolicy Bypass`,
    поэтому запрет выполнения PowerShell-скриптов политикой не мешает);

@@ -150,12 +150,8 @@ sudo ./deploy/setup_ubuntu.sh 192.168.12.0 255.255.255.0  # полная мас�
 
 ### Подключение агентов
 
-Токен регистрации выдаётся на сервере и показывается один раз:
-
-```bash
-sudo NCHECK_CONFIG=/etc/ncheck/config.toml \
-  /opt/ncheck/.venv/bin/ncheck-server token create --label "филиал-1"
-```
+Регистрация — через заявку с одобрением на сервере: секреты на
+клиентской машине не вводятся.
 
 На целевой машине установите агент NetworkCheck:
 
@@ -166,15 +162,21 @@ pip install ".[agent]"
 и выполните:
 
 ```bash
-ncheck-agent enroll --server-url http://<IP-сервера>:8080 --token <ТОКЕН>
+ncheck-agent enroll --server-url http://<IP-сервера>:8080
 ncheck-agent run --interval 300
 ```
 
-Управление токенами и агентами (этап 4.2):
+Агент отправит заявку и будет ждать одобрения. На сервере:
 
 ```bash
-ncheck-server token list          # токены регистрации и их состояние
-ncheck-server token revoke 2      # отозвать токен регистрации
+ncheck-server agent pending       # заявки: имя ПК, ОС, IP, сроки
+ncheck-server agent approve <ID>  # одобрить заявку — агент получит токен сам
+ncheck-server agent reject <ID>   # отклонить заявку
+```
+
+Управление агентами:
+
+```bash
 ncheck-server agent list          # агенты и их статусы
 ncheck-server agent rotate <ID>   # ротация постоянного токена агента
 ncheck-server agent revoke <ID>   # отозвать агента (закрыть доступ)
@@ -516,6 +518,7 @@ rate_limit_enabled = true
 api_rate_limit_per_minute = 300
 enroll_attempts = 10
 enroll_window_minutes = 15
+enroll_request_ttl_hours = 24
 # Срок жизни постоянного токена агента в днях; 0 — бессрочно (этап 4.2).
 # Ротация и отзыв: ncheck-server agent rotate/revoke.
 agent_token_ttl_days = 0

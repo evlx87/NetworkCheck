@@ -183,18 +183,19 @@ issuer, срок действия и SAN — чтобы карточка отв�
 
 ## Серверная база (ncheck/server/store.py)
 
-Серверные таблицы версионируются отдельно: версия хранится в таблице `schema_meta` (ключ `'server'`), а не в `PRAGMA user_version` (он один на файл базы). Актуальная версия — `SERVER_SCHEMA_VERSION = 3`.
+Серверные таблицы версионируются отдельно: версия хранится в таблице `schema_meta` (ключ `'server'`), а не в `PRAGMA user_version` (он один на файл базы). Актуальная версия — `SERVER_SCHEMA_VERSION = 6`.
 
 | Таблица | Назначение и ключевые поля |
 |---|---|
 | `schema_meta` | `key TEXT PRIMARY KEY`, `version INTEGER` — версия серверной схемы ('server') |
 | `agents` | Агенты: `agent_id` UNIQUE (`agt_…`), `token_hash` UNIQUE (SHA-256 постоянного токена `agnt_…`), `hostname`, `device_id` FK → `devices(id)` SET NULL, `agent_version`, `created_at`, `last_seen`, `last_ip`, `latest_collected_at`, `latest_inventory_json`; миграция v3 добавила `revoked_at`, `token_expires_at`, `rotated_at`. Индексы: по `device_id`, по `last_seen` |
-| `agent_enrollment_tokens` | Токены регистрации: `token_hash` UNIQUE (SHA-256 `enr_…`), `label`, `created_at`, `expires_at`, `max_uses`, `used_count`; миграция v3 добавила `revoked_at` |
+| `agent_enroll_requests` | Заявки на регистрацию (миграция v6): `request_id` UNIQUE (UUID агента), `hostname`, `os_info`, `remote_ip`, `created_at`, `expires_at`, `status` (`pending`/`approved`/`rejected`), `decided_at`, `decided_by`, `agent_pk` FK → `agents(id)` SET NULL, `issued_token` (передаётся агенту один раз, затем очищается). Индекс по `status`; просроченные заявки удаляются при создании новых |
+| `agent_enrollment_tokens` | Legacy: токены регистрации не используются (переход на одобрение заявок); таблица сохраняется в существующих базах |
 | `agent_reports` | Отчёты агентов: `agent_pk` FK → `agents(id)` CASCADE, `received_at`, `collected_at`, `schema_version`, `payload_json`. Индекс `(agent_pk, id DESC)`; старшие отчёты обрезываются до `server.report_history_limit` |
 | `api_keys` | API-ключи RBAC (миграция v2, `auth.AUTH_SCHEMA`): `key_hash` UNIQUE (SHA-256 `nk_…`), `label`, `role` (`viewer`/`operator`/`admin`), `created_at`, `expires_at`, `revoked_at`, `last_used_at` |
 | `audit_log` | Журнал аудита (v2): `created_at`, `actor`, `action`, `details`, `ip`; индекс по `created_at DESC`; очистка `prune_audit()` по `server.audit_retention_days` |
 
-Хранятся только хеши: сырые токены и ключи не сохраняются и показываются администратору один раз. Приём отчёта (`record_agent_report`) обогащает общую таблицу `devices` через тот же `db.upsert_device` (по MAC, затем по IP).
+Хранятся только хеши: сырые токены агентов и API-ключи не сохраняются. Токен заявки (`issued_token`) хранится в открытом виде недолго — до момента выдачи агенту (после выдачи поле очищается), а просроченные заявки удаляются. Приём отчёта (`record_agent_report`) обогащает общую таблицу `devices` через тот же `db.upsert_device` (по MAC, затем по IP).
 
 Инициализация — `store.init_server_db()`: сначала клиентские миграции (`db.init_db`), затем серверные (`migrate_server_schema`), с `PRAGMA journal_mode = WAL` и `busy_timeout = 10000` на серверных соединениях.
 

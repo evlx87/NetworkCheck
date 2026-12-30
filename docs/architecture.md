@@ -81,10 +81,10 @@ Version пакета `ncheck`: **2.2.0** (`ncheck/__init__.py`). Три точк
 
 | Модуль | Зона ответственности |
 |---|---|
-| `app.py` | Flask-приложение `create_app()`: маршруты `/api/*` (health, overview, devices, scans, agents, events, audit, tokens, notifications, reports, export, enroll/report агентов), RBAC-фильтр `before_request`, rate limiting, CSP-заголовки с nonce, отдача шаблона дашборда |
+| `app.py` | Flask-приложение `create_app()`: маршруты `/api/*` (health, overview, devices, scans, agents, events, audit, notifications, reports, export, контур агентов: заявка/опрос/отчёт), RBAC-фильтр `before_request`, rate limiting, CSP-заголовки с nonce, отдача шаблона дашборда |
 | `auth.py` | API-ключи RBAC: роли `viewer < operator < admin`, хранение только SHA-256-хешей (`nk_`-префикс), выпуск/отзыв ключей, журнал аудита `audit_log`, `prune_audit` по retention |
 | `ratelimit.py` | `SlidingWindowLimiter`: внутрипроцессный лимит скользящего окна по IP; при превышении — 429 с заголовком `Retry-After` |
-| `store.py` | Серверная схема (`schema_meta`): агенты, токены регистрации, отчёты агентов; регистрация агента (`enr_`-токен → постоянный `agnt_`-токен), ротация/отзыв, TTL токенов; приём отчётов с обогащением `devices`; запросы с фильтрами/сортировкой/пагинацией; сводка KPI |
+| `store.py` | Серверная схема (`schema_meta`): агенты, заявки на регистрацию, отчёты агентов; регистрация агента (заявка → одобрение администратором → постоянный `agnt_`-токен), ротация/отзыв, TTL токенов; приём отчётов с обогащением `devices`; запросы с фильтрами/сортировкой/пагинацией; сводка KPI |
 | `notifications.py` | Конвейер уведомлений: выборка необслуженных событий из `events`, каналы webhook/SMTP/Telegram, дедупликация доставки через `notification_log`, ретрай по каналам при частичном сбое; валидация секции `[notifications]` |
 | `scan_service.py` | Серверный сетевой скан: `run_network_scan` (реестр и предыдущий снимок из БД, сохранение снимка, уведомления, опциональный Excel-отчёт) и `run_network_scans` для списка подсетей |
 | `scheduler.py` | `NetworkScanScheduler(threading.Thread)`: периодический скан в том же процессе, блокировка от перекрывающихся запусков, запуск сразу при старте, graceful `stop()` |
@@ -121,7 +121,7 @@ Version пакета `ncheck`: **2.2.0** (`ncheck/__init__.py`). Три точк
 ### Flask-приложение (`server/app.py`)
 
 - `create_app()` инициализирует базу (`store.init_server_db()`), чистит журнал аудита по `server.audit_retention_days` и ставит два лимитера: общий `SlidingWindowLimiter(api_rate_limit_per_minute, 60)` для `/api/*` и усиленный `SlidingWindowLimiter(enroll_attempts, enroll_window_minutes*60)` для регистрации.
-- Аутентификация (`before_request`): `/api/health` публичный; пути агентов `/api/v1/agents/*` аутентифицируются собственными токенами; остальные `/api/*` требуют `Authorization: Bearer <API-ключ>` с ролью не ниже требуемой (`/api/audit`, `/api/tokens` → admin, `/api/notifications`, `/api/reports/`, `/api/export/`, `/api/scans/compare/export` → operator, иначе viewer). Неудачи пишутся в `audit_log`.
+- Аутентификация (`before_request`): `/api/health` публичный; пути агентов `/api/v1/agents/*` аутентифицируются собственными токенами; остальные `/api/*` требуют `Authorization: Bearer <API-ключ>` с ролью не ниже требуемой (`/api/audit` → admin, `/api/notifications`, `/api/reports/`, `/api/export/`, `/api/scans/compare/export` → operator, иначе viewer). Неудачи пишутся в `audit_log`.
 - Безопасность ответов: `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, строгий CSP без `unsafe-inline` (инлайн-стиль/скрипт дашборда — одноразовый nonce), `Cache-Control`. Лимит тела запроса — 1 МБ (413 на большем отчёте агента).
 - Дашборд (`/`) отдаёт тот же файл `ncheck/web/dashboard.html`, подменяя `__CSP_NONCE__`.
 
@@ -162,7 +162,7 @@ save_snapshot_to_db ──► events (дедуп-окно dedup_window_hours)
 
 1. `collector.collect_inventory()` — неинтрузивный сбор: на Windows через PowerShell CIM (`Win32_ComputerSystem`, `Win32_OperatingSystem`, `Win32_BIOS`, сетевые адаптеры), на Linux — `/etc/os-release`, DMI, `/proc/cpuinfo`, `/sys/class/net`. Основной IPv4 выбирается по маршруту по умолчанию (`_choose_primary_ip`). Сырые серийники не покидают хост: `hardware_id` — SHA-256 от UUID/machine-id.
 2. `collector.build_report()` формирует payload `schema_version = 1` (`{schema_version, agent_version, collected_at, inventory}`) и валидирует его `agent_schema.validate_report_payload()`.
-3. `client.enroll()` меняет токен регистрации (`enr_…`) на постоянный токен агента (`agnt_…`) и сохраняет состояние в `agent.json` (права файла ограничены).
+3. `client.enroll()` отправляет заявку на регистрацию (UUID `request_id`, имя ПК, ОС) и опрашивает состояние до одобрения администратором; полученный постоянный токен агента (`agnt_…`) сохраняется в `agent.json` (права файла ограничены).
 4. Цикл `client.run_agent(interval=300)` каждые `interval` секунд отправляет свежий отчёт POST'ом на `/api/v1/agents/report` с Bearer-токеном; сервер валидирует payload (`ReportValidationError` → 400), обогащает `devices` (upsert по MAC, затем IP) и хранит отчёты в `agent_reports` с обрезкой до `server.report_history_limit`.
 5. При отозванном/истёкшем токене (`AgentTokenRejected`) цикл останавливается и печатает инструкцию повторной регистрации (`ncheck-agent enroll --force`).
 
