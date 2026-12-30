@@ -245,6 +245,15 @@ EOF
     chmod 644 "$CONFIG_FILE"
 fi
 
+# Приватность по умолчанию: сервер отказывается стартовать на не-loopback
+# адресе без --allow-remote. Скрипт разворачивает сетевой сервер (по
+# умолчанию HOST=0.0.0.0 — приём агентов из сети), поэтому для внешнего
+# адреса передаём --allow-remote; для 127.0.0.1/localhost флаг не нужен.
+case "$HOST" in
+    127.0.0.1|localhost|::1) SERVE_REMOTE_FLAG="" ;;
+    *) SERVE_REMOTE_FLAG="--allow-remote" ;;
+esac
+
 log "Установка systemd-сервиса ${SERVICE_NAME}..."
 cat > "$UNIT_FILE" <<EOF
 [Unit]
@@ -258,7 +267,7 @@ User=${SERVICE_USER}
 Group=${SERVICE_USER}
 WorkingDirectory=${DATA_DIR}
 Environment=NCHECK_CONFIG=${CONFIG_FILE}
-ExecStart=${INSTALL_DIR}/.venv/bin/ncheck-server serve
+ExecStart=${INSTALL_DIR}/.venv/bin/ncheck-server serve ${SERVE_REMOTE_FLAG}
 Restart=on-failure
 RestartSec=5
 # Raw-сокеты нужны для ARP-сканирования и nmap -sS
