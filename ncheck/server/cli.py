@@ -3,6 +3,7 @@
 """CLI центрального сервера NetworkCheck."""
 
 import argparse
+import ipaddress
 import logging
 import os
 import signal
@@ -19,6 +20,25 @@ from ncheck.server.scan_service import (
     run_network_scan,
     run_network_scans,
 )
+
+
+def _is_loopback_host(host):
+    """True, если адрес однозначно указывает на локальную машину.
+
+    Приватность по умолчанию: дашборд и API не должны слушать не-loopback
+    адрес (0.0.0.0, LAN-IP) без явного подтверждения оператора — сетевой
+    инвентарь относится к приватным данным.
+    """
+    if not host:
+        return False
+    text = str(host).strip().lower()
+    if text == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(text).is_loopback
+    except ValueError:
+        # Имя хоста без явного IP не считаем loopback (перестраховка).
+        return False
 
 
 def build_parser():
@@ -111,6 +131,12 @@ def build_parser():
                             "(переопределяет server.auto_scan_ports)")
     serve.add_argument("--cert", help="PEM-сертификат для встроенного HTTPS")
     serve.add_argument("--key", help="Приватный ключ для встроенного HTTPS")
+    serve.add_argument(
+        "--allow-remote", action="store_true",
+        help="Разрешить привязку к не-loopback адресу (0.0.0.0/LAN). Без "
+             "этого флага сервер откажется стартовать на внешнем адресе — "
+             "приватность по умолчанию.",
+    )
 
     scheduler = sub.add_parser(
         "scheduler",
@@ -465,6 +491,35 @@ def main(argv=None):
         return 0
 
     if args.command == "serve":
+        # Приватность по умолчанию: дашборд и API слушают только loopback.
+        # Не-loopback адрес раскрывает приватный инвентарь в сеть — нужно
+        # явное подтверждение оператора (--allow-remote или NC_ALLOW_REMOTE).
+        remote_allowed = (
+            bool(args.allow_remote)
+            or os.environ.get("NC_ALLOW_REMOTE", "").strip().lower()
+            in ("1", "true", "yes", "on")
+        )
+        if not _is_loopback_host(args.host) and not remote_allowed:
+            print(
+                f"[!] Адрес {args.host!r} не является loopback: сервер был "
+                f"бы доступен из сети, а данные NetworkCheck — приватные.\n"
+                f"    Запустите с --host 127.0.0.1 (только локально) либо, "
+                f"если удалённый доступ осознан, добавьте --allow-remote "
+                f"(или задайте окружение NC_ALLOW_REMOTE=1).",
+                file=sys.stderr,
+            )
+            return 2
+        if not _is_loopback_host(args.host):
+            logger.warning(
+                "ВНИМАНИЕ: сервер привязан к не-loopback адресу %s — "
+                "дашборд и API доступны из сети. Настройте TLS (--cert/--key) "
+                "и API-ключи.", args.host,
+            )
+            print(
+                f"[!] ВНИМАНИЕ: {args.host} — не loopback; дашборд и API "
+                f"доступны из сети (осознанно, --allow-remote).",
+                file=sys.stderr,
+            )
         if bool(args.cert) != bool(args.key):
             parser.error("--cert и --key нужно указывать вместе")
         store.init_server_db()

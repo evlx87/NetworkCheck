@@ -23,7 +23,7 @@ pip install -e ".[dev,server,agent]"   # ядро + ruff/pytest-cov + серве
 # Быстрая проверка синтаксиса
 .venv/bin/python -m compileall -q ncheck tests
 
-# Тесты с покрытием (сейчас 806 тестов, покрытие ncheck/ ≈ 99.1%)
+# Тесты с покрытием (сейчас 1128 тестов, покрытие ncheck/ — 100%)
 .venv/bin/python -m pytest --cov=ncheck --cov-report=term-missing
 
 # Статический анализ (ruff: PEP8 E/W/F, длина строки 100)
