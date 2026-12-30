@@ -330,11 +330,13 @@ ${ENDPOINT_LINE}
   Первый сетевой скан стартует сразу после запуска (может занять
   несколько минут); затем — каждые ${INTERVAL} с.
 
-  Токен регистрации агента (показвится один раз):
-    sudo NCHECK_CONFIG=${CONFIG_FILE} ${INSTALL_DIR}/.venv/bin/ncheck-server token create --label "метка"
-
-  Регистрация и запуск агента на целевой машине:
-    ncheck-agent enroll --server-url http://${SERVER_IP}:${PORT} --token <ТОКЕН>
-    ncheck-agent run --interval 300
+  Регистрация агентов (заявка -> одобрение):
+    На целевой машине:
+      ncheck-agent enroll --server-url http://${SERVER_IP}:${PORT} --wait
+    Здесь (одобрить заявку):
+      sudo NCHECK_CONFIG=${CONFIG_FILE} ${INSTALL_DIR}/.venv/bin/ncheck-server agent pending
+      sudo NCHECK_CONFIG=${CONFIG_FILE} ${INSTALL_DIR}/.venv/bin/ncheck-server agent approve <request_id>
+    После одобрения агент сам получит токен при опросе; запускать
+    ncheck-agent run отдельно больше не нужно.
 
 EOF
