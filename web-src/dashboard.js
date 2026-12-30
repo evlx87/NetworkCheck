@@ -18,7 +18,6 @@ const state = {
   agents: { items: [], total: 0, limit: 100, offset: 0, status: '' },
   stats: null,
   audit: { items: [], total: 0, limit: 50, offset: 0, error: '' },
-  tokens: { items: [], error: '' },
   compare: { result: null, error: '' },
   notifications: { data: null, error: '' },
   freeips: { data: null, error: '' },
@@ -133,15 +132,6 @@ function eventStateBadge(state) {
   const info = EVENT_STATE_INFO[state] || EVENT_STATE_INFO.open;
   return el('span', 'badge ' + info.kind, info.text);
 }
-const TOKEN_STATE_INFO = {
-  active: { text: 'Активен', kind: 'ok' },
-  expired: { text: 'Истёк', kind: 'warn' },
-  revoked: { text: 'Отозван', kind: 'danger' },
-};
-function tokenStateBadge(state) {
-  const info = TOKEN_STATE_INFO[state] || { text: state || '—', kind: 'muted' };
-  return el('span', 'badge ' + info.kind, info.text);
-}
 function showError(message) {
   const banner = $('error-banner');
   banner.textContent = 'Ошибка обновления: ' + message;
@@ -195,19 +185,6 @@ async function postJSON(url, body) {
   }
   return response.json();
 }
-async function deleteJSON(url) {
-  const headers = { 'Accept': 'application/json' };
-  const apiKey = STATIC_MODE ? '' : getApiKey();
-  if (apiKey) headers['Authorization'] = 'Bearer ' + apiKey;
-  const response = await fetch(url, { method: 'DELETE', cache: 'no-store', headers });
-  if (!response.ok) {
-    let detail = 'HTTP ' + response.status;
-    try { const data = await response.json(); detail = data.error || detail; } catch (_) {}
-    throw new Error(detail);
-  }
-  return response.json();
-}
-
 // --- Пагинация -------------------------------------------------------------
 function renderPager(containerId, tabKey) {
   const page = state[tabKey];
@@ -334,23 +311,6 @@ async function loadTab(tabKey) {
       state.agents.total = data.total || 0;
     }
     renderAgents();
-    return;
-  }
-  if (tabKey === 'tokens') {
-    if (STATIC_MODE) {
-      state.tokens.items = [];
-      state.tokens.error = '';
-    } else {
-      try {
-        const data = await getJSON('/api/tokens');
-        state.tokens.items = data.items || [];
-        state.tokens.error = '';
-      } catch (error) {
-        state.tokens.items = [];
-        state.tokens.error = error.message || String(error);
-      }
-    }
-    renderTokens();
     return;
   }
   if (tabKey === 'notifications') {
@@ -1035,7 +995,7 @@ function renderAgents() {
     return hay.includes(query);
   });
   if (!rows.length) {
-    const tr = el('tr'); const cell = td(state.agents.items.length ? 'Ничего не найдено по запросу' : 'Агенты ещё не регистрировались. Выпустите токен командой ncheck-server token и выполните enroll на компьютере.', 'empty'); cell.colSpan = 8; tr.appendChild(cell); body.appendChild(tr); return;
+    const tr = el('tr'); const cell = td(state.agents.items.length ? 'Ничего не найдено по запросу' : 'Агенты ещё не регистрировались. Запустите ncheck-agent enroll на компьютере, затем одобрите заявку: ncheck-server agent pending / approve.', 'empty'); cell.colSpan = 8; tr.appendChild(cell); body.appendChild(tr); return;
   }
   rows.forEach((agent) => {
     const inv = agent.inventory || {};
@@ -1109,92 +1069,6 @@ function renderAudit() {
     tr.appendChild(td(el('div', 'mono', entry.ip || '—')));
     body.appendChild(tr);
   });
-}
-
-// --- Токены регистрации агентов (роль admin) ---------------------------------
-function renderTokens() {
-  const body = $('tokens-body');
-  clear(body);
-  if (state.tokens.error) {
-    const denied = state.tokens.error.includes('403') || state.tokens.error.includes('Недостаточно прав');
-    const message = denied
-      ? 'Управление токенами доступно API-ключу с ролью admin.'
-      : 'Не удалось загрузить токены: ' + state.tokens.error;
-    const tr = el('tr');
-    const cell = td(message, 'empty');
-    cell.colSpan = 7;
-    tr.appendChild(cell);
-    body.appendChild(tr);
-    return;
-  }
-  if (!state.tokens.items.length) {
-    const tr = el('tr');
-    const cell = td('Токенов регистрации пока нет. Нажмите «Выпустить токен» — и выполните ncheck-agent enroll на компьютере.', 'empty');
-    cell.colSpan = 7;
-    tr.appendChild(cell);
-    body.appendChild(tr);
-    return;
-  }
-  state.tokens.items.forEach((token) => {
-    const tr = el('tr');
-    tr.appendChild(td(el('div', 'mono', '#' + token.id)));
-    tr.appendChild(td(el('div', '', token.label || '—')));
-    tr.appendChild(td(tokenStateBadge(token.state)));
-    tr.appendChild(td(el('div', '', formatTime(token.created_at))));
-    tr.appendChild(td(el('div', '', formatTime(token.expires_at))));
-    tr.appendChild(td(el('div', '', (token.used_count || 0) + ' из ' + (token.max_uses || 1))));
-    const actionCell = el('td');
-    if (!STATIC_MODE && token.state !== 'revoked') {
-      const button = el('button', 'btn btn-link', 'Отозвать');
-      button.type = 'button';
-      button.addEventListener('click', () => revokeEnrollmentToken(token.id));
-      actionCell.appendChild(button);
-    }
-    tr.appendChild(actionCell);
-    body.appendChild(tr);
-  });
-}
-
-async function createEnrollmentToken() {
-  const button = $('token-create-btn');
-  button.disabled = true;
-  try {
-    const data = await postJSON('/api/tokens', {
-      label: $('token-label').value.trim(),
-      expires_minutes: Number($('token-ttl').value) || 60,
-      max_uses: Number($('token-uses').value) || 1,
-    });
-    $('token-reveal-value').textContent = data.token || '';
-    $('token-reveal-hint').textContent = 'Действует до: ' + formatTime(data.expires_at) + '. Передайте токен компьютеру и выполните там ncheck-agent enroll.';
-    $('token-reveal').classList.remove('hidden');
-    $('token-label').value = '';
-    await loadTab('tokens');
-  } catch (error) {
-    showError('Выпуск токена: ' + (error.message || String(error)));
-  } finally {
-    button.disabled = false;
-  }
-}
-
-async function revokeEnrollmentToken(tokenId) {
-  if (!window.confirm('Отозвать токен #' + tokenId + '? Компьютеры с этим токеном не смогут зарегистрироваться и отправлять отчёты.')) return;
-  try {
-    await deleteJSON('/api/tokens/' + tokenId);
-    $('token-reveal').classList.add('hidden');
-    await loadTab('tokens');
-  } catch (error) {
-    showError('Отзыв токена: ' + (error.message || String(error)));
-  }
-}
-
-function selectRevealToken() {
-  // Запасной путь без Clipboard API: выделяем текст токена для ручного копирования.
-  const node = $('token-reveal-value');
-  const range = document.createRange();
-  range.selectNodeContents(node);
-  const selection = window.getSelection();
-  selection.removeAllRanges();
-  selection.addRange(range);
 }
 
 // --- Экспорт CSV/JSON/XLSX (этап 3.4: /api/export/*, роль operator) ----------
@@ -1685,7 +1559,7 @@ function switchTab(tabKey) {
   document.querySelectorAll('.tab-btn').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.tab === tabKey);
   });
-  ['devices', 'scans', 'events', 'agents', 'tokens', 'notifications', 'reports', 'freeips', 'stats', 'audit'].forEach((key) => {
+  ['devices', 'scans', 'events', 'agents', 'notifications', 'reports', 'freeips', 'stats', 'audit'].forEach((key) => {
     $('tab-' + key).classList.toggle('hidden', key !== tabKey);
   });
 }
@@ -1783,19 +1657,6 @@ function bindControls() {
   document.querySelectorAll('[data-compare-export]').forEach((button) => {
     button.addEventListener('click', () => exportCompare(button.dataset.compareExport));
   });
-  $('token-create-btn').addEventListener('click', createEnrollmentToken);
-  $('token-copy-btn').addEventListener('click', () => {
-    const done = () => {
-      $('token-copy-btn').textContent = 'Скопировано ✓';
-      setTimeout(() => { $('token-copy-btn').textContent = 'Скопировать'; }, 2000);
-    };
-    const value = $('token-reveal-value').textContent;
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(value).then(done).catch(selectRevealToken);
-    } else {
-      selectRevealToken();
-    }
-  });
   $('device-dialog-close').addEventListener('click', () => $('device-dialog').close());
   $('device-dialog').addEventListener('click', (event) => { if (event.target === $('device-dialog')) $('device-dialog').close(); });
   $('agent-status').addEventListener('change', () => {
@@ -1855,8 +1716,6 @@ function initStaticMode() {
   if (keyInput) keyInput.classList.add('hidden');
   const auditTab = document.querySelector('[data-tab="audit"]');
   if (auditTab) auditTab.classList.add('hidden');
-  const tokensTab = document.querySelector('[data-tab="tokens"]');
-  if (tokensTab) tokensTab.classList.add('hidden');
   const notifTab = document.querySelector('[data-tab="notifications"]');
   if (notifTab) notifTab.classList.add('hidden');
   const reportsTab = document.querySelector('[data-tab="reports"]');

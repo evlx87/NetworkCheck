@@ -13,7 +13,7 @@
   пишутся в таблицу ``audit_log``.
 
 Токены агентов (``agnt_``/``enr_``) живут отдельным контуром
-(``store.enroll_agent``/``authenticate_agent``) и здесь не проверяются.
+(``store.authenticate_agent``) и здесь не проверяются.
 """
 
 import hashlib

@@ -86,7 +86,6 @@ try {
     <button class="tab-btn" type="button" data-tab="scans">История сканов<span class="count" id="tab-count-scans"></span></button>
     <button class="tab-btn" type="button" data-tab="events">События / алерты<span class="count" id="tab-count-events"></span></button>
     <button class="tab-btn" type="button" data-tab="agents">Агенты<span class="count" id="tab-count-agents"></span></button>
-    <button class="tab-btn" type="button" data-tab="tokens">Токены регистрации</button>
     <button class="tab-btn" type="button" data-tab="notifications">Уведомления</button>
     <button class="tab-btn" type="button" data-tab="reports">Отчёты</button>
     <button class="tab-btn" type="button" data-tab="freeips">Свободные IP</button>
@@ -251,37 +250,6 @@ try {
           <th>Компьютер</th><th>Домен</th><th>ОС</th><th>Сеть</th><th>CPU / RAM</th><th>Последний отчёт</th><th>Статус</th><th></th>
         </tr></thead>
         <tbody id="agents-body"><tr><td class="empty" colspan="8">Загрузка…</td></tr></tbody>
-      </table>
-    </div>
-  </section>
-
-  <section class="panel hidden" id="tab-tokens">
-    <div class="panel-head">
-      <div>
-        <h2>Токены регистрации агентов</h2>
-        <p>Одноразовые или многоразовые токены для <span class="mono">ncheck-agent enroll</span>. Требует API-ключ с ролью admin; сырой токен показывается только один раз при выпуске.</p>
-      </div>
-    </div>
-    <div class="toolbar token-form">
-      <input id="token-label" class="search" type="text" placeholder="Метка: например, ноутбук-Ивана" aria-label="Метка токена">
-      <label class="small" for="token-ttl">Срок, мин:&nbsp;<input id="token-ttl" class="select" type="number" min="1" max="525600" value="60"></label>
-      <label class="small" for="token-uses">Использований:&nbsp;<input id="token-uses" class="select" type="number" min="1" max="10000" value="1"></label>
-      <button class="btn btn-export" id="token-create-btn" type="button">Выпустить токен</button>
-    </div>
-    <div id="token-reveal" class="hidden reveal-box">
-      <div class="small">Новый токен регистрации — показан только один раз, скопируйте его сейчас:</div>
-      <div class="reveal-row">
-        <code id="token-reveal-value" class="mono"></code>
-        <button class="btn btn-link" id="token-copy-btn" type="button">Скопировать</button>
-      </div>
-      <div class="small" id="token-reveal-hint"></div>
-    </div>
-    <div class="table-wrap">
-      <table>
-        <thead><tr>
-          <th>Id</th><th>Метка</th><th>Состояние</th><th>Создан</th><th>Действует до</th><th>Использований</th><th></th>
-        </tr></thead>
-        <tbody id="tokens-body"><tr><td class="empty" colspan="7">Загрузка…</td></tr></tbody>
       </table>
     </div>
   </section>
