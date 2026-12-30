@@ -90,6 +90,14 @@ jobs:
           python -m pip install --no-deps "$WHEEL"
           python -m pip install -r agent-reqs.txt
 
+      - name: Ensure Inno Setup (для setup.exe)
+        shell: bash
+        run: |
+          if ! where ISCC.exe >/dev/null 2>&1; then
+            choco install innosetup -y --no-progress
+            echo "C:\Program Files (x86)\Inno Setup 6" >> "$GITHUB_PATH"
+          fi
+
       - name: Build standalone agent
         shell: bash
         run: python deploy/windows/build_agent.py
@@ -107,7 +115,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: windows-agent
-          path: agent-dist/*.zip
+          path: |
+            agent-dist/*.zip
+            agent-dist/*.exe
 
   # Публичный релиз: колесо, sdist и автономный агент Windows.
   publish:
@@ -133,4 +143,5 @@ jobs:
           files: |
             dist/*
             windows-agent/*.zip
+            windows-agent/*.exe
           generate_release_notes: true

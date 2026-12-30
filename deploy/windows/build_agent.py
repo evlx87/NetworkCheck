@@ -7,6 +7,12 @@
 ``agent-dist/ncheck-agent-win64-<версия>.zip`` для GitHub Release.
 Python на целевой машине не требуется.
 
+Если на машине сборки доступен Inno Setup 6 (ISCC), дополнительно
+собирается артефакт ``agent-dist/ncheck-agent-setup-<версия>.exe`` —
+автономный инсталлятор (регистрация автозапуска + мастер регистрации
+на сервере). Без ISCC собирается обычный zip, шаг инсталлятора
+пропускается с подсказкой.
+
 Требования к окружению сборки (Windows x64):
 
     python -m pip install pyinstaller
@@ -27,6 +33,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import os
 import shutil
 import subprocess
 import sys
@@ -39,6 +46,9 @@ TEMPLATES = SCRIPT_DIR / "agent-dist"
 ENTRY = SCRIPT_DIR / "agent_entry.py"
 APP_NAME = "ncheck-agent"
 VERSION_PLACEHOLDER = "@@VERSION@@"
+INSTALLER_TEMPLATE = SCRIPT_DIR / "installer" / "networkcheck-agent.iss"
+# Строка из .iss-шаблона, заменяемая на путь к собранному агенту.
+AGENTDIR_DEFINE = r'#define AgentDir "..\agent-dist\ncheck-agent"'
 
 
 def _force_utf8() -> None:
@@ -125,6 +135,49 @@ def _zip(stage: Path, zip_path: Path) -> str:
     return hashlib.sha256(zip_path.read_bytes()).hexdigest()
 
 
+def _find_iscc():
+    """Путь к ISCC.exe (Inno Setup 6) или None, если не найден."""
+    for name in ("ISCC", "ISCC.exe"):
+        found = shutil.which(name)
+        if found:
+            return found
+    candidates = (
+        Path(os.environ.get(
+            "ProgramFiles(x86)", r"C:\Program Files (x86)"))
+        / "Inno Setup 6" / "ISCC.exe",
+        Path(os.environ.get("ProgramFiles", r"C:\Program Files"))
+        / "Inno Setup 6" / "ISCC.exe",
+        Path(os.environ.get(
+            "ChocolateyInstall", r"C:\ProgramData\chocolatey"))
+        / "bin" / "ISCC.exe",
+    )
+    for candidate in candidates:
+        if candidate.exists():
+            return str(candidate)
+    return None
+
+
+def _render_installer(stage: Path, version: str) -> str:
+    """Рендер .iss-шаблона: версия и путь к собранному агенту."""
+    text = INSTALLER_TEMPLATE.read_text(encoding="utf-8")
+    text = text.replace(VERSION_PLACEHOLDER, version)
+    text = text.replace(AGENTDIR_DEFINE, f'#define AgentDir "{stage}"')
+    return text
+
+
+def _build_installer(iscc: str, stage: Path, out_dir: Path,
+                     version: str, work_dir: Path) -> Path:
+    """Компиляция setup.exe средствами Inno Setup; путь к артефакту."""
+    iss_path = work_dir / "networkcheck-agent.iss"
+    iss_path.write_text(_render_installer(stage, version),
+                        encoding="utf-8")
+    setup_path = out_dir / f"{APP_NAME}-setup-{version}.exe"
+    cmd = [iscc, f"/O{out_dir}", str(iss_path)]
+    print("Сборка инсталлятора:", " ".join(cmd))
+    subprocess.run(cmd, check=True)
+    return setup_path
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         description="Сборка автономного агента Windows (PyInstaller onedir)"
@@ -168,10 +221,23 @@ def main(argv=None) -> int:
             f"out={probe.stdout!r} err={probe.stderr!r}"
         )
 
+    installer_path = None
+    iscc = _find_iscc()
+    if iscc is not None:
+        installer_path = _build_installer(
+            iscc, stage, out_dir, version, work_dir
+        )
+    else:
+        print("[i] Inno Setup (ISCC) не найден — setup.exe не собран.")
+        print("    Установите его (winget install JRSoftware.InnoSetup")
+        print("    или choco install innosetup) и повторите сборку.")
+
     if not args.keep:
         shutil.rmtree(stage.parent)
     shutil.rmtree(work_dir)
     print(f"[+] Артефакт: {zip_path}")
+    if installer_path is not None:
+        print(f"[+] Инсталлятор: {installer_path}")
     print(f"[+] SHA-256:  {digest}")
     print(f"[+] Smoke:    {probe.stdout.strip()}")
     return 0
