@@ -2,6 +2,7 @@
 # -*- coding: utf-8 -*-
 """Flask-приложение: API агентов, чтение базы и веб-дашборд."""
 
+import json
 import logging
 import os
 import secrets
@@ -54,6 +55,40 @@ def _bearer_token():
     if len(parts) == 2 and parts[0].lower() == "bearer":
         return parts[1].strip()
     return ""
+
+
+# Раздельные порты (подготовка направления 6.4): контур агентов может
+# слушать отдельный порт (server.agents_port). WSGI-обёртка пропускает
+# через свой слушатель только эндпоинты агентов; прочее — 404 JSON.
+# Контуры аутентификации и так независимы (токены agnt_ против API-
+# ключей), но раздельный порт позволяет открывать фаервол по сегментам.
+AGENT_PATH_PREFIX = "/api/v1/agents/"
+
+
+class AgentsOnlyWSGI:
+    """Пропускает только пути с префиксом ``AGENT_PATH_PREFIX``."""
+
+    def __init__(self, application):
+        self._application = application
+
+    def __call__(self, environ, start_response):
+        path = environ.get("PATH_INFO") or ""
+        if not path.startswith(AGENT_PATH_PREFIX):
+            body = json.dumps(
+                {"error": "Эндпоинт недоступен на агентском порте"},
+                ensure_ascii=False,
+            ).encode("utf-8")
+            start_response("404 Not Found", [
+                ("Content-Type", "application/json; charset=utf-8"),
+                ("Content-Length", str(len(body))),
+            ])
+            return [body]
+        return self._application(environ, start_response)
+
+
+def make_agents_only_app(application):
+    """Заворачивает WSGI-приложение фильтром агентского порта."""
+    return AgentsOnlyWSGI(application)
 
 
 def create_app(db_path=None, stale_after_seconds=None,

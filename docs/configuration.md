@@ -86,6 +86,7 @@
 |---|---|---|---|
 | `host` | str | `"127.0.0.1"` | Адрес встроенного HTTP-сервера. Не-loopback (`0.0.0.0`/LAN) требует `--allow-remote` / `NC_ALLOW_REMOTE=1`, иначе `serve` не стартует (приватность по умолчанию) |
 | `port` | int | `8080` | Порт сервера |
+| `agents_port` | int | `0` | Второй порт только для эндпоинтов агентов (`/api/v1/agents/*`) — сетевая изоляция контура агентов от дашборда/API. `0` — выключено (один порт). При включении `serve` поднимает второй слушатель с фильтром путей (вне агентского префикса — 404); требуется waitress. Переопределение: `serve --agents-port N`, окружение `NCHECK_SERVER_AGENTS_PORT`. Агентам, зарегистрированным до включения, нужно обновить URL на агентский порт |
 | `scan_interval_seconds` | int | `600` | Периодичность фонового сетевого скана |
 | `agent_stale_after_seconds` | int | `900` | Через сколько секунд без отчёта агент считается offline |
 | `agent_report_interval_seconds` | int | `300` | Интервал отчётов агента по умолчанию, секунды (направление 6.2): сервер передаёт его агенту через `GET /api/v1/agents/config`; переопределение по агенту — `ncheck-server agent config set report_interval_seconds <N> --agent <id>` |
@@ -174,6 +175,7 @@
 | `NCHECK_DEFAULT_REPORT` | `reports.default_excel` | str |
 | `NCHECK_SERVER_HOST` | `server.host` | str |
 | `NCHECK_SERVER_PORT` | `server.port` | int |
+| `NCHECK_SERVER_AGENTS_PORT` | `server.agents_port` | int |
 | `NCHECK_SERVER_SCAN_INTERVAL` | `server.scan_interval_seconds` | int |
 | `NCHECK_SERVER_AGENT_STALE_AFTER` | `server.agent_stale_after_seconds` | int |
 | `NCHECK_SERVER_AUTO_SCAN` | `server.auto_scan` | bool |

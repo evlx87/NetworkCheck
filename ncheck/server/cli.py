@@ -3,17 +3,23 @@
 """CLI центрального сервера NetworkCheck."""
 
 import argparse
+import errno
 import ipaddress
 import logging
 import os
 import signal
 import sys
+import threading
 
 from ncheck import __version__
 from ncheck import settings
 from ncheck.logging_config import configure_logging
 from ncheck.server import auth, store
-from ncheck.server.app import create_app
+from ncheck.server.app import (
+    AGENT_PATH_PREFIX,
+    create_app,
+    make_agents_only_app,
+)
 from ncheck.server.scheduler import NetworkScanScheduler
 from ncheck.server.scan_service import (
     report_path_for_subnet,
@@ -39,6 +45,30 @@ def _is_loopback_host(host):
     except ValueError:
         # Имя хоста без явного IP не считаем loopback (перестраховка).
         return False
+
+
+def _check_port_free(host, port):
+    """Свободен ли порт для привязки на указанном адресе.
+
+    Возвращает None, если порт свободен либо занятость определить нельзя
+    (например, нет прав привязаться к этому адресу); иначе — описание
+    причины занятости. Это диагностика до старта: реальная привязка
+    происходит позже, внутри запуска сервера.
+    """
+    import socket
+
+    connect_host = str(host or "0.0.0.0")
+    family = socket.AF_INET6 if ":" in connect_host else socket.AF_INET
+    sock = socket.socket(family, socket.SOCK_STREAM)
+    try:
+        sock.bind((connect_host, int(port)))
+        return None
+    except OSError as exc:
+        if exc.errno == errno.EADDRINUSE:
+            return str(exc.strerror or exc)
+        return None
+    finally:
+        sock.close()
 
 
 def build_parser():
@@ -199,6 +229,12 @@ def build_parser():
     serve = sub.add_parser("serve", help="Запустить API и веб-дашборд")
     serve.add_argument("--host", default=settings.get("server.host"))
     serve.add_argument("--port", type=int, default=settings.get("server.port"))
+    serve.add_argument(
+        "--agents-port", type=int, default=None,
+        help="Второй порт только для эндпоинтов агентов "
+             "(/api/v1/agents/*); 0 — выключено, один порт "
+             "(настройка server.agents_port)",
+    )
     serve.add_argument("--no-scheduler", action="store_true",
                        help="Не запускать фоновый сетевой скан")
     serve.add_argument("--enable-ports", action="store_true",
@@ -723,6 +759,34 @@ def main(argv=None):
             )
         if bool(args.cert) != bool(args.key):
             parser.error("--cert и --key нужно указывать вместе")
+        # Раздельные порты: разрешение и проверка до тяжёлой инициализации.
+        try:
+            agents_port = (
+                args.agents_port if args.agents_port is not None
+                else int(settings.get("server.agents_port") or 0)
+            )
+        except (TypeError, ValueError):
+            parser.error(
+                "server.agents_port должен быть целым числом (0 — выключено)"
+            )
+        if agents_port < 0 or agents_port > 65535:
+            parser.error("--agents-port должен быть в диапазоне 0–65535")
+        if agents_port and agents_port == args.port:
+            parser.error("агентский порт должен отличаться от основного (--port)")
+        # Дружелюбная диагностика занятых портов до создания БД и планировщика.
+        for port_label, port_value in (
+                ("основной", args.port), ("агентский", agents_port)):
+            if not port_value:
+                continue
+            busy_reason = _check_port_free(args.host, port_value)
+            if busy_reason:
+                print(
+                    f"[!] Порт {port_value} ({port_label}) занят: "
+                    f"{busy_reason}.\n    Освободите порт или укажите другой: "
+                    f"--port / --agents-port (server.port / server.agents_port).",
+                    file=sys.stderr,
+                )
+                return 2
         store.init_server_db()
         # Валидация конфигурации уведомлений (этап 3.3): предупреждаем
         # при старте, а не при первой доставке.
@@ -760,6 +824,10 @@ def main(argv=None):
         else:
             print(f"[*] API (веб-дашборд отключён): "
                   f"{scheme}://{args.host}:{args.port}/api/health")
+        if agents_port:
+            print(f"[*] Эндпоинты агентов: "
+                  f"{scheme}://{args.host}:{agents_port}"
+                  f"{AGENT_PATH_PREFIX}")
         print(f"[*] SQLite: {settings.get('storage.database')}")
         if scheduler is not None:
             print("[*] Фоновый скан каждые "
@@ -782,13 +850,49 @@ def main(argv=None):
         # waitress в проде. app.run оставлен только для локальной отладки.
         if _use_waitress():
             from waitress import serve as _wsgi_serve
+
+            agent_server = None
+            if agents_port:
+                from waitress import create_server as _wsgi_create_server
+                logger.info(
+                    "Агентский слушатель: %s://%s:%s — только %s*",
+                    scheme, args.host, agents_port, AGENT_PATH_PREFIX,
+                )
+                try:
+                    agent_server = _wsgi_create_server(
+                        make_agents_only_app(app),
+                        host=args.host, port=agents_port,
+                    )
+                except OSError as exc:
+                    print(f"[!] Не удалось занять агентский порт "
+                          f"{agents_port}: {exc}", file=sys.stderr)
+                    if scheduler is not None:
+                        scheduler.stop()
+                    return 2
+                threading.Thread(
+                    target=agent_server.run, daemon=True,
+                    name="ncheck-agents-listener",
+                ).start()
             logger.info("Запуск WSGI через waitress: %s://%s:%s",
                         scheme, args.host, args.port)
             try:
                 _wsgi_serve(app, host=args.host, port=args.port)
             except KeyboardInterrupt:
                 pass
+            except OSError as exc:
+                print(f"[!] Не удалось занять основной порт {args.port}: "
+                      f"{exc}", file=sys.stderr)
+            finally:
+                if agent_server is not None:
+                    try:
+                        agent_server.close()
+                    except Exception:  # pragma: no cover — best-effort
+                        logger.debug("агентский слушатель не закрылся чисто")
         else:
+            if agents_port:
+                print("[i] Раздельные порты требуют waitress (промышленная "
+                      "зависимость); запускаюсь на одном порте.",
+                      file=sys.stderr)
             try:
                 app.run(host=args.host, port=args.port, debug=False,
                         use_reloader=False, threaded=True,
