@@ -36,7 +36,6 @@ AGENT_API_PREFIX = "/api/v1/agents/"
 # «чувствительные» операции.
 ROLE_BY_PATH_PREFIX = (
     ("/api/audit", "admin"),
-    ("/api/tokens", "admin"),
     ("/api/notifications", "operator"),
     ("/api/reports/", "operator"),
     ("/api/export/", "operator"),
@@ -61,13 +60,15 @@ def create_app(db_path=None, stale_after_seconds=None,
                auth_required=None, rate_limit_enabled=None,
                api_rate_limit_per_minute=None, enroll_attempts=None,
                enroll_window_minutes=None, agent_token_ttl_days=None,
-               include_dashboard=None):
+               enroll_request_ttl_hours=None, include_dashboard=None):
     """Создаёт приложение. Для тестов можно передать временный путь БД.
 
     ``auth_required`` — обязательна ли аутентификация /api/* ключами RBAC
     (этап 4.1). None — брать из конфигурации ``server.auth_required``.
-    Параметры rate-limit и ``agent_token_ttl_days`` (этап 4.2) аналогично
-    берутся из конфигурации ``server.*`` при None. ``include_dashboard``
+    Параметры rate-limit, ``agent_token_ttl_days`` (этап 4.2) и
+    ``enroll_request_ttl_hours`` (срок жизни заявки на регистрацию)
+    аналогично берутся из конфигурации ``server.*`` при None.
+    ``include_dashboard``
     — отдавать ли веб-дашборд («/»); при None берётся из
     ``server.dashboard_enabled`` (False — режим «только API»).
     """
@@ -89,6 +90,10 @@ def create_app(db_path=None, stale_after_seconds=None,
         enroll_window_minutes = settings.get("server.enroll_window_minutes")
     if agent_token_ttl_days is None:
         agent_token_ttl_days = settings.get("server.agent_token_ttl_days")
+    if enroll_request_ttl_hours is None:
+        enroll_request_ttl_hours = settings.get(
+            "server.enroll_request_ttl_hours"
+        )
     if include_dashboard is None:
         include_dashboard = bool(settings.get("server.dashboard_enabled"))
     if not include_dashboard:
@@ -799,79 +804,6 @@ def create_app(db_path=None, stale_after_seconds=None,
         finally:
             conn.close()
 
-    @app.get("/api/tokens")
-    def list_tokens():
-        """Токены регистрации агентов (роль admin, этап 4.2).
-
-        Хеши токенов не отдаются: только метка, сроки, счётчик
-        использований и вычисленное состояние active/expired/revoked.
-        """
-        conn = connect()
-        try:
-            items = store.list_enrollment_tokens(conn)
-            return jsonify({"items": items, "total": len(items)})
-        finally:
-            conn.close()
-
-    @app.post("/api/tokens")
-    def create_token():
-        """Выпуск нового токена регистрации (роль admin).
-
-        Тело: ``{"label", "expires_minutes", "max_uses"}`` — всё
-        необязательно, значения по умолчанию как у ``ncheck-server token
-        create``. Сырой токен показывается один раз и в журнал аудита
-        не пишется.
-        """
-        body = request.get_json(silent=True)
-        if not isinstance(body, dict):
-            return _error('Ожидается JSON-тело запроса: {"label": ...}', 400)
-        raw_ttl = body.get("expires_minutes")
-        raw_uses = body.get("max_uses")
-        try:
-            ttl_minutes = 60 if raw_ttl is None else int(raw_ttl)
-            max_uses = 1 if raw_uses is None else int(raw_uses)
-        except (TypeError, ValueError):
-            return _error(
-                "expires_minutes и max_uses должны быть целыми числами", 400
-            )
-        label = str(body.get("label") or "")[:128]
-        conn = connect()
-        try:
-            try:
-                raw_token, expires_at = store.create_enrollment_token(
-                    conn, label=label, ttl_minutes=ttl_minutes,
-                    max_uses=max_uses,
-                )
-            except ValueError as exc:
-                return _error(str(exc), 400)
-        finally:
-            conn.close()
-        _audit(actor=_actor_name(), action="enroll_token_created",
-               details=f"label={label or '—'}, ttl={ttl_minutes} мин, "
-                       f"лимит {max_uses}",
-               ip=request.remote_addr or "")
-        return jsonify({
-            "ok": True,
-            "token": raw_token,
-            "expires_at": expires_at,
-            "hint": "Токен показан один раз: на компьютере выполните "
-                    "ncheck-agent enroll --server-url <сервер> --token <токен>",
-        }), 201
-
-    @app.delete("/api/tokens/<int:token_id>")
-    def revoke_token(token_id):
-        """Отзыв токена регистрации по id (роль admin)."""
-        conn = connect()
-        try:
-            revoked = store.revoke_enrollment_token(
-                conn, token_id, actor=_actor_name()
-            )
-        finally:
-            conn.close()
-        if not revoked:
-            return _error(f"Токен {token_id} не найден или уже отозван", 404)
-        return jsonify({"ok": True, "id": token_id})
-
     @app.get("/api/notifications")
     def notifications_status():
         """Состояние каналов уведомлений и статистика доставки.
@@ -1071,15 +1003,24 @@ def create_app(db_path=None, stale_after_seconds=None,
 
     @app.post("/api/v1/agents/enroll")
     def enroll():
+        """Создаёт заявку на регистрацию агента (одобрение — на сервере).
+
+        Агент передаёт request_id (UUID), имя компьютера и ОС; сервер
+        создаёт pending-заявку и возвращает её состояние. Администратор
+        одобряет заявку через CLI (``ncheck-server agent approve``);
+        постоянный токен агент получает опросом
+        ``GET /api/v1/agents/enroll/<request_id>``.
+        """
         data = request.get_json(silent=True)
         if not isinstance(data, dict):
             return _error("Ожидался JSON-объект", 400)
-        token = data.get("token")
-        name = data.get("name", "")
-        if not isinstance(token, str) or not token.strip():
-            return _error("Не указан токен регистрации", 400)
-        if not isinstance(name, str):
-            return _error("Поле name должно быть строкой", 400)
+        request_id = data.get("request_id")
+        hostname = data.get("hostname", "")
+        os_info = data.get("os_info", "")
+        if not isinstance(request_id, str) or not request_id.strip():
+            return _error("Поле request_id должно быть непустой строкой", 400)
+        if not isinstance(hostname, str) or not isinstance(os_info, str):
+            return _error("Поля hostname/os_info должны быть строками", 400)
         # Усиленный лимит попыток регистрации на IP (этап 4.2).
         if enroll_limiter is not None:
             allowed, retry_after = enroll_limiter.allow(
@@ -1090,35 +1031,52 @@ def create_app(db_path=None, stale_after_seconds=None,
 
         conn = connect()
         try:
-            result = store.enroll_agent(
-                conn, token.strip(), name=name,
+            result = store.create_enroll_request(
+                conn, request_id.strip(), hostname=hostname,
+                os_info=os_info,
                 remote_ip=request.remote_addr or "",
-                token_ttl_days=agent_token_ttl_days,
+                ttl_hours=enroll_request_ttl_hours,
             )
-        except store.EnrollmentError:
-            _audit(actor=request.remote_addr or "",
-                   action="agent_enroll_denied",
-                   details=f"name={str(name)[:64]}",
-                   ip=request.remote_addr or "")
+        except store.EnrollmentError as exc:
             logger.warning(
-                "Регистрация агента отклонена: токен недействителен или "
-                "истёк, IP=%s, имя=%s",
-                request.remote_addr or "?", str(name)[:64] or "—",
+                "Заявка на регистрацию отклонена: %s, IP=%s, имя=%s",
+                exc, request.remote_addr or "?", str(hostname)[:64] or "—",
             )
-            return _error("Токен регистрации недействителен или истёк", 401)
+            return _error(str(exc), 409)
+        except ValueError as exc:
+            # Некорректная конфигурация (ttl_hours <= 0): видимая ошибка 500.
+            logger.error("Ошибка конфигурации регистрации: %s", exc)
+            return _error(str(exc), 500)
         finally:
             conn.close()
-        _audit(actor=str(name)[:64] or request.remote_addr or "",
-               action="agent_enrolled",
-               details=f"agent_id={result['agent_id']}",
-               ip=request.remote_addr or "")
         logger.info(
-            "Агент зарегистрирован: agent_id=%s, имя=%s, IP=%s",
-            result["agent_id"], str(name)[:64] or "—",
-            request.remote_addr or "?",
+            "Заявка на регистрацию создана: request_id=%s, имя=%s, ОС=%s, "
+            "IP=%s",
+            result["request_id"], str(hostname)[:64] or "—",
+            str(os_info)[:64] or "—", request.remote_addr or "?",
         )
-        result["ok"] = True
-        return jsonify(result), 201
+        return jsonify(result), 200
+
+    @app.get("/api/v1/agents/enroll/<request_id>")
+    def enroll_status(request_id):
+        """Состояние заявки на регистрацию; агент опрашивает до одобрения.
+
+        200: ``{"status": "pending"|"approved"|"rejected"|"expired", ...}``;
+        для approved с невыданным токеном добавляется ``agent_token``
+        (выдаётся ровно один раз). 404 — заявка не найдена.
+        """
+        conn = connect()
+        try:
+            result = store.get_enroll_request(conn, request_id)
+        finally:
+            conn.close()
+        if result is None:
+            logger.debug(
+                "Опрос заявки: не найдена, request_id=%s, IP=%s",
+                request_id, request.remote_addr or "?",
+            )
+            return _error("Заявка на регистрацию не найдена", 404)
+        return jsonify(result), 200
 
     @app.post("/api/v1/agents/report")
     def report():
@@ -1148,9 +1106,9 @@ def create_app(db_path=None, stale_after_seconds=None,
                 )
                 return _error(
                     "Токен агента отозван или истёк: требуется повторная "
-                    "регистрация — выпустите новый токен регистрации "
-                    "(ncheck-server token create) и выполните "
-                    "ncheck-agent enroll --force",
+                    "регистрация — выполните ncheck-agent enroll --force, "
+                    "затем администратор одобряет заявку "
+                    "(ncheck-server agent pending / approve)",
                     401,
                 )
             agent = store.authenticate_agent(conn, token)

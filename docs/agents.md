@@ -34,24 +34,30 @@ Windows) сборщик инвентаря, который периодичес�
 `primary_ip` — корректный IPv4, списки ограничены по длине; при
 нарушении — HTTP 400. Размер тела запроса ограничен 1 МБ (иначе — 413).
 
-## Жизненный цикл токена
+## Жизненный цикл регистрации
 
 ```text
-ncheck-server token create        →  токен регистрации enr_...  (одноразовый, ограниченный по времени)
-ncheck-agent enroll --token ...   →  постоянный токен agnt_...  (файл состояния)
-ncheck-agent run --interval N     →  периодические отчёты /api/v1/agents/report
+ncheck-agent enroll --server-url URL  →  заявка (request_id UUID), ожидание одобрения
+ncheck-server agent pending           →  список заявок (имя ПК, ОС, IP)
+ncheck-server agent approve <id>      →  одобрение: агент получает постоянный токен agnt_...
+ncheck-agent run --interval N         →  периодические отчёты /api/v1/agents/report
 ```
 
-1. **Токен регистрации** (`enr_` + 32 случайных байта,
-   `secrets.token_urlsafe`) создаётся на сервере командой
-   `ncheck-server token create --label "метка"`. Он одноразовый по
-   умолчанию (`--max-uses 1`) и действует 60 минут
-   (`--expires-minutes`, по умолчанию 60). В БД хранится только
-   SHA-256-хеш; сырой токен показывается администратору **один раз**.
-2. **Регистрация**: `ncheck-agent enroll` отправляет токен на
-   `POST /api/v1/agents/enroll` и получает `agent_id` (`agt_` + 16
-   hex-символов) и постоянный токен `agnt_` (тоже `token_urlsafe(32)`,
-   в БД — только хеш).
+1. **Заявка**: `ncheck-agent enroll` генерирует `request_id` (UUID),
+   передаёт на `POST /api/v1/agents/enroll` имя компьютера и ОС и
+   опрашивает состояние заявки (`GET /api/v1/agents/enroll/<request_id>`)
+   до решения администратора. Предел ожидания — `--wait` (по умолчанию
+   300 с), интервал опроса — `--interval` (по умолчанию 3 с). Заявка
+   действует `server.enroll_request_ttl_hours` часов (по умолчанию 24);
+   истёкшая заявка требует нового enroll. Повторный POST с тем же
+   `request_id` идемпотентен.
+2. **Одобрение**: администратор выполняет `ncheck-server agent
+   approve <request_id>` (или `reject`). При одобрении сервер создаёт
+   агента (`agent_id` = `agt_` + 16 hex-символов) и выдаёт постоянный
+   токен `agnt_` (`secrets.token_urlsafe(32)`, в БД — только хеш);
+   токен передаётся агенту при опросе **ровно один раз**. События
+   аудита: `enroll_request_created`, `enroll_request_approved`,
+   `enroll_request_rejected`.
 3. **Файл состояния** (по умолчанию
    `~/.config/NetworkCheck/agent.json`, путь берётся из
    `platformdirs.user_config_dir`; переопределяется `--state-file`)
@@ -72,29 +78,32 @@ ncheck-agent run --interval N     →  периодические отчёты /
 | Команда | Назначение |
 |---|---|
 | `ncheck-agent collect [--compact]` | показать отчёт в stdout |
-| `ncheck-agent enroll --server-url URL [--token T | NCHECK_ENROLL_TOKEN] [--name] [--state-file] [--timeout] [--ca-cert] [--insecure] [--force]` | регистрация на сервере |
+| `ncheck-agent enroll --server-url URL [--name] [--state-file] [--timeout] [--ca-cert] [--insecure] [--force] [--wait N] [--interval N]` | заявка на регистрацию с ожиданием одобрения |
 | `ncheck-agent run [--state-file] [--interval N] [--once] [--timeout]` | отправка отчёта один раз или периодически |
 
-Токен регистрации лучше передавать через переменную окружения
-`NCHECK_ENROLL_TOKEN`, а не через `--token` (иначе он виден в списке
-процессов). `--ca-cert` — PEM-сертификат УЦ для проверки HTTPS;
-`--insecure` отключает проверку TLS-сертификата (не для production).
+Секретов на клиентской машине нет: агент сам генерирует `request_id`
+заявки, а постоянный токен получает только после одобрения
+администратором. `--wait`/`--interval` управляют ожиданием одобрения;
+`--ca-cert` — PEM-сертификат УЦ для проверки HTTPS; `--insecure`
+отключает проверку TLS-сертификата (не для production).
 
-## Управление токенами и агентами на сервере
+## Управление заявками и агентами на сервере
 
 ```bash
-ncheck-server token list          # токены регистрации: active/expired/revoked, использования
-ncheck-server token revoke 2      # отозвать токен регистрации по id
+ncheck-server agent pending       # заявки на регистрацию: имя ПК, ОС, IP, сроки
+ncheck-server agent approve <id>  # одобрить заявку (агент получит токен сам)
+ncheck-server agent reject <id>   # отклонить заявку
 ncheck-server agent list          # агенты, статусы, last_seen, срок токена
 ncheck-server agent rotate <agent_id>   # новый постоянный токен (старый сразу недействителен)
 ncheck-server agent revoke <agent_id>   # отозвать агента (токен перестанет приниматься)
 ```
 
-`agent rotate` печатает новый токен **один раз** и пишет в журнал
-аудита (`agent_token_rotated`); `agent revoke` — `agent_revoked`;
-`token revoke` — `enroll_token_revoked`. Повторный отзыв идемпотентен
-(запись аудита не дублируется, команда сообщает «не найден или уже
-отозван»).
+`agent approve`/`agent reject` пишут в журнал аудита
+(`enroll_request_approved`/`enroll_request_rejected`); повторное
+одобрение/отклонение той же заявки невозможно («не найдена, истекла
+или уже обработана»). `agent rotate` печатает новый токен **один раз**
+и пишет `agent_token_rotated`; `agent revoke` — `agent_revoked`.
+Повторный отзыв агента идемпотентен (запись аудита не дублируется).
 
 ### Срок жизни токена (TTL)
 
@@ -109,9 +118,9 @@ agent_token_ttl_days = 0   # 0 — бессрочно; N — токен исте
 `token_expires_at` записывается в таблицу `agents` при регистрации
 (и не сбрасывается при ротации — ротация меняет только хеш). При
 истечении или отзыве сервер отвечает **401** с текстом «Токен агента
-отозван или истёк: требуется повторная регистрация — выпустите новый
-токен регистрации (`ncheck-server token create`) и выполните
-`ncheck-agent enroll --force`».
+отозван или истёк: требуется повторная регистрация — выполните
+`ncheck-agent enroll --force`, затем администратор одобряет заявку
+(`ncheck-server agent pending / approve`)».
 
 ### Поведение при 401
 
@@ -120,9 +129,9 @@ agent_token_ttl_days = 0   # 0 — бессрочно; N — токен исте
 - **неизвестный токен** — «Неизвестный токен агента», 401;
 - **отозванный/истёкший** — `AgentTokenRejected`: цикл `run`
   **останавливается** (повторять с тем же токеном бессмысленно) и печатает
-  инструкцию повторной регистрации: выпустить новый токен регистрации,
-  затем `ncheck-agent enroll --server-url ... --token <токен> --force
-  --state-file <файл>`.
+  инструкцию повторной регистрации: `ncheck-agent enroll --server-url ...
+  --force --state-file <файл>`, затем администратор одобряет заявку
+  (`ncheck-server agent pending / approve`).
 
 Прочие ошибки (сеть, 5xx) цикл не прерывают: агент печатает ошибку и
 пробует снова через `interval` секунд.
@@ -145,15 +154,15 @@ agent_token_ttl_days = 0   # 0 — бессрочно; N — токен исте
 ### Скриптом
 
 ```bash
-./deploy/install_agent.sh --server-url http://<IP>:8080 --token <ТОКЕН>
+./deploy/install_agent.sh --server-url http://<IP>:8080
 ```
 
-Опции: `--server-url`, `--token` (или переменная `NCHECK_ENROLL_TOKEN`),
-`--prefix DIR` (каталог установки, по умолчанию
+Опции: `--server-url`, `--prefix DIR` (каталог установки, по умолчанию
 `~/.local/share/ncheck-agent`). Скрипт создаёт изолированный venv,
 ставит пакет с extras `[agent]` (`requests`, `platformdirs`, `ifaddr`),
-при наличии токена и URL выполняет `enroll --force` и **печатает
-пример systemd-юнита** (сам юнит не устанавливает):
+при указанном URL выполняет `enroll --force` (агент отправит заявку и
+будет ждать одобрения администратора) и **печатает пример
+systemd-юнита** (сам юнит не устанавливает):
 
 ```ini
 [Unit]

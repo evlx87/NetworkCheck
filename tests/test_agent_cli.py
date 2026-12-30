@@ -73,67 +73,44 @@ def test_collect_compact_single_line(monkeypatch, capsys):
     assert capsys.readouterr().out.strip() == "{}"
 
 
-def test_enroll_requires_token(monkeypatch, capsys):
-    monkeypatch.delenv("NCHECK_ENROLL_TOKEN", raising=False)
-
-    code = cli.main(["enroll", "--server-url", "https://srv.local"])
-
-    assert code == 1
-    assert "Укажите --token" in capsys.readouterr().err
-
-
-def test_enroll_success_with_explicit_token(monkeypatch, capsys, tmp_path):
+def test_enroll_success_passes_options(monkeypatch, tmp_path):
     seen = {}
 
-    def fake_enroll(server_url, token, state_file, name=None, timeout=None,
-                    verify=True, force=False):
-        seen.update(server_url=server_url, token=token,
-                    state_file=state_file, name=name, timeout=timeout,
-                    verify=verify, force=force)
+    def fake_enroll(server_url, state_file, name=None, timeout=None,
+                    verify=True, force=False, wait=None, interval=None):
+        seen.update(server_url=server_url, state_file=state_file,
+                    name=name, timeout=timeout, verify=verify,
+                    force=force, wait=wait, interval=interval)
         return {"agent_id": "AG-1", "server_url": server_url}
 
     monkeypatch.setattr(cli, "enroll", fake_enroll)
     state = str(tmp_path / "agent.json")
 
     code = cli.main(["enroll", "--server-url", "https://srv.local",
-                     "--token", "REG-TOKEN", "--state-file", state])
+                     "--state-file", state, "--name", "pc-01",
+                     "--wait", "60", "--interval", "5"])
 
     assert code == 0
-    assert seen["token"] == "REG-TOKEN"
     assert seen["server_url"] == "https://srv.local"
     assert seen["state_file"] == state
+    assert seen["name"] == "pc-01"
+    assert seen["wait"] == 60
+    assert seen["interval"] == 5
     assert seen["verify"] is True
-    assert seen["name"] is None
-    assert "AG-1" in capsys.readouterr().out
-
-
-def test_enroll_token_from_env(monkeypatch, tmp_path):
-    monkeypatch.setenv("NCHECK_ENROLL_TOKEN", "ENV-TOKEN")
-    seen = {}
-
-    def fake_enroll(server_url, token, state_file, **kwargs):
-        seen["token"] = token
-        return {"agent_id": "AG-2", "server_url": server_url}
-
-    monkeypatch.setattr(cli, "enroll", fake_enroll)
-
-    code = cli.main(["enroll", "--server-url", "https://srv.local",
-                     "--state-file", str(tmp_path / "a.json")])
-
-    assert code == 0
-    assert seen["token"] == "ENV-TOKEN"
+    assert seen["force"] is False
+    assert seen["timeout"] == 15
 
 
 def test_enroll_insecure_and_ca_cert(monkeypatch, tmp_path):
     seen = {}
 
-    def fake_enroll(server_url, token, state_file, verify=True, **kwargs):
+    def fake_enroll(server_url, state_file, verify=True, **kwargs):
         seen["verify"] = verify
         return {"agent_id": "AG-3", "server_url": server_url}
 
     monkeypatch.setattr(cli, "enroll", fake_enroll)
     base = ["enroll", "--server-url", "https://srv.local",
-            "--token", "T", "--state-file", str(tmp_path / "a.json")]
+            "--state-file", str(tmp_path / "a.json")]
 
     assert cli.main(base + ["--insecure"]) == 0
     assert seen["verify"] is False
@@ -148,11 +125,23 @@ def test_enroll_client_error(monkeypatch, capsys):
 
     monkeypatch.setattr(cli, "enroll", broken_enroll)
 
-    code = cli.main(["enroll", "--server-url", "https://srv.local",
-                     "--token", "T"])
+    code = cli.main(["enroll", "--server-url", "https://srv.local"])
 
     assert code == 1
     assert "сервер недоступен" in capsys.readouterr().err
+
+
+def test_enroll_value_error(monkeypatch, capsys):
+    def broken_enroll(*args, **kwargs):
+        raise ValueError("wait должен быть больше нуля")
+
+    monkeypatch.setattr(cli, "enroll", broken_enroll)
+
+    code = cli.main(["enroll", "--server-url", "https://srv.local",
+                     "--wait", "0"])
+
+    assert code == 1
+    assert "wait должен быть больше нуля" in capsys.readouterr().err
 
 
 def test_run_once_success(monkeypatch):

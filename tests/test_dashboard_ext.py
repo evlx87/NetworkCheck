@@ -266,27 +266,28 @@ def test_dashboard_audit_tab_and_export_controls():
     assert text.count('data-export="events"') == 6
     assert "'/api/audit?'" in text
     assert "'/api/export/'" in text
-def test_dashboard_tokens_tab():
-    """Вкладка «Токены регистрации» — часть живого шаблона дашборда.
+def test_dashboard_tokens_tab_removed():
+    """Вкладка «Токены регистрации» удалена: регистрация через заявки.
 
-    Токены регистрации выпускает CLI (``ncheck-server token``); тест
-    фиксирует, что UI использует новый ``/api/tokens``: кнопка вкладки,
-    секция tab-tokens с формой выпуска и таблицей, вызовы API и скрытие
-    в статическом снимке.
+    Тест фиксирует, что из живого шаблона убраны кнопка вкладки, секция
+    tab-tokens и вызовы ``/api/tokens``; порядок вкладок switchTab не
+    содержит tokens, а в статическом снимке больше нет переключателя
+    вкладки токенов.
     """
     text = TEMPLATE_PATH.read_text(encoding="utf-8")
-    assert 'data-tab="tokens"' in text
-    assert 'id="tab-tokens"' in text
-    assert 'id="tokens-body"' in text
-    assert 'id="token-create-btn"' in text
-    assert "'/api/tokens'" in text
-    assert "deleteJSON('/api/tokens/' + tokenId)" in text
-    # Порядок вкладок в switchTab зафиксирован явно.
-    assert ("['devices', 'scans', 'events', 'agents', 'tokens', "
-            "'notifications', 'reports', 'freeips', 'stats', 'audit']") in text
-    # В статическом снимке вкладка скрывается вместе с вкладкой аудита.
+    assert 'data-tab="tokens"' not in text
+    assert 'id="tab-tokens"' not in text
+    assert 'id="tokens-body"' not in text
+    assert "'/api/tokens'" not in text
+    assert "renderTokens" not in text
+    # Порядок вкладок в switchTab зафиксирован явно и без tokens.
+    assert ("['devices', 'scans', 'events', 'agents', "
+            "'notifications', 'reports', 'freeips', 'stats', 'audit']") in \
+        text
     static_part = text.split("function initStaticMode")[1]
-    assert '[data-tab="tokens"]' in static_part
+    assert '[data-tab="tokens"]' not in static_part
+
+
 def test_dashboard_scan_compare_controls():
     """Сравнение сканов — часть живого шаблона дашборда.
 
@@ -359,5 +360,5 @@ def test_dashboard_freeips_tab():
     assert 'renderFreeIps' in text
     assert text.count('data-export="free-ips"') == 3
     # Порядок вкладок в switchTab зафиксирован явно.
-    assert ("['devices', 'scans', 'events', 'agents', 'tokens', "
+    assert ("['devices', 'scans', 'events', 'agents', "
             "'notifications', 'reports', 'freeips', 'stats', 'audit']") in text

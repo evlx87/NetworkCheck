@@ -80,6 +80,8 @@ CREATE INDEX IF NOT EXISTS idx_agent_reports_agent
 # версия лежит в таблице schema_meta с ключом 'server'.
 # v2 (этап 4.1): API-ключи RBAC и журнал аудита (ncheck/server/auth.py).
 # v3 (этап 4.2): срок жизни/отзыв/ротация токенов агентов.
+# v6: заявки на регистрацию с одобрением на сервере — вместо токенов
+# регистрации (agent_enrollment_tokens legacy, не используются).
 
 # Этап 4.2: отзыв токенов регистрации и жизненный цикл постоянных токенов
 # агентов (срок жизни, ротация, отзыв). Колонки добавляются к существующим
@@ -117,12 +119,38 @@ CREATE TABLE IF NOT EXISTS event_states (
 );
 """
 
+# Одобрение регистрации на сервере: агент отправляет заявку (request_id,
+# имя ПК, ОС), администратор одобряет её через CLI (ncheck-server agent
+# pending/approve/reject) и сервер сам выдаёт постоянный токен агента.
+# Токены регистрации (agent_enrollment_tokens) больше не используются;
+# таблица сохраняется в схемах как legacy.
+ENROLL_REQUEST_SCHEMA = """
+CREATE TABLE IF NOT EXISTS agent_enroll_requests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    request_id TEXT NOT NULL UNIQUE,
+    hostname TEXT NOT NULL DEFAULT '',
+    os_info TEXT NOT NULL DEFAULT '',
+    remote_ip TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    decided_at TEXT,
+    decided_by TEXT NOT NULL DEFAULT '',
+    agent_pk INTEGER REFERENCES agents(id) ON DELETE SET NULL,
+    issued_token TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_enroll_requests_status
+    ON agent_enroll_requests(status);
+"""
+
 SERVER_MIGRATIONS = (
     (1, SERVER_SCHEMA),
     (2, auth.AUTH_SCHEMA),
     (3, TOKEN_LIFETIME_SCHEMA),
     (4, SCHEDULER_LEASE_SCHEMA),
     (5, EVENT_STATE_SCHEMA),
+    (6, ENROLL_REQUEST_SCHEMA),
 )
 
 # Актуальная версия серверной схемы.
@@ -229,7 +257,8 @@ def migrate_server_schema(conn, db_path=None, backup=True):
 
 
 class EnrollmentError(ValueError):
-    """Токен регистрации отсутствует, истёк или уже использован."""
+    """Ошибка регистрации агента: заявка или токен недействительны,
+    истекли или уже обработаны."""
 
 
 def _token_hash(token):
@@ -265,152 +294,195 @@ def get_server_connection(db_path=None):
     return conn
 
 
-def create_enrollment_token(conn, label="", ttl_minutes=60, max_uses=1,
-                            now=None):
-    """Создаёт одноразовый/многоразовый токен регистрации агентов.
+def _purge_expired_requests(conn, now_dt):
+    """Удаляет заявки с истёкшим сроком действия (любого статуса).
 
-    Возвращает (сырой_токен, expires_at). В БД хранится только SHA-256.
-    Сырой токен не сохраняется и показывается администратору один раз.
+    Вызывается при создании каждой новой заявки: просроченные pending-
+    заявки не накапливаются, а выданные, но не забранные токены не
+    остаются в БД дольше срока жизни заявки.
     """
-    if ttl_minutes <= 0:
-        raise ValueError("ttl_minutes должен быть больше нуля")
-    if max_uses < 1:
-        raise ValueError("max_uses должен быть не меньше 1")
+    cur = conn.execute(
+        "DELETE FROM agent_enroll_requests WHERE expires_at <= ?",
+        (iso_utc(now_dt),),
+    )
+    removed = cur.rowcount or 0
+    if removed:
+        logger.info("Удалено просроченных заявок на регистрацию: %s", removed)
+    return removed
+
+
+def _request_expired(row, now_dt):
+    """Истёк ли срок действия заявки (строка БД)."""
+    try:
+        return parse_time(row["expires_at"]) <= now_dt
+    except (TypeError, ValueError):
+        return True
+
+
+def create_enroll_request(conn, request_id, hostname="", os_info="",
+                          remote_ip="", ttl_hours=24, now=None):
+    """Создаёт заявку на регистрацию агента (идемпотентно по request_id).
+
+    Агент генерирует request_id (UUID) и передаёт его вместе с именем
+    компьютера и ОС; администратор одобряет заявку на сервере
+    (``approve_enroll_request``) или отклоняет. Повторная передача с тем
+    же request_id возвращает текущее состояние заявки без дублирования;
+    истёкшая заявка с тем же идентификатором требует нового enroll.
+    """
+    if not isinstance(request_id, str) or not request_id.strip():
+        raise EnrollmentError("Некорректный идентификатор заявки")
+    request_id = request_id.strip()
+    if int(ttl_hours) <= 0:
+        raise ValueError("ttl_hours должен быть больше нуля")
 
     now_dt = parse_time(now) if now is not None else utc_now()
-    expires_dt = now_dt + timedelta(minutes=ttl_minutes)
-    raw_token = "enr_" + secrets.token_urlsafe(32)
+    _purge_expired_requests(conn, now_dt)
+
+    row = conn.execute(
+        "SELECT * FROM agent_enroll_requests WHERE request_id = ?",
+        (request_id,),
+    ).fetchone()
+    if row is not None:
+        if row["status"] == "pending":
+            if _request_expired(row, now_dt):
+                raise EnrollmentError(
+                    "Заявка истекла — выполните enroll заново"
+                )
+            logger.debug("Заявка уже существует: request_id=%s", request_id)
+            return _request_view(row)
+        if row["status"] == "approved":
+            return _request_view(row)
+        raise EnrollmentError("Заявка уже обработана администратором")
+
+    now_iso = iso_utc(now_dt)
+    expires_iso = iso_utc(now_dt + timedelta(hours=int(ttl_hours)))
     conn.execute(
         """
-        INSERT INTO agent_enrollment_tokens (
-            token_hash, label, created_at, expires_at, max_uses, used_count
-        ) VALUES (?, ?, ?, ?, ?, 0)
+        INSERT INTO agent_enroll_requests (
+            request_id, hostname, os_info, remote_ip,
+            created_at, expires_at, status
+        ) VALUES (?, ?, ?, ?, ?, ?, 'pending')
         """,
         (
-            _token_hash(raw_token),
-            str(label or "").strip()[:128],
-            iso_utc(now_dt),
-            iso_utc(expires_dt),
-            int(max_uses),
+            request_id,
+            str(hostname or "").strip()[:255],
+            str(os_info or "").strip()[:255],
+            str(remote_ip or "")[:64],
+            now_iso,
+            expires_iso,
         ),
     )
     conn.commit()
+    auth.record_audit(
+        conn,
+        actor=str(remote_ip or "")[:64]
+        or str(hostname or "").strip()[:64] or "?",
+        action="enroll_request_created",
+        details=f"request_id={request_id}",
+        ip=str(remote_ip or "")[:64],
+    )
     logger.info(
-        "Создан токен регистрации: метка=%s, срок=%s мин, лимит=%s, "
-        "действует до=%s",
-        str(label or "").strip()[:128] or "—", ttl_minutes, max_uses,
-        iso_utc(expires_dt),
+        "Создана заявка на регистрацию: request_id=%s, имя=%s, ОС=%s, "
+        "IP=%s, действует до %s",
+        request_id, str(hostname or "").strip()[:64] or "—",
+        str(os_info or "").strip()[:64] or "—", remote_ip or "?",
+        expires_iso,
     )
-    return raw_token, iso_utc(expires_dt)
+    return _request_view(
+        conn.execute(
+            "SELECT * FROM agent_enroll_requests WHERE request_id = ?",
+            (request_id,),
+        ).fetchone()
+    )
 
 
-def revoke_enrollment_token(conn, token_id, now=None, actor="cli"):
-    """Отзывает токен регистрации по id.
+def _request_view(row):
+    """Словарь-представление заявки для ответа агенту и CLI."""
+    return {
+        "request_id": row["request_id"],
+        "status": row["status"],
+        "hostname": row["hostname"],
+        "os_info": row["os_info"],
+        "remote_ip": row["remote_ip"],
+        "created_at": row["created_at"],
+        "expires_at": row["expires_at"],
+        "decided_at": row["decided_at"],
+        "decided_by": row["decided_by"],
+    }
 
-    True, если токен найден и не был отозван ранее. Повторный отзыв — False,
-    запись аудита не дублируется. ``actor`` — кто выполняет отзыв (метка
-    API-ключа или ``"cli"``); попадает в журнал аудита.
+
+def get_enroll_request(conn, request_id, now=None):
+    """Состояние заявки по request_id; None — если заявка не найдена.
+
+    Для pending вычисляется истечение срока (статус ``expired`` без
+    записи в БД). Для approved с невыданным токеном токен добавляется
+    в ответ и выдаётся ровно один раз (issued_token очищается).
     """
+    if not isinstance(request_id, str) or not request_id.strip():
+        logger.debug("Запрос состояния заявки: пустой request_id")
+        return None
     now_dt = parse_time(now) if now is not None else utc_now()
-    cur = conn.execute(
+    row = conn.execute(
         """
-        UPDATE agent_enrollment_tokens SET revoked_at = ?
-        WHERE id = ? AND revoked_at IS NULL
+        SELECT r.*, a.agent_id AS agent_id
+        FROM agent_enroll_requests r
+        LEFT JOIN agents a ON a.id = r.agent_pk
+        WHERE r.request_id = ?
         """,
-        (iso_utc(now_dt), int(token_id)),
-    )
-    conn.commit()
-    if cur.rowcount == 1:
-        logger.info("Отозван токен регистрации: id=%s", int(token_id))
-        auth.record_audit(conn, actor=actor, action="enroll_token_revoked",
-                          details=f"id={int(token_id)}")
-        return True
-    logger.warning("Отзыв токена регистрации: id=%s не найден или уже "
-                   "отозван", int(token_id))
-    return False
+        (request_id.strip(),),
+    ).fetchone()
+    if row is None:
+        logger.debug("Заявка на регистрацию не найдена: request_id=%s",
+                     request_id.strip())
+        return None
+    result = _request_view(row)
+    result["agent_id"] = row["agent_id"]
+    if result["status"] == "pending" and _request_expired(row, now_dt):
+        result["status"] = "expired"
+    if result["status"] == "approved" and row["issued_token"]:
+        result["agent_token"] = row["issued_token"]
+        conn.execute(
+            "UPDATE agent_enroll_requests SET issued_token = NULL "
+            "WHERE request_id = ?",
+            (row["request_id"],),
+        )
+        conn.commit()
+        logger.info("Токен агента выдан один раз: request_id=%s",
+                    row["request_id"])
+    return result
 
 
-def list_enrollment_tokens(conn, now=None):
-    """Токены регистрации без хешей (CLI, этап 4.2).
+def approve_enroll_request(conn, request_id, label="", actor="cli",
+                           token_ttl_days=None, now=None):
+    """Одобряет заявку: создаёт агента и выдаёт постоянный токен.
 
-    Каждому элементу добавлено вычисленное состояние: ``active`` /
-    ``expired`` / ``revoked``.
+    Токен передаётся агенту при следующей проверке состояния
+    (``get_enroll_request``), ровно один раз. Возвращает
+    ``{agent_id, request_id, hostname}``; ``EnrollmentError`` — заявка
+    не найдена, истекла или уже обработана.
     """
+    if not isinstance(request_id, str) or not request_id.strip():
+        raise EnrollmentError("Некорректный идентификатор заявки")
     now_dt = parse_time(now) if now is not None else utc_now()
-    rows = conn.execute(
-        """
-        SELECT id, label, created_at, expires_at, max_uses, used_count,
-               revoked_at
-        FROM agent_enrollment_tokens
-        ORDER BY id
-        """
-    ).fetchall()
-    items = []
-    for row in rows:
-        item = dict(row)
-        if item["revoked_at"]:
-            state = "revoked"
-        else:
-            try:
-                state = ("active"
-                         if parse_time(item["expires_at"]) > now_dt
-                         else "expired")
-            except (TypeError, ValueError):
-                state = "expired"
-        item["state"] = state
-        items.append(item)
-    return items
+    row = conn.execute(
+        "SELECT * FROM agent_enroll_requests WHERE request_id = ?",
+        (request_id.strip(),),
+    ).fetchone()
+    if (row is None or row["status"] != "pending"
+            or _request_expired(row, now_dt)):
+        raise EnrollmentError(
+            "Заявка не найдена, истекла или уже обработана"
+        )
 
-
-def enroll_agent(conn, enrollment_token, name="", remote_ip="", now=None,
-                 token_ttl_days=None):
-    """Обменивает токен регистрации на постоянный токен агента.
-
-    ``token_ttl_days`` — срок жизни постоянного токена в днях (0/None —
-    бессрочный токен; этап 4.2).
-    """
-    if not isinstance(enrollment_token, str) or not enrollment_token:
-        raise EnrollmentError("Токен регистрации недействителен или истёк")
-
-    now_dt = parse_time(now) if now is not None else utc_now()
-    now_iso_value = iso_utc(now_dt)
     token_expires_at = None
     if token_ttl_days is not None and int(token_ttl_days) > 0:
         token_expires_at = iso_utc(now_dt + timedelta(days=int(token_ttl_days)))
-    token_hash = _token_hash(enrollment_token)
+    agent_id = "agt_" + secrets.token_hex(8)
+    agent_token = "agnt_" + secrets.token_urlsafe(32)
+    hostname = str(label or "").strip()[:255] or row["hostname"]
 
     try:
-        row = conn.execute(
-            "SELECT * FROM agent_enrollment_tokens WHERE token_hash = ?",
-            (token_hash,),
-        ).fetchone()
-        if row is None:
-            raise EnrollmentError("Токен регистрации недействителен или истёк")
-        try:
-            expired = parse_time(row["expires_at"]) <= now_dt
-        except (TypeError, ValueError):
-            expired = True
-        if row["revoked_at"]:
-            raise EnrollmentError("Токен регистрации недействителен или истёк")
-        if expired or row["used_count"] >= row["max_uses"]:
-            raise EnrollmentError("Токен регистрации недействителен или истёк")
-
         with conn:
-            cur = conn.execute(
-                """
-                UPDATE agent_enrollment_tokens
-                SET used_count = used_count + 1
-                WHERE id = ? AND used_count < max_uses
-                """,
-                (row["id"],),
-            )
-            if cur.rowcount != 1:
-                raise EnrollmentError(
-                    "Токен регистрации недействителен или истёк"
-                )
-
-            agent_id = "agt_" + secrets.token_hex(8)
-            agent_token = "agnt_" + secrets.token_urlsafe(32)
             conn.execute(
                 """
                 INSERT INTO agents (
@@ -421,31 +493,99 @@ def enroll_agent(conn, enrollment_token, name="", remote_ip="", now=None,
                 (
                     agent_id,
                     _token_hash(agent_token),
-                    str(name or "").strip()[:255],
-                    now_iso_value,
-                    str(remote_ip or "")[:64],
+                    hostname,
+                    iso_utc(now_dt),
+                    row["remote_ip"],
                     "",
                     token_expires_at,
                 ),
             )
-    except EnrollmentError as exc:
-        logger.warning("Регистрация агента отклонена: %s", exc)
+            cur = conn.execute(
+                """
+                UPDATE agent_enroll_requests
+                SET status = 'approved', decided_at = ?, decided_by = ?,
+                    agent_pk = last_insert_rowid(), issued_token = ?
+                WHERE request_id = ? AND status = 'pending'
+                """,
+                (iso_utc(now_dt), str(actor or "cli")[:128], agent_token,
+                 row["request_id"]),
+            )
+            if cur.rowcount != 1:
+                raise EnrollmentError(
+                    "Заявка не найдена, истекла или уже обработана"
+                )
+    except EnrollmentError:
         raise
     except Exception:
         conn.rollback()
-        logger.exception("Ошибка БД при регистрации агента (IP=%s)",
-                         remote_ip or "?")
+        logger.exception(
+            "Ошибка БД при одобрении заявки (request_id=%s)", request_id
+        )
         raise
 
-    logger.debug(
-        "Агент сохранён в БД: agent_id=%s, имя=%s, IP=%s",
-        agent_id, str(name or "").strip()[:255] or "—", remote_ip or "?",
+    auth.record_audit(
+        conn, actor=str(actor or "cli")[:128],
+        action="enroll_request_approved",
+        details=f"request_id={row['request_id']}, agent_id={agent_id}",
+    )
+    logger.info(
+        "Заявка на регистрацию одобрена: request_id=%s — агент %s "
+        "(имя=%s)", row["request_id"], agent_id, hostname or "—",
     )
     return {
         "agent_id": agent_id,
-        "agent_token": agent_token,
-        "enrolled_at": now_iso_value,
+        "request_id": row["request_id"],
+        "hostname": hostname,
     }
+
+
+def reject_enroll_request(conn, request_id, actor="cli", now=None):
+    """Отклоняет pending-заявку. True — если найдена и обработана."""
+    if not isinstance(request_id, str) or not request_id.strip():
+        logger.warning("Отклонение заявки: пустой request_id")
+        return False
+    now_dt = parse_time(now) if now is not None else utc_now()
+    cur = conn.execute(
+        """
+        UPDATE agent_enroll_requests
+        SET status = 'rejected', decided_at = ?, decided_by = ?
+        WHERE request_id = ? AND status = 'pending'
+        """,
+        (iso_utc(now_dt), str(actor or "cli")[:128], request_id.strip()),
+    )
+    conn.commit()
+    if cur.rowcount == 1:
+        auth.record_audit(
+            conn, actor=str(actor or "cli")[:128],
+            action="enroll_request_rejected",
+            details=f"request_id={request_id.strip()}",
+        )
+        logger.info("Заявка на регистрацию отклонена: request_id=%s",
+                    request_id.strip())
+        return True
+    logger.warning(
+        "Отклонение заявки %s: не найдена или уже обработана",
+        request_id.strip(),
+    )
+    return False
+
+
+def list_enroll_requests(conn, now=None):
+    """Неистёкшие pending-заявки, отсортированные по времени создания."""
+    now_dt = parse_time(now) if now is not None else utc_now()
+    rows = conn.execute(
+        """
+        SELECT * FROM agent_enroll_requests
+        WHERE status = 'pending'
+        ORDER BY created_at, id
+        """
+    ).fetchall()
+    items = []
+    for row in rows:
+        if _request_expired(row, now_dt):
+            continue
+        items.append(_request_view(row))
+    return items
 
 
 def authenticate_agent(conn, token, now=None):

@@ -101,33 +101,25 @@ def test_key_list_empty_hint(monkeypatch, tmp_path, capsys):
 
 
 # ---------- token: create/list/revoke на реальной БД ----------
-def test_token_lifecycle(monkeypatch, tmp_path, capsys):
+def test_token_command_removed(monkeypatch, tmp_path):
+    """Механизм токенов регистрации удалён: схема перешла на одобрение."""
     _patch_settings(monkeypatch, tmp_path)
 
-    assert cli.main(["token", "create", "--label", "stage",
-                     "--expires-minutes", "15", "--max-uses", "3"]) == 0
-    out = capsys.readouterr().out
-    assert "Токен регистрации агента" in out
-    assert "Лимит регистраций: 3" in out
+    with pytest.raises(SystemExit) as excinfo:
+        cli.main(["token", "create"])
+    assert excinfo.value.code == 2
 
-    assert cli.main(["token", "list"]) == 0
-    listing = capsys.readouterr().out
-    assert "регистраций=0/3" in listing
-
-    token_id = int(listing.split("[")[1].split("]")[0])
-    assert cli.main(["token", "revoke", str(token_id)]) == 0
-    assert "отозван" in capsys.readouterr().out
-
-    assert cli.main(["token", "revoke", str(token_id)]) == 1
-    assert "не найден или уже отозван" in capsys.readouterr().err
+    with pytest.raises(SystemExit) as excinfo:
+        cli.main(["token", "list"])
+    assert excinfo.value.code == 2
 
 
-def test_token_list_empty_hint(monkeypatch, tmp_path, capsys):
+def test_agent_pending_empty_hint(monkeypatch, tmp_path, capsys):
+    """Пустой список заявок на чистой базе."""
     _patch_settings(monkeypatch, tmp_path)
 
-    assert cli.main(["token", "list"]) == 0
-
-    assert "Токенов регистрации нет" in capsys.readouterr().out
+    assert cli.main(["agent", "pending"]) == 0
+    assert "Заявок на регистрацию нет" in capsys.readouterr().out
 
 
 # ---------- agent: list/rotate/revoke ----------

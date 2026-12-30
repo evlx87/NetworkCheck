@@ -86,6 +86,9 @@ DEFAULT_CONFIG = {
         "api_rate_limit_per_minute": 300,
         "enroll_attempts": 10,
         "enroll_window_minutes": 15,
+        # Срок действия заявки на регистрацию (часы): сколько
+        # времени у администратора есть на её одобрение.
+        "enroll_request_ttl_hours": 24,
         # Срок жизни постоянного токена агента в днях; 0 — бессрочно.
         "agent_token_ttl_days": 0,
     },
@@ -310,6 +313,9 @@ def _apply_env(cfg):
         ),
         "NCHECK_SERVER_ENROLL_WINDOW_MINUTES": (
             ("server", "enroll_window_minutes"), int
+        ),
+        "NCHECK_SERVER_ENROLL_REQUEST_TTL_HOURS": (
+            ("server", "enroll_request_ttl_hours"), int
         ),
         "NCHECK_SERVER_AGENT_TOKEN_TTL_DAYS": (
             ("server", "agent_token_ttl_days"), int

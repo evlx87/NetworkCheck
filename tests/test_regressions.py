@@ -818,19 +818,23 @@ class TimeTests(unittest.TestCase):
             conn = db.get_connection(path)
             try:
                 created = "2026-12-20T09:00:00+00:00"
-                raw, expires_at = store.create_enrollment_token(
-                    conn, label="test", ttl_minutes=60, now=created,
+                request = store.create_enroll_request(
+                    conn, "rid-time", hostname="agent-host",
+                    ttl_hours=1, now=created,
                 )
-                self.assertEqual(expires_at, "2026-12-20T10:00:00+00:00")
-                token_row = conn.execute(
-                    "SELECT created_at, expires_at FROM agent_enrollment_tokens"
+                self.assertEqual(request["expires_at"],
+                                 "2026-12-20T10:00:00+00:00")
+                request_row = conn.execute(
+                    "SELECT created_at, expires_at FROM agent_enroll_requests"
                 ).fetchone()
-                self.assertEqual(token_row["created_at"], created)
-                self.assertEqual(token_row["expires_at"], expires_at)
+                self.assertEqual(request_row["created_at"], created)
+                self.assertEqual(request_row["expires_at"],
+                                 request["expires_at"])
 
-                enrolled = store.enroll_agent(conn, raw, name="agent-host", now=created)
-                self.assertEqual(enrolled["enrolled_at"], created)
-                agent = store.authenticate_agent(conn, enrolled["agent_token"])
+                store.approve_enroll_request(conn, "rid-time", now=created)
+                state = store.get_enroll_request(conn, "rid-time")
+                self.assertEqual(state["decided_at"], created)
+                agent = store.authenticate_agent(conn, state["agent_token"])
                 self.assertEqual(agent["created_at"], created)
 
                 received = "2026-12-20T09:05:00+00:00"
@@ -859,10 +863,16 @@ class TimeTests(unittest.TestCase):
                 self.assertTrue(device["first_seen"].endswith("+00:00"))
 
                 # naive-время сервер по-прежнему трактует как UTC
-                raw2, expires2 = store.create_enrollment_token(
-                    conn, now="2026-12-20T12:00:00",
+                store.create_enroll_request(
+                    conn, "rid-naive", hostname="naive-host",
+                    ttl_hours=1, now="2026-12-20T12:00:00",
                 )
-                self.assertEqual(expires2, "2026-12-20T13:00:00+00:00")
+                naive_row = conn.execute(
+                    "SELECT expires_at FROM agent_enroll_requests"
+                    " WHERE request_id = ?", ("rid-naive",)
+                ).fetchone()
+                self.assertEqual(naive_row["expires_at"],
+                                 "2026-12-20T13:00:00+00:00")
                 agents = store.list_agents(conn, now="2026-12-20T09:06:00+00:00")
                 self.assertEqual(agents[0]["status"], "online")
                 overview = store.build_overview(conn, now="2026-12-20T12:00:00+03:00")
@@ -1120,11 +1130,11 @@ class SchemaMigrationTests(unittest.TestCase):
                 self.assertEqual(db.current_schema_version(conn), db.SCHEMA_VERSION)
                 self.assertEqual(store.server_schema_version(conn), store.SERVER_SCHEMA_VERSION)
                 self.assertTrue({
-                    "agents", "agent_enrollment_tokens", "agent_reports",
+                    "agents", "agent_enroll_requests", "agent_reports",
                     "schema_meta", "api_keys", "audit_log",
                 } <= self._tables(conn))
-                store.create_enrollment_token(
-                    conn, label="keep-me", ttl_minutes=60,
+                store.create_enroll_request(
+                    conn, "rid-keep", hostname="keep-me",
                     now="2026-12-20T09:00:00+00:00",
                 )
             finally:
@@ -1138,8 +1148,11 @@ class SchemaMigrationTests(unittest.TestCase):
             try:
                 self.assertEqual(db.current_schema_version(conn), db.SCHEMA_VERSION)
                 self.assertEqual(store.server_schema_version(conn), store.SERVER_SCHEMA_VERSION)
-                row = conn.execute("SELECT label FROM agent_enrollment_tokens").fetchone()
-                self.assertEqual(row["label"], "keep-me")
+                row = conn.execute(
+                    "SELECT hostname FROM agent_enroll_requests"
+                    " WHERE request_id = ?", ("rid-keep",)
+                ).fetchone()
+                self.assertEqual(row["hostname"], "keep-me")
                 self.assertIn("agents", self._tables(conn))
             finally:
                 conn.close()

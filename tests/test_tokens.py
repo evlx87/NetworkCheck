@@ -7,11 +7,11 @@
 """
 
 import json
+import uuid
 
 import pytest
 
 from ncheck import settings
-from ncheck.agent import client as agent_client
 from ncheck.agent.client import (
     AgentClientError,
     AgentTokenRejected,
@@ -67,58 +67,174 @@ def _settings_reset():
     settings.reset_settings()
 
 
-class TestEnrollmentTokenLifecycle:
-    """Токены регистрации: истечение, лимит использований, отзыв."""
+class TestEnrollRequestLifecycle:
+    """Заявки на регистрацию: идемпотентность, истечение, одобрение."""
 
-    def test_expired_enrollment_token_rejected(self, tmp_db_path):
+    def test_invalid_arguments(self, tmp_db_path):
         store.init_server_db(tmp_db_path)
         conn = store.get_server_connection(tmp_db_path)
         try:
-            raw, _ = store.create_enrollment_token(conn, ttl_minutes=5,
-                                                   now=PAST)
-            with pytest.raises(store.EnrollmentError):
-                store.enroll_agent(conn, raw, now=FUTURE)
+            with pytest.raises(store.EnrollmentError,
+                               match="Некорректный идентификатор"):
+                store.create_enroll_request(conn, "  ")
+            with pytest.raises(ValueError, match="ttl_hours"):
+                store.create_enroll_request(conn, "rid-ttl", ttl_hours=0)
         finally:
             conn.close()
 
-    def test_revoked_enrollment_token_rejected(self, tmp_db_path):
+    def test_idempotent_create_and_status(self, tmp_db_path):
         store.init_server_db(tmp_db_path)
         conn = store.get_server_connection(tmp_db_path)
         try:
-            raw, _ = store.create_enrollment_token(conn)
-            tokens = store.list_enrollment_tokens(conn)
-            assert tokens[0]["state"] == "active"
-            assert store.revoke_enrollment_token(conn, tokens[0]["id"]) is True
-            # повторный отзыв — False, аудит не дублируется
-            assert store.revoke_enrollment_token(conn, tokens[0]["id"]) is False
-            assert (store.list_enrollment_tokens(conn)[0]["state"]
-                    == "revoked")
-            with pytest.raises(store.EnrollmentError):
-                store.enroll_agent(conn, raw)
+            first = store.create_enroll_request(
+                conn, "rid-1", hostname="pc-1", os_info="Windows 11",
+                remote_ip="10.0.0.9")
+            again = store.create_enroll_request(conn, "rid-1")
+            assert again["status"] == "pending"
+            assert again["created_at"] == first["created_at"]
+            state = store.get_enroll_request(conn, "rid-1")
+            assert state["status"] == "pending"
+            assert state["hostname"] == "pc-1"
+            assert state["agent_id"] is None
+            assert store.get_enroll_request(conn, "нет-такой") is None
+            assert store.get_enroll_request(conn, "") is None
         finally:
             conn.close()
 
-    def test_max_uses_enforced(self, tmp_db_path):
+    def test_expired_request_cannot_be_approved_or_reused(self, tmp_db_path):
         store.init_server_db(tmp_db_path)
         conn = store.get_server_connection(tmp_db_path)
         try:
-            raw, _ = store.create_enrollment_token(conn, max_uses=1)
-            store.enroll_agent(conn, raw, name="a1")
-            with pytest.raises(store.EnrollmentError):
-                store.enroll_agent(conn, raw, name="a2")
-            tokens = store.list_enrollment_tokens(conn)
-            assert tokens[0]["used_count"] == 1
-            assert tokens[0]["max_uses"] == 1
+            store.create_enroll_request(conn, "rid-old", ttl_hours=5,
+                                        now=PAST)
+            state = store.get_enroll_request(conn, "rid-old", now=FUTURE)
+            assert state["status"] == "expired"
+            with pytest.raises(store.EnrollmentError, match="истекла"):
+                store.approve_enroll_request(conn, "rid-old", now=FUTURE)
+            # истёкшая заявка не попадает в список ожидающих
+            assert store.list_enroll_requests(conn, now=FUTURE) == []
+            # повторный create с тем же id: истёкшая запись удалена чисткой,
+            # создаётся новая pending-заявка (агент генерирует новый UUID)
+            fresh = store.create_enroll_request(conn, "rid-old", now=FUTURE)
+            assert fresh["status"] == "pending"
         finally:
             conn.close()
 
-    def test_list_shows_expired_state(self, tmp_db_path):
+    def test_expired_requests_are_purged_on_create(self, tmp_db_path):
         store.init_server_db(tmp_db_path)
         conn = store.get_server_connection(tmp_db_path)
         try:
-            store.create_enrollment_token(conn, ttl_minutes=1, now=PAST)
-            assert (store.list_enrollment_tokens(conn)[0]["state"]
-                    == "expired")
+            store.create_enroll_request(conn, "rid-gone", ttl_hours=1,
+                                        now=PAST)
+            store.create_enroll_request(conn, "rid-new", now=FUTURE)
+            left = conn.execute(
+                "SELECT request_id FROM agent_enroll_requests"
+            ).fetchall()
+            assert [r["request_id"] for r in left] == ["rid-new"]
+        finally:
+            conn.close()
+
+    def test_approve_issues_token_once_and_creates_agent(
+            self, tmp_db_path):
+        store.init_server_db(tmp_db_path)
+        conn = store.get_server_connection(tmp_db_path)
+        try:
+            store.create_enroll_request(conn, "rid-a", hostname="pc-a",
+                                        remote_ip="10.0.0.5")
+            result = store.approve_enroll_request(
+                conn, "rid-a", actor="tester")
+            assert result["hostname"] == "pc-a"
+            assert result["agent_id"].startswith("agt_")
+            state = store.get_enroll_request(conn, "rid-a")
+            assert state["status"] == "approved"
+            assert state["agent_token"].startswith("agnt_")
+            assert state["agent_id"] == result["agent_id"]
+            assert state["decided_by"] == "tester"
+            # повторный опрос — токен уже выдан
+            assert "agent_token" not in store.get_enroll_request(
+                conn, "rid-a")
+            # повторное одобрение невозможно
+            with pytest.raises(store.EnrollmentError,
+                               match="не найдена, истекла или уже"):
+                store.approve_enroll_request(conn, "rid-a")
+            # агент аутентифицируется выданным токеном
+            assert store.authenticate_agent(
+                conn, state["agent_token"])["agent_id"] == result["agent_id"]
+            actions = [r["action"] for r in conn.execute(
+                "SELECT action FROM audit_log").fetchall()]
+            assert "enroll_request_created" in actions
+            assert "enroll_request_approved" in actions
+        finally:
+            conn.close()
+
+    def test_approve_label_overrides_hostname_and_ttl_applies(
+            self, tmp_db_path):
+        store.init_server_db(tmp_db_path)
+        conn = store.get_server_connection(tmp_db_path)
+        try:
+            store.create_enroll_request(conn, "rid-l", hostname="pc-l",
+                                        now=PAST)
+            store.approve_enroll_request(conn, "rid-l", label="имя-из-CLI",
+                                         token_ttl_days=1, now=PAST)
+            state = store.get_enroll_request(conn, "rid-l")
+            token = state["agent_token"]
+            row = store.authenticate_agent(conn, token,
+                                           now="2020-01-01T12:00:00+00:00")
+            assert row["hostname"] == "имя-из-CLI"
+            # «из будущего» токен истёк
+            assert store.authenticate_agent(conn, token, now=FUTURE) is None
+            assert store.agent_token_status(conn, token, now=FUTURE) == \
+                "expired"
+        finally:
+            conn.close()
+
+    def test_approve_invalid_ids(self, tmp_db_path):
+        store.init_server_db(tmp_db_path)
+        conn = store.get_server_connection(tmp_db_path)
+        try:
+            with pytest.raises(store.EnrollmentError):
+                store.approve_enroll_request(conn, "")
+            with pytest.raises(store.EnrollmentError):
+                store.approve_enroll_request(conn, "rid-missing")
+        finally:
+            conn.close()
+
+    def test_reject_once_then_false_and_audited(self, tmp_db_path):
+        store.init_server_db(tmp_db_path)
+        conn = store.get_server_connection(tmp_db_path)
+        try:
+            store.create_enroll_request(conn, "rid-r", hostname="pc-r")
+            assert store.reject_enroll_request(conn, "rid-r",
+                                               actor="tester") is True
+            assert store.reject_enroll_request(conn, "rid-r") is False
+            assert store.reject_enroll_request(conn, "") is False
+            assert store.reject_enroll_request(conn, "rid-missing") is False
+            state = store.get_enroll_request(conn, "rid-r")
+            assert state["status"] == "rejected"
+            assert state["decided_by"] == "tester"
+            # повторная заявка с тем же id невозможна
+            with pytest.raises(store.EnrollmentError, match="уже обработана"):
+                store.create_enroll_request(conn, "rid-r")
+            # одобряется тоже нельзя
+            with pytest.raises(store.EnrollmentError):
+                store.approve_enroll_request(conn, "rid-r")
+            actions = [r["action"] for r in conn.execute(
+                "SELECT action FROM audit_log").fetchall()]
+            assert "enroll_request_rejected" in actions
+        finally:
+            conn.close()
+
+    def test_list_only_fresh_pending(self, tmp_db_path):
+        store.init_server_db(tmp_db_path)
+        conn = store.get_server_connection(tmp_db_path)
+        try:
+            store.create_enroll_request(conn, "rid-fresh", hostname="a")
+            store.create_enroll_request(conn, "rid-stale", hostname="b",
+                                        ttl_hours=1, now=PAST)
+            items = store.list_enroll_requests(conn, now="2020-06-01"
+                                               "T00:00:00+00:00")
+            assert [item["request_id"] for item in items] == ["rid-fresh"]
+            assert items[0]["hostname"] == "a"
         finally:
             conn.close()
 
@@ -127,8 +243,12 @@ class TestAgentTokenLifecycle:
     """Постоянные токены агентов: ротация, отзыв, срок жизни."""
 
     def _enroll(self, conn, **kwargs):
-        raw, _ = store.create_enrollment_token(conn, max_uses=5)
-        return store.enroll_agent(conn, raw, **kwargs)
+        request_id = "req-" + uuid.uuid4().hex[:12]
+        store.create_enroll_request(conn, request_id, hostname="cli-host")
+        result = store.approve_enroll_request(conn, request_id, **kwargs)
+        state = store.get_enroll_request(conn, request_id)
+        result["agent_token"] = state["agent_token"]
+        return result
 
     def test_rotate_invalidates_old_token(self, tmp_db_path):
         store.init_server_db(tmp_db_path)
@@ -252,47 +372,38 @@ class TestApiRateLimiting:
             assert client.get("/api/health").status_code == 200
 
     def test_enroll_flood_gets_429(self, tmp_db_path):
-        store.init_server_db(tmp_db_path)
-        conn = store.get_server_connection(tmp_db_path)
-        try:
-            raw, _ = store.create_enrollment_token(conn, max_uses=100)
-        finally:
-            conn.close()
         app = create_app(db_path=tmp_db_path, auth_required=False,
                          api_rate_limit_per_minute=10000,
                          enroll_attempts=2, enroll_window_minutes=15)
         client = app.test_client()
-        for name in ("a", "b"):
+        for letter in ("a", "b"):
             response = client.post(
-                "/api/v1/agents/enroll", json={"token": raw, "name": name}
+                "/api/v1/agents/enroll",
+                json={"request_id": f"rid-{letter}", "hostname": letter},
             )
-            assert response.status_code == 201
+            assert response.status_code == 200
         third = client.post(
-            "/api/v1/agents/enroll", json={"token": raw, "name": "c"}
+            "/api/v1/agents/enroll",
+            json={"request_id": "rid-c", "hostname": "c"},
         )
         assert third.status_code == 429
         assert third.headers.get("Retry-After")
 
     def test_enroll_success_is_audited(self, tmp_db_path):
-        store.init_server_db(tmp_db_path)
-        conn = store.get_server_connection(tmp_db_path)
-        try:
-            raw, _ = store.create_enrollment_token(conn)
-        finally:
-            conn.close()
         app = create_app(db_path=tmp_db_path, auth_required=False,
                          rate_limit_enabled=False)
         response = app.test_client().post(
-            "/api/v1/agents/enroll", json={"token": raw, "name": "host-a"}
+            "/api/v1/agents/enroll",
+            json={"request_id": "rid-audit", "hostname": "host-a"},
         )
-        assert response.status_code == 201
+        assert response.status_code == 200
         conn = store.get_server_connection(tmp_db_path)
         try:
             actions = [r["action"] for r in conn.execute(
                 "SELECT action FROM audit_log").fetchall()]
         finally:
             conn.close()
-        assert "agent_enrolled" in actions
+        assert "enroll_request_created" in actions
 
     def test_rate_limit_can_be_disabled(self, tmp_db_path):
         app = create_app(db_path=tmp_db_path, auth_required=False,
@@ -334,19 +445,18 @@ class TestAgentClientReEnroll:
         assert "ncheck-agent enroll" in err
         assert "--force" in err
 
-    def test_enroll_429_message(self, tmp_path, monkeypatch):
+    def test_enroll_429_message(self, tmp_path):
         def fake_post(*args, **kwargs):
             return _FakeResponse(429, {"error": "slow down"})
 
-        monkeypatch.setattr(agent_client.requests, "post", fake_post)
         with pytest.raises(AgentClientError) as exc_info:
-            enroll("http://server.local:8080", "enr_x",
-                   str(tmp_path / "state.json"))
+            enroll("http://server.local:8080", str(tmp_path / "state.json"),
+                   post=fake_post, sleep=lambda seconds: None)
         assert "429" in str(exc_info.value)
 
 
-class TestServerCliTokenAgent:
-    """CLI: token create/list/revoke и agent list/rotate/revoke."""
+class TestServerCliAgent:
+    """CLI: agent pending/approve/reject и list/rotate/revoke."""
 
     @pytest.fixture
     def cli_env(self, tmp_path, monkeypatch):
@@ -362,44 +472,74 @@ class TestServerCliTokenAgent:
         yield
         settings.reset_settings()
 
-    def test_token_and_agent_commands(self, cli_env, capsys):
+    def test_token_command_removed(self, cli_env):
         from ncheck.server import cli as server_cli
 
-        # token create
-        assert server_cli.main(["token", "create", "--label", "lab"]) == 0
-        assert "enr_" in capsys.readouterr().out
-        # token list показывает состояние
-        assert server_cli.main(["token", "list"]) == 0
-        assert "active" in capsys.readouterr().out
-        # отзыв и повторный отзыв
-        assert server_cli.main(["token", "revoke", "1"]) == 0
-        assert "отозван" in capsys.readouterr().out
-        assert server_cli.main(["token", "revoke", "1"]) == 1
+        # группа token удалена вместе с токенами регистрации
+        with pytest.raises(SystemExit) as excinfo:
+            server_cli.main(["token", "create"])
+        assert excinfo.value.code == 2
 
-        # регистрация агента напрямую через store
+    def test_agent_requests_commands(self, cli_env, capsys):
+        from ncheck.server import cli as server_cli
+
         db_path = settings.get("storage.database")
+        # пустой список заявок
+        assert server_cli.main(["agent", "pending"]) == 0
+        assert "Заявок на регистрацию нет" in capsys.readouterr().out
+
+        store.init_server_db(db_path)
         conn = store.get_server_connection(db_path)
         try:
-            raw, _ = store.create_enrollment_token(conn, max_uses=1)
-            result = store.enroll_agent(conn, raw, name="cli-host")
+            store.create_enroll_request(
+                conn, "rid-1", hostname="pc-1", os_info="Windows 11",
+                remote_ip="10.0.0.9")
+            store.create_enroll_request(conn, "rid-2", hostname="pc-2")
         finally:
             conn.close()
 
-        # agent list
+        # pending показывает обе заявки с деталями
+        assert server_cli.main(["agent", "pending"]) == 0
+        out = capsys.readouterr().out
+        assert "rid-1" in out and "pc-1" in out and "Windows 11" in out
+        assert "rid-2" in out and "10.0.0.9" not in out.split("rid-2")[1]
+
+        # одобрение первой заявки
+        assert server_cli.main(["agent", "approve", "rid-1"]) == 0
+        out = capsys.readouterr().out
+        assert "Заявка одобрена" in out
+        conn = store.get_server_connection(db_path)
+        try:
+            state = store.get_enroll_request(conn, "rid-1")
+            agent_id = state["agent_id"]
+            old_token = state["agent_token"]
+        finally:
+            conn.close()
+
+        # неизвестная и уже обработанная заявка
+        assert server_cli.main(["agent", "approve", "rid-missing"]) == 1
+        assert server_cli.main(["agent", "approve", "rid-1"]) == 1
+
+        # отклонение второй и повторное отклонение
+        assert server_cli.main(["agent", "reject", "rid-2"]) == 0
+        assert "отклонена" in capsys.readouterr().out
+        assert server_cli.main(["agent", "reject", "rid-2"]) == 1
+
+        # agent list содержит одобренного агента
         assert server_cli.main(["agent", "list"]) == 0
-        assert result["agent_id"] in capsys.readouterr().out
-        # agent rotate: старый токен недействителен
-        assert server_cli.main(
-            ["agent", "rotate", result["agent_id"]]) == 0
+        assert agent_id in capsys.readouterr().out
+
+        # ротация: старый токен недействителен
+        assert server_cli.main(["agent", "rotate", agent_id]) == 0
         assert "agnt_" in capsys.readouterr().out
         conn = store.get_server_connection(db_path)
         try:
-            assert (store.authenticate_agent(conn, result["agent_token"])
-                    is None)
+            assert store.authenticate_agent(conn, old_token) is None
         finally:
             conn.close()
-        # agent revoke и неизвестный агент
-        assert server_cli.main(["agent", "revoke", result["agent_id"]]) == 0
+
+        # отзыв агента и неизвестный агент
+        assert server_cli.main(["agent", "revoke", agent_id]) == 0
         assert "отозван" in capsys.readouterr().out
-        assert server_cli.main(["agent", "revoke", result["agent_id"]]) == 1
+        assert server_cli.main(["agent", "revoke", agent_id]) == 1
         assert server_cli.main(["agent", "rotate", "agt_missing"]) == 1

@@ -78,37 +78,33 @@ def build_parser():
     key_revoke = key_sub.add_parser("revoke", help="Отозвать API-ключ")
     key_revoke.add_argument("key_id", type=int, help="Id ключа из key list")
 
-    token = sub.add_parser(
-        "token", help="Управление токенами регистрации агентов (этап 4.2)"
-    )
-    token_sub = token.add_subparsers(dest="token_command", required=True)
-
-    token_create = token_sub.add_parser(
-        "create", help="Выпустить токен регистрации агента"
-    )
-    token_create.add_argument("--label", default="",
-                              help="Метка назначения токена")
-    token_create.add_argument("--expires-minutes", type=int, default=60,
-                              help="Срок действия в минутах (по умолчанию 60)")
-    token_create.add_argument("--max-uses", type=int, default=1,
-                              help="Сколько агентов можно зарегистрировать "
-                                   "(по умолчанию 1)")
-
-    token_sub.add_parser("list", help="Список токенов регистрации")
-
-    token_revoke = token_sub.add_parser(
-        "revoke", help="Отозвать токен регистрации"
-    )
-    token_revoke.add_argument("token_id", type=int,
-                              help="Id токена из token list")
-
     agent = sub.add_parser(
-        "agent", help="Управление агентами: список, ротация и отзыв "
-                      "постоянных токенов (этап 4.2)"
+        "agent", help="Управление агентами: заявки на регистрацию "
+                      "(одобрение на сервере), список, ротация и отзыв "
+                      "постоянных токенов"
     )
     agent_sub = agent.add_subparsers(dest="agent_command", required=True)
 
     agent_sub.add_parser("list", help="Список агентов и их статусы")
+
+    agent_sub.add_parser(
+        "pending", help="Заявки на регистрацию, ожидающие одобрения"
+    )
+
+    agent_approve = agent_sub.add_parser(
+        "approve", help="Одобрить заявку на регистрацию агента"
+    )
+    agent_approve.add_argument("request_id",
+                               help="Id заявки из agent pending")
+    agent_approve.add_argument("--label", default="",
+                               help="Имя компьютера для агента "
+                                    "(по умолчанию — из заявки)")
+
+    agent_reject = agent_sub.add_parser(
+        "reject", help="Отклонить заявку на регистрацию агента"
+    )
+    agent_reject.add_argument("request_id",
+                              help="Id заявки из agent pending")
 
     agent_rotate = agent_sub.add_parser(
         "rotate", help="Ротация постоянного токена агента"
@@ -313,47 +309,6 @@ def main(argv=None):
         finally:
             conn.close()
 
-    if args.command == "token":
-        store.init_server_db()
-        conn = store.get_server_connection()
-        try:
-            if args.token_command == "create":
-                token, expires_at = store.create_enrollment_token(
-                    conn,
-                    label=args.label,
-                    ttl_minutes=args.expires_minutes,
-                    max_uses=args.max_uses,
-                )
-                print("[+] Токен регистрации агента:")
-                print(f"    {token}")
-                print(f"    Действует до: {expires_at}")
-                print(f"    Лимит регистраций: {args.max_uses}")
-                print("[!] Токен показывается один раз; в БД хранится "
-                      "только его хеш.")
-                return 0
-            if args.token_command == "list":
-                tokens = store.list_enrollment_tokens(conn)
-                if not tokens:
-                    print("[i] Токенов регистрации нет. Создать: "
-                          "ncheck-server token create")
-                    return 0
-                for row in tokens:
-                    uses = f"{row['used_count']}/{row['max_uses']}"
-                    print(f"[{row['id']}] {row['state']}; "
-                          f"метка={row['label'] or '(нет)'}; "
-                          f"создан={row['created_at']}; "
-                          f"до={row['expires_at']}; регистраций={uses}")
-                return 0
-            # revoke
-            if store.revoke_enrollment_token(conn, args.token_id):
-                print(f"[+] Токен регистрации {args.token_id} отозван")
-                return 0
-            print(f"[!] Токен {args.token_id} не найден или уже отозван",
-                  file=sys.stderr)
-            return 1
-        finally:
-            conn.close()
-
     if args.command == "agent":
         store.init_server_db()
         conn = store.get_server_connection()
@@ -376,6 +331,46 @@ def main(argv=None):
                           f"last_seen={row['last_seen'] or '—'}; "
                           f"токен до={expires}")
                 return 0
+            if args.agent_command == "pending":
+                rows = store.list_enroll_requests(conn)
+                if not rows:
+                    print("[i] Заявок на регистрацию нет")
+                    return 0
+                for row in rows:
+                    print(f"{row['request_id']}; "
+                          f"хост={row['hostname'] or '(нет)'}; "
+                          f"ОС={row['os_info'] or '—'}; "
+                          f"IP={row['remote_ip'] or '—'}; "
+                          f"создана={row['created_at']}; "
+                          f"до={row['expires_at']}")
+                print("[i] Одобрить: ncheck-server agent approve <id>; "
+                      "отклонить: ncheck-server agent reject <id>")
+                return 0
+            if args.agent_command == "approve":
+                try:
+                    result = store.approve_enroll_request(
+                        conn, args.request_id, label=args.label,
+                        actor="cli",
+                        token_ttl_days=settings.get(
+                            "server.agent_token_ttl_days"
+                        ),
+                    )
+                except store.EnrollmentError as exc:
+                    print(f"[!] {exc}", file=sys.stderr)
+                    return 1
+                print(f"[+] Заявка одобрена: агент {result['agent_id']} "
+                      f"({result['hostname'] or 'без имени'})")
+                print("[i] Агент получит постоянный токен автоматически "
+                      "при следующем опросе сервера")
+                return 0
+            if args.agent_command == "reject":
+                if store.reject_enroll_request(conn, args.request_id,
+                                               actor="cli"):
+                    print(f"[+] Заявка {args.request_id} отклонена")
+                    return 0
+                print(f"[!] Заявка {args.request_id} не найдена или уже "
+                      "обработана", file=sys.stderr)
+                return 1
             if args.agent_command == "rotate":
                 try:
                     raw_token, rotated_at = store.rotate_agent_token(

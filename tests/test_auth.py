@@ -62,23 +62,29 @@ class TestAuthentication:
     def test_agent_endpoints_use_agent_tokens_not_rbac(
         self, anon_client, tmp_db_path
     ):
-        # Enroll аутентифицируется токеном регистрации, не ключом RBAC:
-        # без токена — 400/401, но не «требуется API-ключ».
+        # Контур агентов работает без RBAC-ключа: заявка создаётся анонимно,
+        # одобрение — на сервере, отчёт — собственным токеном агента.
         store.init_server_db(tmp_db_path)
         conn = store.get_server_connection(tmp_db_path)
         try:
-            enrollment_token, _ = store.create_enrollment_token(conn)
+            store.create_enroll_request(conn, "req-auth", hostname="test")
         finally:
             conn.close()
         response = anon_client.post(
-            "/api/v1/agents/enroll", json={"token": enrollment_token,
-                                           "name": "test"}
+            "/api/v1/agents/enroll",
+            json={"request_id": "req-auth", "hostname": "test"},
         )
-        assert response.status_code == 201
+        assert response.status_code == 200
+        conn = store.get_server_connection(tmp_db_path)
+        try:
+            store.approve_enroll_request(conn, "req-auth")
+            state = store.get_enroll_request(conn, "req-auth")
+        finally:
+            conn.close()
         # Отчёт агента — тоже собственный контур токенов.
         from ncheck.agent_schema import REPORT_SCHEMA_VERSION
 
-        agent_token = response.get_json()["agent_token"]
+        agent_token = state["agent_token"]
         report_response = anon_client.post(
             "/api/v1/agents/report",
             json={

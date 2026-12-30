@@ -5,7 +5,6 @@
 import argparse
 import json
 import logging
-import os
 import sys
 from pathlib import Path
 
@@ -54,15 +53,23 @@ def build_parser():
     collect.add_argument("--compact", action="store_true",
                          help="Компактный JSON в одну строку")
 
-    enroll_parser = sub.add_parser("enroll", help="Зарегистрировать агент на сервере")
+    enroll_parser = sub.add_parser(
+        "enroll",
+        help="Зарегистрировать агента на сервере: заявка одобряется "
+             "администратором (ncheck-server agent pending/approve)",
+    )
     enroll_parser.add_argument("--server-url", required=True,
-                               help="URL сервера, например https://ncheck.example.local")
-    enroll_parser.add_argument("--token", default=None,
-                               help="Токен регистрации; лучше передать через NCHECK_ENROLL_TOKEN")
+                               help="URL сервера, например http://192.168.1.10:8080")
     enroll_parser.add_argument("--state-file", default=default_state_file(),
                                help="Файл для сохранения токена агента")
     enroll_parser.add_argument("--name", default=None,
                                help="Имя компьютера для регистрации")
+    enroll_parser.add_argument("--wait", type=float, default=300,
+                               help="Предел ожидания одобрения заявки в "
+                                    "секундах (по умолчанию 300)")
+    enroll_parser.add_argument("--interval", type=float, default=3.0,
+                               help="Интервал опроса состояния заявки в "
+                                    "секундах (по умолчанию 3)")
     enroll_parser.add_argument("--timeout", type=float, default=15)
     enroll_parser.add_argument("--ca-cert", default=None,
                                help="PEM CA для проверки HTTPS-сертификата")
@@ -92,32 +99,26 @@ def main(argv=None):
                          indent=None if args.compact else 2))
         return 0
     if args.command == "enroll":
-        token = args.token or os.environ.get("NCHECK_ENROLL_TOKEN")
-        if not token:
-            logger.error("не передан токен регистрации: укажите --token или "
-                         "NCHECK_ENROLL_TOKEN")
-            print("[!] Укажите --token или переменную NCHECK_ENROLL_TOKEN",
-                  file=sys.stderr)
-            return 1
         verify = _verify_value(args.ca_cert, args.insecure)
         logger.info("регистрация агента: сервер=%s, файл состояния=%s",
                     args.server_url, args.state_file)
         try:
             state = enroll(
-                args.server_url, token, args.state_file,
-                name=args.name, timeout=args.timeout,
-                verify=verify, force=args.force,
+                args.server_url, args.state_file,
+                name=args.name, timeout=args.timeout, verify=verify,
+                force=args.force, wait=args.wait,
+                interval=args.interval,
             )
         except AgentClientError as exc:
             logger.error("ошибка регистрации агента: %s", exc)
             print(f"[!] {exc}", file=sys.stderr)
             return 1
+        except ValueError as exc:
+            logger.error("некорректные параметры регистрации: %s", exc)
+            print(f"[!] {exc}", file=sys.stderr)
+            return 1
         logger.info("агент зарегистрирован: agent_id=%s, сервер=%s",
                     state["agent_id"], state["server_url"])
-        print(f"[+] Агент зарегистрирован: {state['agent_id']}")
-        print(f"[+] Сервер: {state['server_url']}")
-        print(f"[+] Файл состояния: {Path(args.state_file).expanduser()}")
-        print("[!] В файле хранится постоянный токен агента; ограничьте доступ к нему.")
         return 0
     if args.command == "run":
         logger.info("запуск цикла агента: интервал=%d с, once=%s, "

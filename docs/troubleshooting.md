@@ -45,8 +45,8 @@ sudo .venv/bin/ncheck --check      # пробный ARP-запрос к перв
 | API отвечает 401 | Требуется API-ключ: `Authorization: Bearer nk_...`; ключ выпускается `ncheck-server key create` и показывается один раз (в БД только SHA-256-хеш — потерянный ключ перевыпускайте); либо отключите авторификацию только в доверенной сети: `server.auth_required = false` |
 | API отвечает 403 | Недостаточно роли: viewer < operator < admin (`ncheck-server key create --role ...`) |
 | API отвечает 429 | Rate limiting по IP: лимиты `server.api_rate_limit_per_minute` (по умолчанию 300/мин) и enroll-лимиты (`enroll_attempts`/`enroll_window_minutes`); учитывайте заголовок `Retry-After` (сколько ждать перед повтором); лимиты считаются в рамках процесса |
-| Дашборд просит ключ | Ключ хранится в localStorage браузера этого компьютера; поле сверху дашборда. Токены агентов (`enr_`/`agnt_`) — отдельный контур, к ключам RBAC не относятся |
-| Агенты не могут зарегистрироваться | Токен регистрации одноразово показанный: создайте новый `ncheck-server token create`; проверьте, не отозван ли он (`token list/revoke`); enroll ограничен rate limit'ом |
+| Дашборд просит ключ | Ключ хранится в localStorage браузера этого компьютера; поле сверху дашборда. Токен агента (`agnt_`) — отдельный контур, к ключам RBAC не относится |
+| Агенты не могут зарегистрироваться | Проверьте `ncheck-server agent pending`: заявка могла истечь (`server.enroll_request_ttl_hours`) — перезапустите enroll на агенте; одобрите `agent approve <id>`; учтите rate limit заявок (`enroll_attempts`/`enroll_window_minutes`) |
 | Агент получает 401 при run | Постоянный токен истёк (`server.agent_token_ttl_days`) или отозван (`agent rotate/revoke`) — повторная регистрация (`ncheck-agent enroll`) |
 | В логе много строк аудита | Неудачные аутентификации, выпуск/отзыв ключей и экспорты пишутся в журнал аудита; срок хранения — `server.audit_retention_days` (0 — не удалять) |
 

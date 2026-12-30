@@ -101,6 +101,7 @@ rate_limit_enabled = true
 api_rate_limit_per_minute = 300
 enroll_attempts = 10
 enroll_window_minutes = 15
+enroll_request_ttl_hours = 24
 # Срок жизни постоянного токена агента в днях; 0 — бессрочно (этап 4.2).
 # Ротация и отзыв: ncheck-server agent rotate/revoke.
 agent_token_ttl_days = 0

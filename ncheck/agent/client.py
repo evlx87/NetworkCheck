@@ -5,9 +5,11 @@
 import json
 import logging
 import os
+import platform
 import socket
 import sys
 import time
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -18,16 +20,6 @@ from ncheck import __version__
 from ncheck.agent.collector import build_report
 
 logger = logging.getLogger(__name__)
-
-
-def _mask_secret(value):
-    """Маскирует секрет для логов: видны не более первых 4 символов."""
-    text = str(value or "")
-    if not text:
-        return "<пусто>"
-    if len(text) <= 4:
-        return "…"
-    return text[:4] + "…"
 
 
 class AgentClientError(RuntimeError):
@@ -121,29 +113,56 @@ def save_state(state_file, state):
             logger.debug("временный файл %s не удалён: %s", tmp, exc)
 
 
-def enroll(server_url, enrollment_token, state_file, name=None,
-           timeout=15, verify=True, force=False):
-    """Регистрирует агент и сохраняет выданный постоянный токен."""
+def _default_os_info():
+    """Короткая строка об ОС для заявки на регистрацию."""
+    return f"{platform.system()} {platform.release()}".strip()
+
+
+def enroll(server_url, state_file, name=None, os_info=None, timeout=15,
+           verify=True, force=False, wait=300, interval=3.0,
+           post=None, get=None, sleep=time.sleep, stream=None):
+    """Регистрирует агента через заявку с одобрением на сервере.
+
+    Отправляет заявку (request_id, имя компьютера, ОС) и опрашивает её
+    состояние, пока администратор не одобрит её
+    (``ncheck-server agent approve``) или заявка не будет отклонена/истечь.
+    При одобрении постоянный токен сохраняется в файл состояния.
+    ``wait`` — предел ожидания в секундах, ``interval`` — интервал
+    опроса. Для тестов можно передать post/get/sleep/stream.
+    """
+    if wait <= 0:
+        raise ValueError("wait должен быть больше нуля")
+    if interval <= 0:
+        raise ValueError("interval должен быть больше нуля")
     path = Path(state_file).expanduser()
     if path.exists() and not force:
         logger.warning("файл состояния уже существует: %s", path)
         raise AgentClientError(
             f"Файл {path} уже существует. Для повторной регистрации укажите --force."
         )
-    if not isinstance(enrollment_token, str) or not enrollment_token.strip():
-        logger.error("регистрация невозможна: не передан токен регистрации")
-        raise AgentClientError("Не передан токен регистрации")
     base_url = normalize_server_url(server_url)
-    logger.info("регистрация агента: сервер=%s, таймаут=%s с", base_url, timeout)
-    logger.debug("POST %s/api/v1/agents/enroll (verify=%s)", base_url, verify)
+    request_id = str(uuid.uuid4())
+    hostname = str(name or socket.gethostname())
+    os_value = _default_os_info() if os_info is None else str(os_info)
+    poster = post or requests.post
+    getter = get or requests.get
+    headers = {"User-Agent": f"NetworkCheck-Agent/{__version__}"}
+    out = stream or sys.stdout
+
+    logger.info(
+        "регистрация агента: сервер=%s, таймаут=%s с, ожидание одобрения=%s с",
+        base_url, timeout, wait,
+    )
+    logger.debug("POST %s/api/v1/agents/enroll (request_id=%s)",
+                 base_url, request_id)
     try:
-        response = requests.post(
+        response = poster(
             base_url + "/api/v1/agents/enroll",
-            json={"token": enrollment_token.strip(),
-                  "name": name or socket.gethostname()},
+            json={"request_id": request_id, "hostname": hostname,
+                  "os_info": os_value},
             timeout=timeout,
             verify=verify,
-            headers={"User-Agent": f"NetworkCheck-Agent/{__version__}"},
+            headers=headers,
         )
     except requests.RequestException as exc:
         logger.error("сервер недоступен при регистрации: %s", exc)
@@ -155,34 +174,103 @@ def enroll(server_url, enrollment_token, state_file, name=None,
             "Сервер ограничивает частоту регистрации (HTTP 429): "
             "повторите попытку позже"
         )
-    if response.status_code != 201:
-        logger.error("сервер отклонил регистрацию: HTTP %s: %s",
+    if response.status_code not in (200, 201):
+        logger.error("сервер отклонил заявку: HTTP %s: %s",
                      response.status_code, _response_error(response))
         raise AgentClientError(
-            f"Сервер отклонил регистрацию (HTTP {response.status_code}): "
+            f"Сервер отклонил заявку (HTTP {response.status_code}): "
             f"{_response_error(response)}"
         )
-    try:
-        data = response.json()
-    except ValueError as exc:
-        logger.error("сервер вернул некорректный JSON регистрации: %s", exc)
-        raise AgentClientError("Сервер вернул некорректный JSON регистрации") from exc
-    if not isinstance(data, dict) or not data.get("agent_id") or not data.get("agent_token"):
-        logger.error("ответ регистрации не содержит agent_id/agent_token")
-        raise AgentClientError("Ответ регистрации не содержит agent_id/agent_token")
 
-    state = {
-        "server_url": base_url,
-        "agent_id": str(data["agent_id"]),
-        "agent_token": str(data["agent_token"]),
-        "enrolled_at": str(data.get("enrolled_at") or datetime.now(timezone.utc)
-                           .replace(microsecond=0).isoformat(timespec="seconds")),
-        "verify": verify,
-    }
-    save_state(path, state)
-    logger.info("агент зарегистрирован: agent_id=%s, токен регистрации %s",
-                state["agent_id"], _mask_secret(enrollment_token))
-    return state
+    print(f"[i] Заявка на регистрацию отправлена на {base_url}",
+          file=out, flush=True)
+    print(f"[i] Id заявки: {request_id}", file=out, flush=True)
+    print("[i] Ожидание одобрения администратором "
+          "(ncheck-server agent pending / approve)...", file=out, flush=True)
+
+    deadline = time.monotonic() + float(wait)
+    while True:
+        if time.monotonic() >= deadline:
+            logger.error("заявка не одобрена за %s с", wait)
+            raise AgentClientError(
+                f"Администратор не одобрил заявку за {wait} с: повторите "
+                "enroll после одобрения или проверьте ncheck-server agent "
+                "pending"
+            )
+        try:
+            response = getter(
+                base_url + "/api/v1/agents/enroll/" + request_id,
+                timeout=timeout,
+                verify=verify,
+                headers=headers,
+            )
+        except requests.RequestException as exc:
+            logger.warning("сервер недоступен при опросе, повторим: %s", exc)
+            sleep(float(interval))
+            continue
+        if response.status_code == 404:
+            logger.error("сервер не узнаёт заявку (HTTP 404)")
+            raise AgentClientError(
+                "Сервер не узнаёт заявку на регистрацию (HTTP 404): "
+                "повторите enroll"
+            )
+        if response.status_code != 200:
+            logger.warning("неожиданный ответ при опросе: HTTP %s",
+                           response.status_code)
+            sleep(float(interval))
+            continue
+        try:
+            data = response.json()
+        except ValueError:
+            logger.warning("сервер вернул некорректный JSON при опросе")
+            sleep(float(interval))
+            continue
+        status = data.get("status") if isinstance(data, dict) else None
+        if status == "pending":
+            sleep(float(interval))
+            continue
+        if status == "rejected":
+            logger.error("заявка на регистрацию отклонена администратором")
+            raise AgentClientError(
+                "Заявка на регистрацию отклонена администратором"
+            )
+        if status == "expired":
+            logger.error("заявка на регистрацию истекла")
+            raise AgentClientError(
+                "Заявка на регистрацию истекла: повторите enroll"
+            )
+        if status == "approved":
+            agent_token = data.get("agent_token")
+            agent_id = data.get("agent_id")
+            if not agent_token or not agent_id:
+                logger.error("ответ approved без agent_id/agent_token")
+                raise AgentClientError(
+                    "Ответ сервера без agent_id/agent_token: повторите "
+                    "enroll --force"
+                )
+            state = {
+                "server_url": base_url,
+                "agent_id": str(agent_id),
+                "agent_token": str(agent_token),
+                "enrolled_at": str(
+                    data.get("decided_at")
+                    or datetime.now(timezone.utc)
+                    .replace(microsecond=0).isoformat(timespec="seconds")
+                ),
+                "verify": verify,
+            }
+            save_state(path, state)
+            print(f"[+] Агент зарегистрирован: {state['agent_id']}",
+                  file=out, flush=True)
+            print(f"[+] Сервер: {state['server_url']}", file=out, flush=True)
+            print(f"[+] Файл состояния: {path}", file=out, flush=True)
+            print("[!] В файле хранится постоянный токен агента; "
+                  "ограничьте доступ к нему.", file=out, flush=True)
+            logger.info("агент зарегистрирован: agent_id=%s",
+                        state["agent_id"])
+            return state
+        logger.warning("неизвестный статус заявки при опросе: %s", status)
+        sleep(float(interval))
 
 
 def send_inventory_once(state, report=None, timeout=15, post=None,
@@ -274,10 +362,10 @@ def run_agent(state_file, interval=300, once=False, timeout=15, post=None,
             print(f"[{now}] [!] {exc}", file=sys.stderr, flush=True)
             print(
                 "[!] Токен агента больше не действует. Повторная "
-                "регистрация: выпустите новый токен регистрации "
-                "(ncheck-server token create) и выполните "
+                "регистрация: выполните "
                 f"ncheck-agent enroll --server-url {state['server_url']} "
-                f"--token <токен> --force --state-file {state_file}",
+                f"--force --state-file {state_file}, затем администратор "
+                "одобряет заявку (ncheck-server agent pending / approve)",
                 file=sys.stderr, flush=True,
             )
             return False
