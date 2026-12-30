@@ -60,6 +60,13 @@ DEFAULT_CONFIG = {
     "server": {
         "host": "127.0.0.1",
         "port": 8080,
+        # Второй слушатель только для эндпоинтов агентов
+        # (/api/v1/agents/*) — сетевая изоляция контура агентов от
+        # дашборда/API. 0 — выключено (один порт, как раньше); при
+        # включении serve поднимает второй слушатель с фильтром путей.
+        # Переопределяется флагом serve --agents-port и переменной
+        # окружения NCHECK_SERVER_AGENTS_PORT.
+        "agents_port": 0,
         "scan_interval_seconds": 600,
         "agent_stale_after_seconds": 900,
         # Интервал отчётов агента по умолчанию, секунды (направление
@@ -286,6 +293,9 @@ def _apply_env(cfg):
 
         "NCHECK_SERVER_HOST": (("server", "host"), str),
         "NCHECK_SERVER_PORT": (("server", "port"), int),
+        "NCHECK_SERVER_AGENTS_PORT": (
+            ("server", "agents_port"), int
+        ),
         "NCHECK_SERVER_SCAN_INTERVAL": (
             ("server", "scan_interval_seconds"), int
         ),

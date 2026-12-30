@@ -8,6 +8,20 @@
 
 ### Added
 
+- **Раздельные порты сервера (изоляция контура агентов)**:
+  - настройка `server.agents_port` (по умолчанию 0 — выключено,
+    поведение прежнее): при включении `serve` поднимает второй
+    слушатель только для эндпоинтов агентов (`/api/v1/agents/*`;
+    WSGI-фильтр `make_agents_only_app` в `ncheck/server/app.py`, вне
+    агентского префикса — 404 JSON); переопределение — флаг
+    `serve --agents-port N` и окружение `NCHECK_SERVER_AGENTS_PORT`;
+  - дружелюбная диагностика занятых портов до старта сервера
+    (`_check_port_free` в `ncheck/server/cli.py`) вместо неразбираемого
+    traceback при занятом порту;
+  - документация: таблица `[server]` и переменная окружения в
+    `docs/configuration.md`, подраздел в `docs/deployment.md`, заметка
+    в `docs/api.md`; `config.toml.example` и сниппет README
+    перегенерированы через `scripts/gen_config_example.py`.
 - **Обновления агентов с сервера (направление 6.3, pull-модель)**:
   - сервер: таблица `agent_builds` (серверная схема v8) — сборки агента
     (zip + SHA256) хранятся в каталоге `agent-builds/` рядом с БД;
