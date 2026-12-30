@@ -142,6 +142,15 @@
 > Windows; периодичность отчётов и политика обновлений задаются
 > сервером; обновления — pull-модель (агент тянет сам); клиент
 > администратора — Python + PySide6/Qt для Windows 10/11.
+>
+> **Статус (направление 6.3 выполнено):** pull-обновления работают:
+> хранилище сборок на сервере (`agent_builds`, схема v8) и CLI
+> `ncheck-server agent build upload/list/promote/delete/current`, выдача
+> агенту через config-endpoint и `builds/download`, staging агента с
+> проверкой SHA256, helper PowerShell для подмены файлов остановленной
+> службы (копия предыдущей версии в `updates/previous/`), отчёт результата
+> на сервер и `ncheck-agent update check/status/rollback`. HTTP-загрузка
+> сборок и push-триггеры — вместе с клиентом-администратором (6.4).
 
 - **6.1. Агент-служба Windows (v2.2.0).** Обёртка `ncheck-agent.exe
   run` в службу «NetworkCheck Agent» через WinSW (схема уже проверена

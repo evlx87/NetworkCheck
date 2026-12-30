@@ -229,9 +229,14 @@ ncheck-server [--version] <команда>
 | `agent rotate <agent_id>` | позиционный id агента из `agent list` | Ротация постоянного токена: старый токен немедленно недействителен, новый `agnt_...` показывается один раз |
 | `agent revoke <agent_id>` | позиционный id агента | Отозвать агента: его токен перестаёт приниматься |
 | `agent config show` | `--agent <agent_id>` | Актуальная конфигурация (глобальная или агента): `report_interval_seconds` |
-| `agent config set <key> <value>` | `--agent <agent_id>` | Задать настройку (глобально или для агента); `report_interval_seconds` — 10–86400 с; аудит `agent_setting_set` |
+| `agent config set <key> <value>` | `--agent <agent_id>` | Задать настройку (глобально или для агента); `report_interval_seconds` — 10–86400 с, `auto_update` — true/false (направление 6.3); аудит `agent_setting_set` |
 | `agent config reset <key>` | `--agent <agent_id>` | Сбросить настройку: действует глобальная настройка или `server.agent_report_interval_seconds` |
 | `agent config list` | `--agent <agent_id>` | Сохранённые настройки (все, глобальные или по агенту) |
+| `agent build upload <zip>` | позиционный путь к zip-архиву сборки; `--version V` (обязательно); `--notes` | Загрузить сборку агента на сервер (каталог `agent-builds/` рядом с БД), SHA256 считает сервер; дубликат версии запрещён; аудит `agent_build_upload` |
+| `agent build list` | — | Сборки: id, версия, размер, момент загрузки, отметка «← целевая» |
+| `agent build promote <id>` | позиционный id из `agent build list` | Назначить сборку целевой — агенты с включённым `auto_update` обновятся до неё; аудит `agent_build_promote` |
+| `agent build delete <id>` | позиционный id | Удалить сборку (запись и файл); удаление целевой останавливает автообновления; аудит `agent_build_delete` |
+| `agent build current` | — | Текущая целевая сборка или «не назначена» |
 
 ### `init-db` и `notify-test`
 
@@ -248,7 +253,8 @@ ncheck-server [--version] <команда>
 ncheck-agent [--version] <команда>
 ├── collect   # показать отчёт, который будет отправлен
 ├── enroll    # зарегистрировать агент на сервере
-└── run       # отправлять отчёт один раз или периодически
+├── run       # отправлять отчёт один раз или периодически
+└── update    # обновления с сервера: check, status, rollback
 ```
 
 ### `collect`
@@ -284,7 +290,18 @@ ncheck-agent [--version] <команда>
 | `--once` | выключено | Отправить один отчёт и завершиться |
 | `--timeout N` | `15` (float) | Таймаут HTTP-запроса, секунды |
 
-Поведение (из `ncheck/agent/client.py` и тестов `tests/test_tokens.py`): при **401** (токен отозван/истёк) цикл останавливается с инструкцией `ncheck-agent enroll --force` и кодом 1; при **429** ошибка включает HTTP-код в сообщение; `Ctrl+C` останавливает агента с кодом 0.
+Поведение (из `ncheck/agent/client.py` и тестов `tests/test_tokens.py`): при **401** (токен отозван/истёк) цикл останавливается с инструкцией `ncheck-agent enroll --force` и кодом 1; при **429** ошибка включает HTTP-код в сообщение; `Ctrl+C` останавливает агента с кодом 0. Направление 6.3: цикл также проверяет целевую сборку на сервере и отправляет результат предыдущего обновления (ошибки обновлений на отчёты не влияют).
+
+### `update` — обновления агента (направление 6.3)
+
+| Подкоманда | Опции | Назначение |
+|---|---|---|
+| `update check` | `--state-file PATH` | Есть ли на сервере целевая сборка новее текущей версии; состояние `auto_update` |
+| `update status` | `--state-file PATH` | Последний результат helper'а, попытки подготовки, собранные сборки, копии для отката |
+| `update rollback` | `--state-file PATH`; `--yes` (без подтверждения) | Восстановить последнюю копию из `updates/previous/`; нужны служба Windows и права администратора |
+
+Каталог обновлений лежит рядом с файлом состояния (для службы —
+`C:\ProgramData\NetworkCheck\updates`). Подробности — `docs/agents.md`, раздел «Обновления агентов с сервера».
 
 ---
 
