@@ -193,7 +193,7 @@ ncheck-server serve --no-scheduler         # без фонового сетев�
 планировщик скана и обслуживает приложение через **waitress** (встроенный
 сервер Flask — только запасной путь без установленного waitress).
 Конфигурация ищется в порядке: явный путь → `NCHECK_CONFIG` →
-`./config.toml` → `$CWD/config.toml` → `~/.config/ncheck/config.toml`.
+`./config.toml` → `$CWD/config.toml` → `~/.config/ncheck/config.toml` → `/etc/ncheck/config.toml`.
 
 ### Автономный планировщик (R12)
 

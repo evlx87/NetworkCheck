@@ -284,6 +284,35 @@ def test_find_config_file_explicit_missing_raises(tmp_path):
         settings.find_config_file(str(missing))
 
 
+def test_system_config_is_last_candidate(tmp_path, monkeypatch):
+    """Системный /etc/ncheck/config.toml находится, если ничего ближе нет."""
+    sys_cfg = tmp_path / "system-config.toml"
+    sys_cfg.write_text("[scan]\nsubnet = \"9.9.9.0/24\"\n", encoding="utf-8")
+    monkeypatch.setattr(settings, "SYSTEM_CONFIG_PATH", sys_cfg)
+
+    assert settings.find_config_file() == sys_cfg.resolve()
+
+
+def test_local_config_beats_system_config(tmp_path, monkeypatch):
+    """Локальный ./config.toml имеет приоритет над системным."""
+    local_cfg = tmp_path / "config.toml"
+    local_cfg.write_text("[scan]\nsubnet = \"1.1.1.0/24\"\n", encoding="utf-8")
+    sys_cfg = tmp_path / "system-config.toml"
+    sys_cfg.write_text("[scan]\nsubnet = \"9.9.9.0/24\"\n", encoding="utf-8")
+    monkeypatch.setattr(settings, "SYSTEM_CONFIG_PATH", sys_cfg)
+
+    assert settings.find_config_file() == local_cfg.resolve()
+
+
+def test_no_candidates_returns_none(tmp_path, monkeypatch):
+    """Возвращает None, когда ни одного кандидата нет (включая системный)."""
+    monkeypatch.setattr(
+        settings, "SYSTEM_CONFIG_PATH", tmp_path / "missing-system.toml"
+    )
+
+    assert settings.find_config_file() is None
+
+
 def test_find_config_file_survives_resolve_failure(tmp_path, monkeypatch):
     """Сбой Path.resolve() не ломает поиск: кандидат используется как есть."""
     cfg = tmp_path / "explicit.toml"
@@ -293,6 +322,11 @@ def test_find_config_file_survives_resolve_failure(tmp_path, monkeypatch):
         raise OSError("resolve недоступен")
 
     monkeypatch.setattr(Path, "resolve", broken_resolve)
+    # Системный кандидат заменяется на заведомо отсутствующий — тест
+    # не должен зависеть от того, установлен ли пакет на машине.
+    monkeypatch.setattr(
+        settings, "SYSTEM_CONFIG_PATH", tmp_path / "missing-system.toml"
+    )
 
     # Ветка explicit: исключение глотается, файл находится без resolve.
     assert settings.find_config_file(str(cfg)) == Path(str(cfg))

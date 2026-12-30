@@ -377,6 +377,12 @@ def _apply_env(cfg):
     return cfg
 
 
+#: Системный конфигурационный файл установки ``deploy/setup_ubuntu.sh``.
+#: Проверяется последним, чтобы явный путь, ``NCHECK_CONFIG`` и локальные
+#: файлы имели приоритет над системным.
+SYSTEM_CONFIG_PATH = Path("/etc/ncheck/config.toml")
+
+
 def find_config_file(explicit=None):
     """Ищет файл конфигурации.
 
@@ -386,6 +392,7 @@ def find_config_file(explicit=None):
     3. ./config.toml
     4. $CWD/config.toml
     5. ~/.config/ncheck/config.toml
+    6. /etc/ncheck/config.toml (системная установка deploy/setup_ubuntu.sh)
 
     Возвращает Path или None.
     Если explicit указан, но файл не найден — бросает FileNotFoundError.
@@ -413,6 +420,9 @@ def find_config_file(explicit=None):
         Path.cwd() / "config.toml",
         Path.home() / ".config" / "ncheck" / "config.toml",
     ])
+    # Системная установка (/opt/ncheck + systemd): CLI по симлинку в
+    # /usr/local/bin должен находить тот же конфиг, что и сервис.
+    candidates.append(SYSTEM_CONFIG_PATH)
 
     seen = set()
 

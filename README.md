@@ -426,6 +426,7 @@ sudo .venv/bin/ncheck --check
 3. `./config.toml`.
 4. `$CWD/config.toml`.
 5. `~/.config/ncheck/config.toml`.
+6. `/etc/ncheck/config.toml` (системная установка).
 
 Если явно переданный путь не существует, выбрасывается `FileNotFoundError`. Пример конфигурации — `config.toml.example`. Скопируйте его в `config.toml` и измените значения. Относительные пути в конфигурации разрешаются от текущего рабочего каталога.
 
