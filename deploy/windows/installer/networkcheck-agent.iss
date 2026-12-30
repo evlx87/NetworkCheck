@@ -13,10 +13,11 @@
 ;
 ; Что делает инсталлятор:
 ;   • копирует каталог агента в Program Files (нужен UAC);
-;   • регистрирует задачу автозапуска при включении компьютера
-;     (Планировщик задач, от имени SYSTEM — через install-task.ps1);
-;   • сразу запускает агента и открывает enroll.bat для регистрации
-;     на сервере (шаг можно снять галочкой на последней странице).
+;   • устанавливает агента службой Windows «NetworkCheck Agent»
+;     (WinSW, от имени SYSTEM — через install-service.ps1); легаси-задача
+;     автозапуска Планировщика удаляется автоматически;
+;   • сразу открывает enroll.bat для регистрации на сервере (шаг можно
+;     снять галочкой на последней странице).
 ; Тихая установка: setup.exe /SILENT (или /VERYSILENT) — без вопросов;
 ; регистрацию в этом режиме выполните вручную командой enroll.bat.
 ; ============================================================
@@ -51,14 +52,14 @@ Name: "en"; MessagesFile: "compiler:Default.isl"
 Source: "{#AgentDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Run]
-; Автозапуск при включении компьютера через Планировщик задач
-; (от имени SYSTEM). Использует встроенный install-task.ps1 —
-; тот же сценарий, что и ручной install-task.cmd, но без окна UAC
-; (инсталлятор и так запущен с административными правами).
+; Служба «NetworkCheck Agent» (WinSW, направление 6.1): установка и запуск
+; через install-service.ps1 — без окна UAC (инсталлятор и так запущен с
+; административными правами). Легаси-задача автозапуска (старые установки)
+; удаляется тем же скриптом.
 Filename: "powershell.exe"; \
-  Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""& '{app}\install-task.ps1'; Start-ScheduledTask -TaskName 'NetworkCheck agent'"""; \
+  Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\install-service.ps1"""; \
   WorkingDir: "{app}"; Flags: runhidden waituntilterminated skipifsilent postinstall; \
-  StatusMsg: "Регистрация задачи автозапуска..."
+  StatusMsg: "Установка службы NetworkCheck Agent..."
 
 ; Финальный шаг: интерактивная регистрация на сервере. enroll.bat
 ; запросит IP-адрес и порт сервера; агент создаёт заявку и ждёт
@@ -70,17 +71,22 @@ Filename: "{app}\enroll.bat"; Flags: postinstall skipifsilent nowait; \
   Description: "Зарегистрировать агент на сервере NetworkCheck (enroll.bat)"
 
 [Code]
-// При удалении убираем задачу автозапуска, чтобы не оставлять её
-// в Планировщике задач. Файл состояния агента (%LOCALAPPDATA%\
-// NetworkCheck\agent.json) остаётся — повторная установка
-// переиспользует регистрацию (или подайте новую заявку через
-// enroll.bat --force и одобрите её администратором).
+// При удалении: останавливаем и удаляем службу «NetworkCheck Agent»
+// (WinSW), а также легаси-задачу автозапуска в Планировщике (старые
+// установки). Файл состояния агента (C:\ProgramData\NetworkCheck\
+// agent.json) остаётся — повторная установка переиспользует
+// регистрацию (или подайте новую заявку через enroll.bat --force и
+// одобрите её администратором).
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   ResultCode: Integer;
 begin
   if CurUninstallStep <> usUninstall then
     Exit;
+  Exec(ExpandConstant('{app}\ncheck-agent-service.exe'), 'stop',
+    '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec(ExpandConstant('{app}\ncheck-agent-service.exe'), 'uninstall',
+    '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec(ExpandConstant('powershell.exe'),
     '-NoProfile -Command "Unregister-ScheduledTask -TaskName ''NetworkCheck agent'' -Confirm:$false -ErrorAction SilentlyContinue"',
     '', SW_HIDE, ewWaitUntilTerminated, ResultCode);

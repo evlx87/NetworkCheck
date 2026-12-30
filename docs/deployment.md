@@ -330,10 +330,12 @@ Workflow `.github/workflows/release.yml` срабатывает на теги `v
 Начиная с релиза **v2.1.2** workflow `Release` собирает на Windows-ранере
 портативный агент `ncheck-agent-win64-<версия>.zip` (PyInstaller onedir:
 `ncheck-agent.exe` + `_internal/` + `enroll.bat`, `run-agent.bat`,
-`install-task.cmd`, `install-task.ps1`, README) и прикрепляет его к GitHub Release. Python на
-целевой машине устанавливать не нужно.
+`install-service.cmd`, `install-service.ps1`, `ncheck-agent-service.exe`/
+`.xml` (WinSW), легаси `install-task.cmd`/`install-task.ps1`, README) и
+прикрепляет его к GitHub Release. Python на целевой машине устанавливать
+не нужно.
 
-Тот же workflow собирает и **инсталлятор** `ncheck-agent-setup-<версия>.exe` (Inno Setup): двойной щелчок → UAC → агент в Program Files, регистрация задачи автозапуска (Планировщик, SYSTEM) и окно регистрации на сервере (enroll.bat) сразу после установки. Тихий режим: `setup.exe /SILENT` (или `/VERYSILENT`); удаление убирает задачу автозапуска. Шаблон — `deploy/windows/installer/networkcheck-agent.iss`; сборка автоматически, если на машине сборки есть ISCC (Inno Setup 6).
+Тот же workflow собирает и **инсталлятор** `ncheck-agent-setup-<версия>.exe` (Inno Setup): двойной щелчок → UAC → агент в Program Files, установка службы «NetworkCheck Agent» (WinSW, SYSTEM) и окно регистрации на сервере (enroll.bat) сразу после установки. Тихий режим: `setup.exe /SILENT` (или `/VERYSILENT`); удаление останавливает и удаляет службу. Шаблон — `deploy/windows/installer/networkcheck-agent.iss`; сборка автоматически, если на машине сборки есть ISCC (Inno Setup 6). WinSW включается в сборку автоматически (скачивание с проверкой SHA-256; офлайн-сборка — `--winsw <путь>`).
 
 1. Скачайте zip из [релизов](https://github.com/evlx87/NetworkCheck/releases)
    и распакуйте каталог `ncheck-agent` (например, в `C:\ncheck-agent`).
@@ -341,10 +343,12 @@ Workflow `.github/workflows/release.yml` срабатывает на теги `v
    8080): агент отправит заявку и будет ждать одобрения. На сервере
    выполните `ncheck-server agent pending`, затем
    `ncheck-server agent approve <id>`.
-3. Для постоянной работы — `install-task.cmd` от администратора (UAC
-   запрашивается автоматически; внутри запуск с `-ExecutionPolicy Bypass`,
-   поэтому запрет выполнения PowerShell-скриптов политикой не мешает);
-   для быстрой проверки — `run-agent.bat`.
+3. Для постоянной работы — `install-service.cmd` от администратора (UAC
+   запрашивается автоматически): агент устанавливается **службой Windows**
+   «NetworkCheck Agent» (WinSW) — фоновый режим, автозапуск при включении,
+   перезапуск при сбое; легаси-задача Планировщика удаляется автоматически.
+   Для быстрой проверки — `run-agent.bat`. Файл состояния и логи службы —
+   в `C:\ProgramData\NetworkCheck\`.
 
 Состав архива и команды — в README внутри каталога `ncheck-agent`.
 

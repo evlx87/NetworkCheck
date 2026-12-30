@@ -9,8 +9,8 @@ Python на целевой машине не требуется.
 
 Если на машине сборки доступен Inno Setup 6 (ISCC), дополнительно
 собирается артефакт ``agent-dist/ncheck-agent-setup-<версия>.exe`` —
-автономный инсталлятор (регистрация автозапуска + мастер регистрации
-на сервере). Без ISCC собирается обычный zip, шаг инсталлятора
+автономный инсталлятор (установка службы «NetworkCheck Agent»
+через WinSW + мастер регистрации на сервере). Без ISCC собирается обычный zip, шаг инсталлятора
 пропускается с подсказкой.
 
 Требования к окружению сборки (Windows x64):
@@ -49,6 +49,21 @@ VERSION_PLACEHOLDER = "@@VERSION@@"
 INSTALLER_TEMPLATE = SCRIPT_DIR / "installer" / "networkcheck-agent.iss"
 # Строка из .iss-шаблона, заменяемая на путь к собранному агенту.
 AGENTDIR_DEFINE = r'#define AgentDir "..\agent-dist\ncheck-agent"'
+
+# WinSW (https://github.com/winsw/winsw, MIT): обёртка, превращающая
+# ncheck-agent.exe в службу Windows «NetworkCheck Agent» (направление 6.1).
+# Self-contained сборка v2.12.0 x64 — без зависимостей от .NET Framework
+# на целевой машине. Скачивается при сборке и проверяется по SHA-256;
+# для офлайн-сборки — --winsw <путь к WinSW-x64.exe>.
+WINSW_VERSION = "2.12.0"
+WINSW_URL = (
+    "https://github.com/winsw/winsw/releases/download/"
+    f"v{WINSW_VERSION}/WinSW-x64.exe"
+)
+WINSW_SHA256 = (
+    "05b82d46ad331cc16bdc00de5c6332c1ef818df8ceefcd49c726553209b3a0da"
+)
+WINSW_SERVICE_NAME = "ncheck-agent-service"
 
 
 def _force_utf8() -> None:
@@ -125,6 +140,43 @@ def _stage(app_dir: Path, stage_root: Path, version: str) -> Path:
     return stage
 
 
+def _fetch_winsw(stage: Path, winsw_path=None) -> Path:
+    """Кладёт WinSW в каталог сборки как ncheck-agent-service.exe.
+
+    Проверка SHA-256 обязательна и для скачанного, и для локального файла:
+    служба ставится из этого файла на целевые машины.
+    """
+    import urllib.request
+
+    target = stage / f"{WINSW_SERVICE_NAME}.exe"
+    if winsw_path:
+        source = Path(winsw_path)
+        if not source.is_file():
+            raise SystemExit(f"Файл WinSW не найден: {source}")
+        shutil.copyfile(source, target)
+    else:
+        print(f"Скачивание WinSW v{WINSW_VERSION}: {WINSW_URL}")
+        request = urllib.request.Request(
+            WINSW_URL, headers={"User-Agent": "NetworkCheck-build"}
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=120) as response:
+                target.write_bytes(response.read())
+        except Exception as exc:
+            raise SystemExit(
+                f"Не удалось скачать WinSW ({exc}). Для офлайн-сборки "
+                "укажите путь: --winsw <путь к WinSW-x64.exe>"
+            ) from exc
+    digest = hashlib.sha256(target.read_bytes()).hexdigest()
+    if digest != WINSW_SHA256:
+        target.unlink(missing_ok=True)
+        raise SystemExit(
+            f"SHA-256 WinSW не совпал: {digest} != {WINSW_SHA256}"
+        )
+    print(f"WinSW: {target.name} (SHA-256 проверен)")
+    return target
+
+
 def _zip(stage: Path, zip_path: Path) -> str:
     if zip_path.exists():
         zip_path.unlink()
@@ -190,6 +242,11 @@ def main(argv=None) -> int:
         "--keep", action="store_true",
         help="оставить распакованный каталог агента (для отладки)",
     )
+    parser.add_argument(
+        "--winsw", default=None,
+        help="локальный файл WinSW-x64.exe (офлайн-сборка; по умолчанию "
+             "скачивается с GitHub с проверкой SHA-256)",
+    )
     args = parser.parse_args(argv)
 
     _force_utf8()
@@ -207,6 +264,7 @@ def main(argv=None) -> int:
     stage_root = work_dir / "stage"
     stage_root.mkdir()
     stage = _stage(app_dir, stage_root, version)
+    _fetch_winsw(stage, args.winsw)
 
     zip_path = out_dir / f"{APP_NAME}-win64-{version}.zip"
     digest = _zip(stage, zip_path)
