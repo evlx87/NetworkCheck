@@ -468,6 +468,11 @@ api.set_setting("report_interval_seconds", "120")
 raw_key = api.create_key("operator", label="ci-bot")["key"]  # один раз
 ```
 
+Готовый графический клиент этих эндпоинтов — `ncheck-admin-gui`
+(PySide6, extra `ncheck[gui]`): заявки на регистрацию, агенты и токены,
+интервалы отчётов, API-ключи и сборки. См. раздел «Клиент-администратор
+(GUI)» в README.
+
 ### Заявки на регистрацию
 
 - `GET /api/admin/v1/enrollments` — pending-заявки:
