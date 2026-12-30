@@ -82,6 +82,27 @@
     `scripts/gen_config_example.py`;
   - дашборд: бейдж «Истекает сертификат» и фильтр по типу события.
 
+### Fixed
+
+- **SYN-скан портов без root под `CAP_NET_RAW`** (сервер/планировщик):
+  nmap отказывает raw-сканам (`-sS`), если `geteuid != 0`, даже когда у
+  процесса есть `CAP_NET_RAW` — нужны флаг `--privileged` или
+  `NMAP_PRIVILEGED=1`. Раньше серверный путь (systemd-юнит с
+  `User=ncheck` + `AmbientCapabilities=CAP_NET_RAW`) молча получал ноль
+  портов, и устройства не классифицировались по типу. Теперь единая
+  точка `ncheck.discovery.prepare_nmap_args` подстраивает аргументы nmap
+  под уровень привилегий: root — без изменений; не-root с `CAP_NET_RAW`
+  — добавляется `--privileged` (полноценный SYN-скан); не-root без
+  capabilities — `-sS` заменяется на `-sT` (TCP-connect) с
+  предупреждением. Логика применяется во всех путях (CLI, сервер,
+  планировщик, inspection, IPv6); CLI-хелпер
+  `_downgrade_syn_scan_for_non_root` стал делегатом к ней.
+- **ARP без прав больше не молчит**: при `EPERM` на raw-сокете
+  (`ARP-чанк … не удался: [Errno 1] Operation not permitted`) выводится
+  одно понятное предупреждение о необходимости root / `CAP_NET_RAW`
+  (systemd: `AmbientCapabilities=CAP_NET_RAW`; docker: `cap_add: NET_RAW`
+  + `network_mode: host`).
+
 ## [2.1.3] - 2026-12-27
 
 ### Added

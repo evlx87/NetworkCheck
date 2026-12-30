@@ -364,7 +364,9 @@ class CliTests(unittest.TestCase):
         args = cli._build_parser().parse_args([
             "--enable-ports", "--nmap-args=-T4 -sS -Pn",
         ])
-        with mock.patch.object(cli.os, "geteuid", return_value=1000):
+        with mock.patch.object(cli.os, "geteuid", return_value=1000), \
+                mock.patch.object(discovery, "has_raw_capability",
+                                  return_value=False):
             changed = cli._downgrade_syn_scan_for_non_root(args)
         self.assertTrue(changed)
         self.assertEqual(args.nmap_args, "-T4 -sT -Pn")
@@ -398,6 +400,8 @@ class CliTests(unittest.TestCase):
                     "--enable-ports", "--nmap-args=-T4 -sS",
                 ]
                 with mock.patch.object(cli.os, "geteuid", return_value=1000), \
+                        mock.patch.object(discovery, "has_raw_capability",
+                                          return_value=False), \
                         mock.patch.object(cli, "build_snapshot",
                                           side_effect=fake_build_snapshot), \
                         mock.patch.object(cli, "check_subnet_matches",

@@ -19,6 +19,9 @@ NetworkCheck — обнаружение хостов и сервисов.
 """
 
 import logging
+import os
+import socket
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from ipaddress import (
     IPv4Network, IPv4Address, IPv6Network, IPv6Address,
@@ -87,6 +90,7 @@ def arp_scan(subnet, chunk_size=None, workers=None):
             answered, _ = srp(pkt, timeout=chunk_timeout, verbose=False)
         except Exception as e:
             logger.warning("ARP-чанк %s… не удался: %s", chunk[0], e)
+            _warn_arp_permission(e)
             return []
         return answered
 
@@ -315,6 +319,98 @@ def ndp_passive_discovery(prefix, interface=None, timeout=15):
     return found
 
 
+# ---------- Уровень привилегий: root / CAP_NET_RAW для nmap и ARP ----------
+# nmap отказывает raw-сканам (-sS и т.п.) при geteuid != 0, даже если у
+# процесса есть CAP_NET_RAW: нужны флаг --privileged (до флагов скана) или
+# переменная окружения NMAP_PRIVILEGED. ARP (scapy/srp) требует CAP_NET_RAW
+# либо root. Ниже — единая точка адаптации под уровень привилегий.
+
+_NMAP_PRIV_RAW_TOKENS = (
+    "-sS", "-sA", "-sN", "-sF", "-sX", "-sM", "-sW", "-sO", "-sI",
+    "-O", "--traceroute",
+)
+
+_cap_lock = threading.Lock()
+_cap_state = {"checked": False, "has": False}
+_priv_log = {"cap": False, "nocap": False}
+_arp_perm_state = {"warned": False}
+
+
+def has_raw_capability():
+    """Есть ли у процесса CAP_NET_RAW (проба raw-сокета; кэшируется)."""
+    with _cap_lock:
+        if _cap_state["checked"]:
+            return _cap_state["has"]
+        has = False
+        try:
+            if os.name != "nt" and hasattr(socket, "AF_INET"):
+                sock = socket.socket(socket.AF_INET, socket.SOCK_RAW,
+                                     socket.IPPROTO_RAW)
+                sock.close()
+                has = True
+        except Exception:
+            has = False
+        _cap_state["checked"] = True
+        _cap_state["has"] = has
+        return has
+
+
+def prepare_nmap_args(arguments, euid=None, has_cap=None):
+    """Подстройка nmap-аргументов под уровень привилегий процесса.
+
+    • root (euid == 0) — аргументы без изменений;
+    • не-root с CAP_NET_RAW — добавляется --privileged (raw-сканы работают);
+    • не-root без CAP_NET_RAW — -sS заменяется на -sT (TCP-connect, работает
+      без привилегий) с предупреждением.
+
+    Возвращает (arguments, changed).
+    """
+    if not arguments:
+        return arguments, False
+    if euid is None:
+        if os.name == "nt" or not hasattr(os, "geteuid"):
+            return arguments, False
+        euid = os.geteuid()
+    if euid == 0:
+        return arguments, False
+    if not any(tok in arguments for tok in _NMAP_PRIV_RAW_TOKENS):
+        return arguments, False
+    if has_cap is None:
+        has_cap = has_raw_capability()
+    if has_cap:
+        if "--privileged" in arguments:
+            return arguments, False
+        if not _priv_log["cap"]:
+            _priv_log["cap"] = True
+            logger.info("Наличие CAP_NET_RAW: nmap получит --privileged "
+                        "(raw-сканы без root).")
+        return "--privileged " + arguments, True
+    if not _priv_log["nocap"]:
+        _priv_log["nocap"] = True
+        logger.warning("Нет root и CAP_NET_RAW: SYN-скан (-sS) недоступен, "
+                       "используется TCP-connect (-sT). Для SYN-скана выдайте "
+                       "процессу CAP_NET_RAW (systemd: "
+                       "AmbientCapabilities=CAP_NET_RAW).")
+    if "-sS" in arguments:
+        return arguments.replace("-sS", "-sT"), True
+    return arguments, False
+
+
+def _warn_arp_permission(err):
+    """Один раз подсказать про root/CAP_NET_RAW при EPERM на raw-сокете ARP."""
+    code = getattr(err, "errno", None)
+    if not (isinstance(err, PermissionError) or code == 1
+            or "not permitted" in str(err).lower()):
+        return
+    if _arp_perm_state["warned"]:
+        return
+    _arp_perm_state["warned"] = True
+    logger.warning("ARP-скану не хватает прав на raw-сокет: нужен root или "
+                   "CAP_NET_RAW (systemd: AmbientCapabilities=CAP_NET_RAW; "
+                   "docker: cap_add: NET_RAW + network_mode: host). Без этого "
+                   "устройства не обнаруживаются.")
+
+
 # ---------- Сканирование портов (nmap) ----------
 def _scan_ports_impl(ip, ports, arguments):
     """Внутренняя: один nmap.PortScanner на IP. Возвращает список открытых портов.
@@ -324,6 +420,7 @@ def _scan_ports_impl(ip, ports, arguments):
     if nmap is None:
         logger.debug("nmap недоступен — скан портов %s пропущен", ip)
         return []
+    arguments, _ = prepare_nmap_args(arguments)
     result = []
     try:
         nm = nmap.PortScanner()

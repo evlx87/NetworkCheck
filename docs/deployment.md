@@ -98,6 +98,13 @@ PrivateTmp=true
 (`NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`);
 на запись открыты только `/var/lib/ncheck` и `/var/log/ncheck`.
 
+Важно: nmap отказывает `-sS` при `geteuid != 0`, даже если у процесса
+есть `CAP_NET_RAW` — нужны флаг `--privileged` (до флагов скана) или
+переменная `NMAP_PRIVILEGED=1`. Код делает это автоматически:
+`ncheck.discovery.prepare_nmap_args` добавляет `--privileged`, когда у
+процесса есть `CAP_NET_RAW`, и заменяет `-sS` на `-sT`, когда
+capabilities нет. Менять юнит не нужно.
+
 ### Каталоги и файлы установки
 
 | Путь | Назначение |
@@ -221,8 +228,11 @@ WantedBy=multi-user.target
 В этом случае серверу удобно задать `auto_scan = false` (или запускать
 `serve --no-scheduler`) и оставить скан планировщику.
 
-Для ARP-сканирования из-под systemd нужен `CAP_NET_RAW` (см. юнит выше);
-без root CLI-скан работает в урезанном режиме (`-sS` → `-sT`).
+Для ARP-сканирования из-под systemd нужен `CAP_NET_RAW` (см. юнит выше).
+При наличии `CAP_NET_RAW` nmap получает `--privileged` и выполняет
+полноценный SYN-скан `-sS` без root; без capabilities скан деградирует
+до TCP-connect (`-sS` → `-sT`). Адаптация — в
+`ncheck.discovery.prepare_nmap_args` и применяется во всех путях.
 
 ## Docker и docker-compose
 

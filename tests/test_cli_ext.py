@@ -13,7 +13,7 @@ import os
 
 import pytest
 
-from ncheck import cli, settings
+from ncheck import cli, discovery, settings
 
 
 class _CaptureLogger:
@@ -215,6 +215,8 @@ def test_downgrade_syn_replaces_sS_with_sT(monkeypatch):
     # На Windows os.name == "nt" и geteuid отсутствует — эмулируем POSIX.
     monkeypatch.setattr(os, "name", "posix")
     monkeypatch.setattr(os, "geteuid", lambda: 1000, raising=False)
+    # Детерминизм: не зависим от CAP_NET_RAW машины запуска.
+    monkeypatch.setattr(discovery, "has_raw_capability", lambda: False)
 
     class Args:
         nmap_args = "-sS -T4"

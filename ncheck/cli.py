@@ -46,7 +46,8 @@ from ncheck.reports import (
 from ncheck.scanner import build_snapshot
 from ncheck.inspect import run_inspect_mode
 from ncheck.diagnose import diagnose_environment
-from ncheck.discovery import HAS_NMAP
+from ncheck.discovery import (HAS_NMAP, has_raw_capability,
+                                prepare_nmap_args)
 from ncheck.enrichment import (
     HAS_HOSTLENS,
     HAS_MAC_VENDOR,
@@ -166,19 +167,20 @@ def _setup_logging(log_arg, level=logging.INFO):
 
 
 def _downgrade_syn_scan_for_non_root(args):
-    """Заменяет SYN-скан (-sS) на TCP-connect (-sT) без прав root.
+    """Подстройка nmap-аргументов под уровень привилегий (делегат).
 
-    Возвращает True, если аргументы nmap были изменены.
+    Центральная логика — ncheck.discovery.prepare_nmap_args: добавляет
+    --privileged при наличии CAP_NET_RAW либо заменяет -sS на -sT без
+    привилегий. Возвращает True, если аргументы были изменены.
     """
     if os.name == "nt" or not hasattr(os, "geteuid"):
         return False
-    if os.geteuid() == 0:
-        return False
-    nmap_args = getattr(args, "nmap_args", "") or ""
-    if "-sS" not in nmap_args:
-        return False
-    args.nmap_args = nmap_args.replace("-sS", "-sT")
-    return True
+    euid = os.geteuid()
+    new_args, changed = prepare_nmap_args(
+        getattr(args, "nmap_args", None), euid=euid)
+    if changed:
+        args.nmap_args = new_args
+    return changed
 
 
 def main(argv=None):
@@ -230,15 +232,14 @@ def main(argv=None):
             logger.error("Диагностика окружения выявила проблемы")
         sys.exit(0 if ok else 1)
 
-    if ((args.ip or args.enable_ports)
-            and _downgrade_syn_scan_for_non_root(args)):
-        logger.info("Без root SYN-скан (-sS) недоступен — "
-                    "используется TCP-connect скан (-sT).")
+    if args.ip or args.enable_ports:
+        _downgrade_syn_scan_for_non_root(args)
 
     # ---------- Предупреждения ----------
-    if os.name != "nt" and os.geteuid() != 0:
-        logger.warning("Для ARP-сканирования и SYN-сканирования портов "
-                       "нужны права root (sudo).")
+    if os.name != "nt" and os.geteuid() != 0 and not has_raw_capability():
+        logger.warning("Не-root и нет CAP_NET_RAW: ARP/SYN-скан ограничен "
+                       "(connect-режим). Выдайте CAP_NET_RAW или root — "
+                       "см. docs/deployment.md.")
     if not HAS_HOSTLENS:
         logger.info("hostlens не найден — профиль будет ограничен MAC, "
                     "hostname и OUI.")
