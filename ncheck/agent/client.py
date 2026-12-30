@@ -18,6 +18,10 @@ import requests
 
 from ncheck import __version__
 from ncheck.agent.collector import build_report
+from ncheck.agent_schema import (
+    REPORT_INTERVAL_MAX_SECONDS,
+    REPORT_INTERVAL_MIN_SECONDS,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -273,6 +277,82 @@ def enroll(server_url, state_file, name=None, os_info=None, timeout=15,
         sleep(float(interval))
 
 
+def fetch_agent_config(state, timeout=15, get=None):
+    """Получает конфигурацию агента с сервера (направление 6.2).
+
+    GET /api/v1/agents/config с Bearer-токеном агента. Возвращает
+    словарь настроек; None — сервер недоступен или ответил некорректно
+    (цикл продолжит на текущем интервале). 401 — AgentTokenRejected
+    (токен отозван/истёк, повторять бессмысленно).
+    """
+    base_url = normalize_server_url(state["server_url"])
+    getter = get or requests.get
+    headers = {
+        "Authorization": f"Bearer {state['agent_token']}",
+        "User-Agent": f"NetworkCheck-Agent/{__version__}",
+    }
+    url = base_url + "/api/v1/agents/config"
+    logger.debug("GET %s (агент_id=%s)", url, state.get("agent_id"))
+    try:
+        response = getter(
+            url,
+            headers=headers,
+            timeout=timeout,
+            verify=state.get("verify", True),
+        )
+    except requests.RequestException as exc:
+        logger.warning("сервер недоступен при запросе конфигурации: %s", exc)
+        return None
+    if response.status_code == 401:
+        logger.warning("сервер отклонил токен агента при запросе "
+                       "конфигурации (HTTP 401)")
+        raise AgentTokenRejected(
+            f"Сервер отклонил конфигурационный запрос (HTTP 401): "
+            f"{_response_error(response)}"
+        )
+    if response.status_code != 200:
+        logger.warning("неожиданный ответ конфигурации: HTTP %s",
+                       response.status_code)
+        return None
+    try:
+        data = response.json()
+    except ValueError:
+        logger.warning("сервер вернул некорректный JSON в конфигурации")
+        return None
+    config = data.get("config") if isinstance(data, dict) else None
+    if not isinstance(config, dict):
+        logger.warning("конфигурация сервера без поля config")
+        return None
+    return config
+
+
+def _config_interval(config):
+    """Интервал отчётов из конфигурации сервера или None.
+
+    Значение вне допустимых границ (общих с сервером) отклоняется:
+    агент продолжает работать на текущем интервале.
+    """
+    if not config:
+        return None
+    raw = config.get("report_interval_seconds")
+    if raw is None:
+        return None
+    try:
+        interval = int(raw)
+    except (TypeError, ValueError):
+        logger.warning("некорректный интервал отчётов в конфигурации "
+                       "сервера: %r", raw)
+        return None
+    if not (REPORT_INTERVAL_MIN_SECONDS <= interval
+            <= REPORT_INTERVAL_MAX_SECONDS):
+        logger.warning("интервал отчётов %d с вне диапазона %d–%d с — "
+                       "игнорируется", interval,
+                       REPORT_INTERVAL_MIN_SECONDS,
+                       REPORT_INTERVAL_MAX_SECONDS)
+        return None
+    return interval
+
+
 def send_inventory_once(state, report=None, timeout=15, post=None,
                         report_builder=build_report):
     """Собирает (если нужно) и отправляет один отчёт на сервер."""
@@ -332,8 +412,17 @@ def send_inventory_once(state, report=None, timeout=15, post=None,
 
 
 def run_agent(state_file, interval=300, once=False, timeout=15, post=None,
-              report_builder=build_report, stop_event=None, stream=None):
-    """Цикл периодической отправки. При once возвращает успех одного запуска."""
+              report_builder=build_report, stop_event=None, stream=None,
+              get=None, fetch_config=True):
+    """Цикл периодической отправки. При once возвращает успех одного запуска.
+
+    Направление 6.2: при ``fetch_config`` каждый цикл агент запрашивает
+    конфигурацию с сервера (GET /api/v1/agents/config) и применяет
+    интервал отчётов на лету; ``interval`` — начальное значение (например,
+    из CLI ``--interval``). Ошибки конфигурации (недоступность сервера,
+    некорректное значение) цикл не рвут: действует последний известный
+    интервал.
+    """
     if interval <= 0:
         raise ValueError("interval должен быть больше нуля")
     state = load_state(state_file)
@@ -345,6 +434,18 @@ def run_agent(state_file, interval=300, once=False, timeout=15, post=None,
         ok = True
         try:
             logger.debug("итерация цикла: сбор и отправка отчёта")
+            if fetch_config:
+                config = fetch_agent_config(
+                    state, timeout=timeout, get=get
+                )
+                server_interval = _config_interval(config)
+                if (server_interval is not None
+                        and server_interval != interval):
+                    logger.info(
+                        "интервал отчётов изменён сервером: %d с -> %d с",
+                        interval, server_interval,
+                    )
+                    interval = server_interval
             result = send_inventory_once(
                 state, timeout=timeout, post=post,
                 report_builder=report_builder,

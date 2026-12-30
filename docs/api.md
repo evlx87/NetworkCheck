@@ -109,6 +109,7 @@ ncheck-server serve --cert server.pem --key server.key  # встроенный H
 | POST | `/api/v1/agents/enroll` | не требуется (контур агентов) | Создание заявки на регистрацию агента |
 | GET | `/api/v1/agents/enroll/<request_id>` | не требуется (контур агентов) | Состояние заявки; после одобрения выдаёт токен агента (один раз) |
 | POST | `/api/v1/agents/report` | токен агента `agnt_` (Bearer) | Приём отчёта агента (инвентарь) |
+| GET | `/api/v1/agents/config` | токен агента `agnt_` (Bearer) | Актуальная конфигурация агента (интервал отчётов) |
 
 При `server.auth_required = true` все эндпоинты, кроме `/api/health` и `/api/v1/agents/*`, требуют API-ключ: запрос без ключа получает **401**, с ключом недостаточной роли — **403** (см. «Коды ошибок»).
 
@@ -354,6 +355,20 @@ curl -s -X POST http://127.0.0.1:8080/api/v1/agents/report \
 - **400**: тело не JSON-объект или отчёт не прошёл валидацию схемы.
 - **401**: нет Bearer-токена; неизвестный токен (`Неизвестный токен агента`); отозванный/истёкший токен — с инструкцией: выполнить `ncheck-agent enroll --force`, затем администратор одобряет заявку (`ncheck-server agent pending / approve`).
 - **413**: отчёт больше 1 МБ.
+
+### `GET /api/v1/agents/config`
+
+Актуальная конфигурация агента (направление 6.2). Агент запрашивает её
+каждый цикл `run` и применяет интервал отчётов на лету.
+
+```bash
+curl -s http://127.0.0.1:8080/api/v1/agents/config \
+  -H "Authorization: Bearer agnt_<токен_агента>"
+```
+
+- Аутентификация: только `Authorization: Bearer agnt_...` (API-ключи RBAC здесь не работают).
+- **200**: `{"ok": true, "config": {"report_interval_seconds": 300}}`. Приоритет: настройка агента > глобальная настройка > `server.agent_report_interval_seconds`; управление — `ncheck-server agent config show/set/reset/list`, хранение в таблице `agent_settings` (серверная схема v7).
+- **401**: нет/неизвестный/отозванный/истёкший токен — как у `/api/v1/agents/report`.
 
 ## Примеры curl
 

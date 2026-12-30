@@ -487,6 +487,12 @@ port = 8080
 scan_interval_seconds = 600
 # Через сколько секунд без отчёта агент считается offline.
 agent_stale_after_seconds = 900
+# Интервал отчётов агента по умолчанию, секунды
+# (направление 6.2). Сервер отдаёт его агенту через
+# GET /api/v1/agents/config; переопределение — в БД:
+# ncheck-server agent config set report_interval_seconds N
+# [--agent ID].
+agent_report_interval_seconds = 300
 # Запускать ли фоновый сетевой скан вместе с сервером.
 # false — скан можно вынести в автономный планировщик
 # ncheck-server scheduler (служба/cron, аренда — R12).

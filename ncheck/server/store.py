@@ -16,6 +16,8 @@ from datetime import timedelta
 
 from ncheck import __version__, db
 from ncheck.agent_schema import (
+    REPORT_INTERVAL_MAX_SECONDS,
+    REPORT_INTERVAL_MIN_SECONDS,
     REPORT_SCHEMA_VERSION,
     ReportValidationError,
     validate_report_payload,
@@ -82,6 +84,8 @@ CREATE INDEX IF NOT EXISTS idx_agent_reports_agent
 # v3 (этап 4.2): срок жизни/отзыв/ротация токенов агентов.
 # v6: заявки на регистрацию с одобрением на сервере — вместо токенов
 # регистрации (agent_enrollment_tokens legacy, не используются).
+# v7 (направление 6.2): настройки агентов — server-driven конфигурация
+# (интервал отчётов и другие параметры; таблица agent_settings).
 
 # Этап 4.2: отзыв токенов регистрации и жизненный цикл постоянных токенов
 # агентов (срок жизни, ротация, отзыв). Колонки добавляются к существующим
@@ -144,6 +148,25 @@ CREATE INDEX IF NOT EXISTS idx_enroll_requests_status
     ON agent_enroll_requests(status);
 """
 
+# Направление 6.2: server-driven конфигурация агентов. Глобальные
+# настройки (agent_id = '') и переопределения по конкретному агенту;
+# актуальные значения сервер отдаёт агенту через
+# GET /api/v1/agents/config. Значения валидируются при записи
+# (set_agent_setting); неизвестные ключи в выдачу не попадают.
+AGENT_SETTINGS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS agent_settings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    agent_id TEXT NOT NULL DEFAULT '',
+    key TEXT NOT NULL,
+    value TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL,
+    UNIQUE(agent_id, key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_agent_settings_agent
+    ON agent_settings(agent_id);
+"""
+
 SERVER_MIGRATIONS = (
     (1, SERVER_SCHEMA),
     (2, auth.AUTH_SCHEMA),
@@ -151,6 +174,7 @@ SERVER_MIGRATIONS = (
     (4, SCHEDULER_LEASE_SCHEMA),
     (5, EVENT_STATE_SCHEMA),
     (6, ENROLL_REQUEST_SCHEMA),
+    (7, AGENT_SETTINGS_SCHEMA),
 )
 
 # Актуальная версия серверной схемы.
@@ -701,6 +725,157 @@ def revoke_agent(conn, agent_id, now=None):
         return True
     logger.warning("Отзыв агента: %s не найден или уже отозван", agent_id)
     return False
+
+
+# ---------- Направление 6.2: server-driven конфигурация агентов ----------
+
+# Допустимые ключи настроек. Значения валидируются при записи; при
+# выдаче агенту (effective_agent_config) неизвестные ключи отбрасываются.
+AGENT_SETTING_KEYS = ("report_interval_seconds",)
+
+
+def _validate_agent_setting(key, value):
+    """Проверяет пару (ключ, значение) настройки агента.
+
+    Возвращает нормализованное значение (строка). ValueError — для
+    неизвестного ключа или некорректного значения.
+    """
+    if key not in AGENT_SETTING_KEYS:
+        raise ValueError(
+            f"Неизвестный ключ настройки: {key}. Допустимые: "
+            + ", ".join(AGENT_SETTING_KEYS)
+        )
+    raw = str(value).strip()
+    if key == "report_interval_seconds":
+        try:
+            interval = int(raw)
+        except ValueError as exc:
+            raise ValueError(
+                f"Значение {key} должно быть целым числом: {value!r}"
+            ) from exc
+        if not (REPORT_INTERVAL_MIN_SECONDS <= interval
+                <= REPORT_INTERVAL_MAX_SECONDS):
+            raise ValueError(
+                f"Значение {key} должно быть в диапазоне "
+                f"{REPORT_INTERVAL_MIN_SECONDS}–"
+                f"{REPORT_INTERVAL_MAX_SECONDS} секунд"
+            )
+        raw = str(interval)
+    return raw
+
+
+def set_agent_setting(conn, agent_id, key, value, actor="cli", now=None):
+    """Сохраняет настройку агента; agent_id='' — глобальная настройка.
+
+    Per-agent запись требует существующего агента. Возвращает запись
+    настройки; делает запись в журнал аудита.
+    """
+    now_dt = parse_time(now) if now is not None else utc_now()
+    normalized = _validate_agent_setting(key, value)
+    agent_id = str(agent_id or "").strip()
+    if agent_id:
+        row = conn.execute(
+            "SELECT id FROM agents WHERE agent_id = ?", (agent_id,)
+        ).fetchone()
+        if row is None:
+            raise ValueError(f"Агент не найден: {agent_id}")
+    updated_at = iso_utc(now_dt)
+    conn.execute(
+        """
+        INSERT INTO agent_settings (agent_id, key, value, updated_at)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(agent_id, key) DO UPDATE SET
+            value = excluded.value,
+            updated_at = excluded.updated_at
+        """,
+        (agent_id, key, normalized, updated_at),
+    )
+    conn.commit()
+    scope = agent_id or "(глобально)"
+    logger.info("Настройка агента %s сохранена: %s=%s",
+                scope, key, normalized)
+    auth.record_audit(
+        conn, actor=actor, action="agent_setting_set",
+        details=f"agent_id={agent_id or '*'} {key}={normalized}",
+    )
+    return {
+        "agent_id": agent_id,
+        "key": key,
+        "value": normalized,
+        "updated_at": updated_at,
+    }
+
+
+def unset_agent_setting(conn, agent_id, key, actor="cli"):
+    """Удаляет настройку (глобальную или агентскую).
+
+    True, если запись найдена и удалена: далее действует глобальная
+    настройка или значение из конфигурации сервера.
+    """
+    cur = conn.execute(
+        "DELETE FROM agent_settings WHERE agent_id = ? AND key = ?",
+        (str(agent_id or "").strip(), key),
+    )
+    conn.commit()
+    if cur.rowcount:
+        logger.info("Настройка агента удалена: agent_id=%s key=%s",
+                    agent_id or "(глобально)", key)
+        auth.record_audit(
+            conn, actor=actor, action="agent_setting_unset",
+            details=f"agent_id={agent_id or '*'} {key}",
+        )
+        return True
+    return False
+
+
+def list_agent_settings(conn, agent_id=None):
+    """Список записей настроек: все, глобальные или по конкретному агенту."""
+    if agent_id is None:
+        rows = conn.execute(
+            "SELECT * FROM agent_settings ORDER BY agent_id, key"
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT * FROM agent_settings WHERE agent_id = ? ORDER BY key",
+            (str(agent_id).strip(),),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def effective_agent_config(conn, agent_id, defaults=None):
+    """Актуальная конфигурация агента (направление 6.2).
+
+    Приоритет: настройка агента > глобальная настройка > значение из
+    ``defaults`` (конфигурация сервера). Неизвестные ключи и некорректные
+    записи в БД не попадают в результат — агент всегда получает
+    валидную конфигурацию.
+    """
+    cfg = dict(defaults or {})
+    agent_id = str(agent_id or "").strip()
+    rows = conn.execute(
+        "SELECT agent_id, key, value FROM agent_settings"
+        " WHERE agent_id IN ('', ?)"
+        " ORDER BY (agent_id = '') DESC",
+        (agent_id,),
+    ).fetchall()
+    for row in rows:
+        key = row["key"]
+        if key not in cfg:
+            continue
+        try:
+            cfg[key] = _validate_agent_setting(key, row["value"])
+        except ValueError:
+            logger.warning(
+                "Некорректная настройка в БД пропущена: agent_id=%s,"
+                " key=%s, value=%s", row["agent_id"], key, row["value"],
+            )
+    try:
+        cfg["report_interval_seconds"] = int(
+            cfg.get("report_interval_seconds")
+        )
+    except (TypeError, ValueError):
+        pass
+    return cfg
 
 
 def _valid_ipv4(value):
