@@ -11,7 +11,7 @@
 - **Чтение** (`/api/overview`, `/api/stats`, `/api/devices`, `/api/devices/<id>`, `/api/agents`, `/api/scans`, `/api/events`, `/api/device-changes`, `/api/audit`) — защищена API-ключами RBAC;
 - **Workflow событий** (`POST /api/events/<id>/state`) — ack/resolve, роль **operator**;
 - **Экспорт** (`/api/export/devices`, `/api/export/events`, `/api/export/free-ips`) — CSV/JSON/XLSX, роль **operator**;
-- **Агенты** (`/api/v1/agents/enroll`, `/api/v1/agents/report`) — отдельный контур токенов `enr_`/`agnt_`, ключи RBAC к ним не относятся;
+- **Агенты** (`/api/v1/agents/enroll`, `/api/v1/agents/report`) — отдельный контур токенов `agnt_` (выдаются при одобрении заявки регистрации), ключи RBAC к ним не относятся;
 - **Здоровье** (`/api/health`) — публичный, без аутентификации и без rate limiting;
 - **Веб-дашборд** (`/`) — публичная HTML-оболочка; данные она берёт из защищённых `/api/*`.
 
