@@ -209,11 +209,24 @@ CREATE INDEX IF NOT EXISTS idx_device_certificates_not_after
     ON device_certificates(not_after);
 """
 
+# Ступень 1 развития дашборда (порты): текущие открытые порты устройств.
+# Отдельная таблица (а не колонка devices): миграции схемы идемпотентны
+# (CREATE TABLE IF NOT EXISTS), поэтому повторное применение миграций на
+# базе с живой схемой (user_version=0 при существующих таблицах) не ломает
+# ncheck db upgrade.
+DEVICE_PORTS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS device_ports (
+    device_id INTEGER PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE,
+    open_ports TEXT DEFAULT '[]'
+);
+"""
+
 MIGRATIONS = (
     (1, BASE_SCHEMA),
     (2, NOTIFICATION_SCHEMA),
     (3, DEVICE_CHANGES_SCHEMA),
     (4, TLS_CERTIFICATES_SCHEMA),
+    (5, DEVICE_PORTS_SCHEMA),
 )
 
 # Актуальная версия схемы. Хранится в PRAGMA user_version и равна версии
@@ -1219,6 +1232,11 @@ def save_snapshot_to_db(snapshot, db_path=None, mode="scan"):
                 if isinstance(d, dict)
             }
 
+        # Скан действительно собирал порты? (scanner.build_snapshot ставит
+        # ports_scanned). Если нет — колонка devices.open_ports не трогается:
+        # фоновый скан без портов не затирает данные ручного --enable-ports.
+        ports_scanned = bool(snapshot.get("ports_scanned"))
+
         total_hosts = snapshot.get("total_hosts", 0)
         online_count = snapshot.get("online_count", 0)
         offline_count = snapshot.get("offline_count", 0)
@@ -1274,6 +1292,19 @@ def save_snapshot_to_db(snapshot, db_path=None, mode="scan"):
             )
 
             device_ids[ip] = device_id
+
+            if ports_scanned:
+                conn.execute(
+                    """
+                    INSERT INTO device_ports (device_id, open_ports)
+                    VALUES (?, ?)
+                    ON CONFLICT(device_id) DO UPDATE SET
+                        open_ports = excluded.open_ports
+                    """,
+                    (device_id,
+                     json.dumps(dev.get("open_ports") or [],
+                                ensure_ascii=False)),
+                )
 
             raw_json = json.dumps(dev, ensure_ascii=False)
 

@@ -88,6 +88,7 @@
 | `scan_interval_seconds` | int | `600` | Периодичность фонового сетевого скана |
 | `agent_stale_after_seconds` | int | `900` | Через сколько секунд без отчёта агент считается offline |
 | `auto_scan` | bool | `true` | Запускать ли фоновый сетевой скан вместе с сервером (отключается также `serve --no-scheduler`); скан можно вынести в автономный планировщик `ncheck-server scheduler` (R12) |
+| `auto_scan_ports` | bool | `false` | Сканировать ли открытые порты в фоновых сканах сервера (`serve`/`scheduler`); требует nmap, переопределяется `--enable-ports`. Результат виден в дашборде: колонка «Порты», карточка устройства, отчёты по скану |
 | `report_history_limit` | int | `100` | Сколько последних отчётов агента хранить в `agent_reports` |
 | `auth_required` | bool | `true` | Требовать API-ключ RBAC для `/api/*` (кроме `/api/health` и контура агентов); `false` — открытая модель для доверенной сети |
 | `audit_retention_days` | int | `90` | Срок хранения журнала аудита в днях; 0 — не удалять |
@@ -173,6 +174,7 @@
 | `NCHECK_SERVER_SCAN_INTERVAL` | `server.scan_interval_seconds` | int |
 | `NCHECK_SERVER_AGENT_STALE_AFTER` | `server.agent_stale_after_seconds` | int |
 | `NCHECK_SERVER_AUTO_SCAN` | `server.auto_scan` | bool |
+| `NCHECK_SERVER_AUTO_SCAN_PORTS` | `server.auto_scan_ports` | bool |
 | `NCHECK_SERVER_AUTH_REQUIRED` | `server.auth_required` | bool |
 | `NCHECK_SERVER_AUDIT_RETENTION_DAYS` | `server.audit_retention_days` | int |
 | `NCHECK_SERVER_REPORT_HISTORY_LIMIT` | `server.report_history_limit` | int |

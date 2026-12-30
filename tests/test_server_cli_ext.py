@@ -517,7 +517,8 @@ def test_scheduler_once_runs_single_scan(monkeypatch, tmp_path):
         cli, "run_network_scans", lambda **kwargs: seen.append(kwargs))
 
     assert cli.main(["scheduler", "--once"]) == 0
-    assert seen == [{"db_path": db}]
+    # enable_ports: ни флаг, ни server.auto_scan_ports — выключен.
+    assert seen == [{"db_path": db, "enable_ports": False}]
 
     # После скана в базе осталась строка аренды владельца-процесса.
     conn = sqlite3.connect(db)

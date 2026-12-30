@@ -129,9 +129,9 @@ try {
       <button class="btn" id="device-problem-btn" type="button"
               aria-pressed="false"
               title="Показать устройства с доступностью ниже 90% за 30 дней">Проблемные</button>
-      <button class="btn" id="device-problem-btn" type="button"
+      <button class="btn" id="device-ports-btn" type="button"
               aria-pressed="false"
-              title="Показать устройства с доступностью ниже 90% за 30 дней">Проблемные</button>
+              title="Показать только устройства с открытыми портами">С портами</button>
       <span class="export-group" role="group" aria-label="Экспорт активов">
         <button class="btn btn-export" type="button" data-export="devices" data-format="csv" title="Выгрузить активы с текущими фильтрами (CSV)">CSV</button>
         <button class="btn btn-export" type="button" data-export="devices" data-format="xlsx" title="Выгрузить активы с текущими фильтрами (XLSX)">XLSX</button>
@@ -142,9 +142,9 @@ try {
     <div class="table-wrap">
       <table>
         <thead><tr>
-          <th>IP-адрес</th><th>Статус</th><th>Имя</th><th>Тип</th><th>Производитель / модель</th><th>ОС</th><th>MAC</th><th>Последний раз</th><th>Доступность</th><th>Актив</th><th></th>
+          <th>IP-адрес</th><th>Статус</th><th>Имя</th><th>Тип</th><th>Производитель / модель</th><th>ОС</th><th>Порты</th><th>MAC</th><th>Последний раз</th><th>Доступность</th><th>Актив</th><th></th>
         </tr></thead>
-        <tbody id="devices-body"><tr><td class="empty" colspan="11">Загрузка…</td></tr></tbody>
+        <tbody id="devices-body"><tr><td class="empty" colspan="12">Загрузка…</td></tr></tbody>
       </table>
     </div>
   </section>
@@ -482,6 +482,8 @@ try {
   </div>
   <div class="dialog-body">
     <div id="device-details" class="details-grid"></div>
+    <h3>Открытые порты</h3>
+    <div id="device-ports" class="dialog-list"></div>
     <h3>Изменения с прошлого скана</h3>
     <div id="device-changes" class="dialog-list"></div>
     <h3>Журнал изменений полей</h3>

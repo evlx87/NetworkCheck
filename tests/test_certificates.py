@@ -117,22 +117,26 @@ class TestCertificatesSchema:
                 " AND name='device_certificates'"
             ).fetchone()
             assert row is not None
-            assert (db.SCHEMA_VERSION, db.TLS_CERTIFICATES_SCHEMA) in db.MIGRATIONS
+            assert any(sql == db.TLS_CERTIFICATES_SCHEMA
+                       for _ver, sql in db.MIGRATIONS)
         finally:
             conn.close()
 
     def test_v3_db_upgrades_keeping_data(self, tmp_db_path):
-        # База «старого» формата: миграции 1–3, user_version = 3, живые данные.
+        # База «старого» формата: все миграции кроме последней,
+        # user_version = SCHEMA_VERSION - 1, живые данные.
         conn = sqlite3.connect(tmp_db_path)
         try:
-            for _version, sql in db.MIGRATIONS[:3]:
+            for _version, sql in db.MIGRATIONS[:db.SCHEMA_VERSION - 1]:
                 conn.executescript(sql)
             conn.execute(
                 "INSERT INTO devices (uid, current_ip, hostname)"
                 " VALUES ('mac:AA:BB:CC:DD:EE:FF', ?, 'old-host')",
                 (IP_A,),
             )
-            conn.execute("PRAGMA user_version = 3")
+            conn.execute(
+                f"PRAGMA user_version = {db.SCHEMA_VERSION - 1}"
+            )
             conn.commit()
         finally:
             conn.close()

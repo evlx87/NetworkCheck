@@ -480,6 +480,13 @@ agent_stale_after_seconds = 900
 # false — скан можно вынести в автономный планировщик
 # ncheck-server scheduler (служба/cron, аренда — R12).
 auto_scan = true
+# Сканировать ли открытые порты в фоновых сканах сервера
+# (serve/scheduler). Результат виден в дашборде: колонка
+# «Порты» в активах, карточка устройства, отчёты по скану.
+# Требует установленный nmap; переопределяется флагом
+# --enable-ports. Переменная окружения:
+# NCHECK_SERVER_AUTO_SCAN_PORTS.
+auto_scan_ports = false
 # Сколько последних отчётов агента хранить в agent_reports.
 report_history_limit = 100
 # Требовать ли API-ключ (RBAC) для чтения /api/* (этап 4.1).

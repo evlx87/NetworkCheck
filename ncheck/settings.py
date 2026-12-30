@@ -63,6 +63,11 @@ DEFAULT_CONFIG = {
         "scan_interval_seconds": 600,
         "agent_stale_after_seconds": 900,
         "auto_scan": True,
+        # Сканировать ли открытые порты в фоновых сканах сервера
+        # (serve/scheduler). Результат виден в дашборде: колонка «Порты»
+        # в активах, карточка устройства и отчёты по скану. Требует nmap;
+        # переопределяется флагом --enable-ports.
+        "auto_scan_ports": False,
         "report_history_limit": 100,
         # Аутентификация /api/* API-ключами RBAC (этап 4.1, R26).
         # False оставляет API открытым (прежняя модель) — только для
@@ -276,6 +281,9 @@ def _apply_env(cfg):
             ("server", "agent_stale_after_seconds"), int
         ),
         "NCHECK_SERVER_AUTO_SCAN": (("server", "auto_scan"), _to_bool),
+        "NCHECK_SERVER_AUTO_SCAN_PORTS": (
+            ("server", "auto_scan_ports"), _to_bool
+        ),
         "NCHECK_SERVER_AUTH_REQUIRED": (("server", "auth_required"), _to_bool),
         "NCHECK_SERVER_AUDIT_RETENTION_DAYS": (
             ("server", "audit_retention_days"), int

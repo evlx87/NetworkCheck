@@ -852,6 +852,32 @@ _DEVICE_Q_COLUMNS = (
 )
 
 
+def _parse_open_ports(raw):
+    """Содержимое колонки devices.open_ports -> список портов.
+
+    Пустое/битое JSON — пустой список: дашборд показывает «—», а не падает.
+    """
+    if not raw:
+        return []
+    try:
+        value = json.loads(raw)
+    except (TypeError, ValueError):
+        return []
+    return value if isinstance(value, list) else []
+
+
+def _port_numbers(dev):
+    """Номера открытых портов устройства снимка скана (для сравнения)."""
+    numbers = set()
+    for item in dev.get("open_ports") or []:
+        if isinstance(item, dict):
+            try:
+                numbers.add(int(item.get("port")))
+            except (TypeError, ValueError):
+                continue
+    return numbers
+
+
 def clamp_page_limit(limit, offset=0):
     """Приводит limit/offset к допустимым целым числам.
 
@@ -910,7 +936,8 @@ def _device_order_by(sort):
 
 def query_devices(conn, status=None, q=None, sort=None,
                   limit=DEFAULT_PAGE_LIMIT, offset=0,
-                  availability_below=None, availability_days=None):
+                  availability_below=None, availability_days=None,
+                  has_ports=None, port=None):
     """Устройства с фильтрами, сортировкой, пагинацией и доступностью.
 
     Возвращает (items, total): items — запрошенная страница, total — полное
@@ -923,6 +950,11 @@ def query_devices(conn, status=None, q=None, sort=None,
     ``availability_below`` оставляет только устройства с доступностью ниже
     порога (0–100); устройства без сканов в окно «проблемных» не попадают —
     о них просто нет данных.
+
+    Порты (ступень 1 дашборда): ``has_ports`` оставляет только устройства с
+    непустым ``open_ports``; ``port`` (1–65535) — устройства, у которых этот
+    порт открыт (SQLite json_each). Каждая строка дополняется ``open_ports``
+    (список) и ``ports_count``.
     """
     if limit is not None:
         limit, offset = clamp_page_limit(limit, offset)
@@ -958,6 +990,7 @@ def query_devices(conn, status=None, q=None, sort=None,
     # N+1 запросов на страницу устройств.
     from_sql = (
         _DEVICE_FROM
+        + " LEFT JOIN device_ports dp ON dp.device_id = d.id"
         + " LEFT JOIN ("
         " SELECT sd.device_id,"
         "  COUNT(*) AS av_scans,"
@@ -987,6 +1020,22 @@ def query_devices(conn, status=None, q=None, sort=None,
             " AND (100.0 * av.av_online / av.av_scans) < ?"
         )
         params.append(below)
+    if has_ports:
+        conditions.append(
+            "dp.open_ports IS NOT NULL AND dp.open_ports != '[]'"
+        )
+    if port is not None:
+        try:
+            port_number = int(port)
+        except (TypeError, ValueError):
+            raise ValueError("port должен быть целым числом")
+        if not 1 <= port_number <= 65535:
+            raise ValueError("port должен быть от 1 до 65535")
+        conditions.append(
+            "EXISTS (SELECT 1 FROM json_each(dp.open_ports) p"
+            " WHERE json_extract(p.value, '$.port') = ?)"
+        )
+        params.append(port_number)
     where_sql = " WHERE " + " AND ".join(conditions) if conditions else ""
 
     started = time.perf_counter()
@@ -994,7 +1043,8 @@ def query_devices(conn, status=None, q=None, sort=None,
         f"SELECT COUNT(*) AS n {from_sql}{where_sql}", params
     ).fetchone()["n"]
     columns = _DEVICE_COLUMNS + (
-        ", CASE WHEN av.av_scans > 0"
+        ", dp.open_ports,"
+        " CASE WHEN av.av_scans > 0"
         " THEN ROUND(100.0 * av.av_online / av.av_scans, 1)"
         " END AS availability_pct,"
         " av.av_scans AS availability_scans"
@@ -1020,7 +1070,13 @@ def query_devices(conn, status=None, q=None, sort=None,
             "Запрос устройств выполнен: %.1f мс, строк %s из %s",
             elapsed_ms, len(rows), total,
         )
-    return [dict(row) for row in rows], int(total)
+    items = []
+    for row in rows:
+        item = dict(row)
+        item["open_ports"] = _parse_open_ports(item.pop("open_ports", None))
+        item["ports_count"] = len(item["open_ports"])
+        items.append(item)
+    return items, int(total)
 
 
 def query_agents(conn, status=None, limit=DEFAULT_PAGE_LIMIT, offset=0,
@@ -1108,7 +1164,8 @@ def compare_scans(conn, run_a, run_b):
     Возвращает сводки обоих сканов и три группы изменений: ``added``
     (появились в B), ``removed`` (исчезли из B), ``changed`` (отличаются
     поля из SCAN_COMPARE_FIELDS; наборы MAC сравниваются без учёта
-    порядка). None, если один из сканов не найден.
+    порядка; открытые порты — как множества номеров портов). None, если
+    один из сканов не найден.
     """
     summary_a = _run_summary_row(conn, run_a)
     summary_b = _run_summary_row(conn, run_b)
@@ -1146,6 +1203,14 @@ def compare_scans(conn, run_a, run_b):
                 fields.append({"field": field,
                                "from": str(old_val or ""),
                                "to": str(new_val or "")})
+        # Открытые порты (ступень 1 дашборда): сравниваются как множества
+        # номеров портов снимков.
+        ports_a = _port_numbers(dev_a)
+        ports_b = _port_numbers(dev_b)
+        if ports_a != ports_b:
+            fields.append({"field": "ports",
+                           "from": sorted(ports_a),
+                           "to": sorted(ports_b)})
         if fields:
             entry = brief(dev_b)
             entry["changes"] = fields
@@ -1491,6 +1556,13 @@ def device_detail(conn, device_id):
     if row is None:
         return None
     device = dict(row)
+    ports_row = conn.execute(
+        "SELECT open_ports FROM device_ports WHERE device_id = ?",
+        (device_id,),
+    ).fetchone()
+    device["open_ports"] = _parse_open_ports(
+        ports_row["open_ports"] if ports_row else None
+    )
 
     history_rows = conn.execute(
         """
@@ -1520,6 +1592,10 @@ def device_detail(conn, device_id):
             latest_raw = parsed
         elif index == 1:
             previous_raw = parsed
+        # Порты по сканам (ступень 1 дашборда): история карточки показывает,
+        # какие порты были у устройства на каждом скане.
+        ports = parsed.get("open_ports")
+        item["ports"] = ports if isinstance(ports, list) else []
         history.append(item)
 
     # Изменения — между двумя последними сканами, в которых было устройство.

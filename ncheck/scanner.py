@@ -220,6 +220,7 @@ def _build_snapshot_ipv6(network, known_devices, timestamp,
         "online_count":  len(online_devices),
         "offline_count": len(offline_devices),
         "passive_count": len(online_devices),
+        "ports_scanned": bool(enable_ports and HAS_NMAP),
         # IPv6: число адресов префикса не имеет смысла (/64 — 1.8·10^19);
         # отчёты показывают «не оценивается».
         "total_hosts":   None,
@@ -544,6 +545,7 @@ def build_snapshot(subnet, known_devices, enrich_mode=None,
         "online_count":  len(online_devices),
         "offline_count": len(offline_devices),
         "passive_count": passive_count,
+        "ports_scanned": bool(enable_ports and HAS_NMAP),
         "total_hosts":   len(list(network.hosts())),
     }
     logger.info("phase=scan duration=%.2f online=%d offline=%d hosts=%d",
