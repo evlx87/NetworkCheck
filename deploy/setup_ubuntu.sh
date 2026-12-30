@@ -15,6 +15,8 @@
 #                     агентов из сети; 127.0.0.1 — только локально)
 #   --interval N      период фонового сетевого скана, секунд (по умолчанию 600)
 #   --no-auto-scan    не запускать фоновый сетевой скан вместе с сервером
+#   --no-dashboard    не разворачивать веб-дашборд: только API (страница «/»
+#                     отвечает 404, работают /api/*)
 #   --force           перезаписать существующий /etc/ncheck/config.toml
 #   --keep-network    не требовать аргумент сети: взять scan.subnet из
 #                     существующего /etc/ncheck/config.toml (удобно для
@@ -51,6 +53,7 @@ PORT=8080
 HOST=0.0.0.0
 INTERVAL=600
 AUTO_SCAN=true
+NO_DASHBOARD=false
 FORCE=false
 KEEP_NETWORK=false
 NETWORK=""
@@ -76,6 +79,8 @@ usage() {
   --host ADDR       адрес интерфейса (по умолчанию 0.0.0.0; 127.0.0.1 — только локально)
   --interval N      период фонового сетевого скана, секунд (по умолчанию 600)
   --no-auto-scan    не запускать фоновый сетевой скан вместе с сервером
+  --no-dashboard    не разворачивать веб-дашборд: только API (страница «/»
+                    отвечает 404, работают /api/*)
   --force           перезаписать существующий /etc/ncheck/config.toml
   --keep-network    аргумент сети не требуется: взять scan.subnet из
                     существующего /etc/ncheck/config.toml
@@ -94,6 +99,7 @@ while [ $# -gt 0 ]; do
         --host)       HOST="${2:?--host требует значение}"; shift 2 ;;
         --interval)   INTERVAL="${2:?--interval требует значение}"; shift 2 ;;
         --no-auto-scan) AUTO_SCAN=false; shift ;;
+        --no-dashboard) NO_DASHBOARD=true; shift ;;
         --force)      FORCE=true; shift ;;
         --keep-network) KEEP_NETWORK=true; shift ;;
         -h|--help)    usage; exit 0 ;;
@@ -224,6 +230,7 @@ log "Виртуальное окружение и установка пакет�
 if [ -f "$CONFIG_FILE" ] && [ "$FORCE" != true ]; then
     warn "$CONFIG_FILE уже существует — оставляю без изменений (перезапись: --force)."
 else
+    if [ "$NO_DASHBOARD" = true ]; then DASHBOARD_TOML=false; else DASHBOARD_TOML=true; fi
     log "Генерация $CONFIG_FILE (сеть: $SUBNET)..."
     cat > "$CONFIG_FILE" <<EOF
 # Конфигурация NetworkCheck — создана deploy/setup_ubuntu.sh
@@ -241,6 +248,7 @@ host = "${HOST}"
 port = ${PORT}
 auto_scan = ${AUTO_SCAN}
 scan_interval_seconds = ${INTERVAL}
+dashboard_enabled = ${DASHBOARD_TOML}
 EOF
     chmod 644 "$CONFIG_FILE"
 fi
@@ -253,6 +261,12 @@ case "$HOST" in
     127.0.0.1|localhost|::1) SERVE_REMOTE_FLAG="" ;;
     *) SERVE_REMOTE_FLAG="--allow-remote" ;;
 esac
+# --no-dashboard дублируем флагом: действует даже при уже существующем
+# config.toml (он перезаписывается только с --force).
+SERVE_FLAGS="$SERVE_REMOTE_FLAG"
+if [ "$NO_DASHBOARD" = true ]; then
+    SERVE_FLAGS="${SERVE_FLAGS:+${SERVE_FLAGS} }--no-dashboard"
+fi
 
 log "Установка systemd-сервиса ${SERVICE_NAME}..."
 cat > "$UNIT_FILE" <<EOF
@@ -267,7 +281,7 @@ User=${SERVICE_USER}
 Group=${SERVICE_USER}
 WorkingDirectory=${DATA_DIR}
 Environment=NCHECK_CONFIG=${CONFIG_FILE}
-ExecStart=${INSTALL_DIR}/.venv/bin/ncheck-server serve ${SERVE_REMOTE_FLAG}
+ExecStart=${INSTALL_DIR}/.venv/bin/ncheck-server serve ${SERVE_FLAGS}
 Restart=on-failure
 RestartSec=5
 # Raw-сокеты нужны для ARP-сканирования и nmap -sS
@@ -298,11 +312,16 @@ fi
 SERVER_IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
 [ -n "$SERVER_IP" ] || SERVER_IP="<IP-адрес-сервера>"
 
+if [ "$NO_DASHBOARD" = true ]; then
+    ENDPOINT_LINE="  API (без дашборда):   http://${SERVER_IP}:${PORT}/api/health"
+else
+    ENDPOINT_LINE="  Дашборд и API:       http://${SERVER_IP}:${PORT}/"
+fi
 echo
 log "Развёртывание завершено. Сеть: ${SUBNET}"
 cat <<EOF
 
-  Дашборд и API:   http://${SERVER_IP}:${PORT}/
+${ENDPOINT_LINE}
   Статус сервиса:  ${SERVICE_STATE}
   Логи:            journalctl -u ${SERVICE_NAME} -f
   Конфигурация:    ${CONFIG_FILE}

@@ -137,6 +137,12 @@ def build_parser():
              "этого флага сервер откажется стартовать на внешнем адресе — "
              "приватность по умолчанию.",
     )
+    serve.add_argument(
+        "--no-dashboard", action="store_true",
+        help="Не запускать веб-дашборд: только API (страница «/» отвечает "
+             "404). То же самое даёт server.dashboard_enabled = false "
+             "в конфигурации.",
+    )
 
     scheduler = sub.add_parser(
         "scheduler",
@@ -528,10 +534,15 @@ def main(argv=None):
         from ncheck.server import notifications
         for problem in notifications.validate_config():
             logger.warning("Конфигурация уведомлений: %s", problem)
+        include_dashboard = (
+            not args.no_dashboard
+            and bool(settings.get("server.dashboard_enabled"))
+        )
         app = create_app(
             db_path=settings.get("storage.database"),
             stale_after_seconds=settings.get("server.agent_stale_after_seconds"),
             history_limit=settings.get("server.report_history_limit"),
+            include_dashboard=include_dashboard,
         )
         scheduler = None
         if settings.get("server.auto_scan") and not args.no_scheduler:
@@ -549,7 +560,11 @@ def main(argv=None):
 
         scheme = "https" if args.cert else "http"
         print(f"[*] NetworkCheck {__version__}")
-        print(f"[*] Дашборд и API: {scheme}://{args.host}:{args.port}/")
+        if include_dashboard:
+            print(f"[*] Дашборд и API: {scheme}://{args.host}:{args.port}/")
+        else:
+            print(f"[*] API (веб-дашборд отключён): "
+                  f"{scheme}://{args.host}:{args.port}/api/health")
         print(f"[*] SQLite: {settings.get('storage.database')}")
         if scheduler is not None:
             print("[*] Фоновый скан каждые "

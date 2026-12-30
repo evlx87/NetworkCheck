@@ -23,6 +23,8 @@ services:
       NCHECK_DB: /data/ncheck.db
       # Требовать API-ключ для /api/* (этап 4.1); false — открытая модель.
       NCHECK_SERVER_AUTH_REQUIRED: "true"
+      # Режим «только API» без веб-дашборда (страница «/» → 404):
+      # NCHECK_SERVER_DASHBOARD: "false"
     cap_add:
       - NET_RAW
 

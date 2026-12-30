@@ -494,6 +494,11 @@ auto_scan = true
 # --enable-ports. Переменная окружения:
 # NCHECK_SERVER_AUTO_SCAN_PORTS.
 auto_scan_ports = false
+# Включать ли веб-дашборд («/») вместе с API.
+# false — режим «только API»: страница дашборда не отдаётся
+# (404), работают только /api/*. Переменная окружения:
+# NCHECK_SERVER_DASHBOARD; флаг команды serve --no-dashboard.
+dashboard_enabled = true
 # Сколько последних отчётов агента хранить в agent_reports.
 report_history_limit = 100
 # Требовать ли API-ключ (RBAC) для чтения /api/* (этап 4.1).
