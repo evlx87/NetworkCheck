@@ -1,6 +1,6 @@
 # Справочник команд строк NetworkCheck
 
-Полный справочник CLI **NetworkCheck 2.2.0**: три точки входа, объявленные в `pyproject.toml` (`[project.scripts]`), и их опции. Значения по умолчанию взяты из кода (`argparse`-определений и `settings.DEFAULT_CONFIG`), а не из README.
+Полный справочник CLI **NetworkCheck 2.2.1**: три точки входа, объявленные в `pyproject.toml` (`[project.scripts]`), и их опции. Значения по умолчанию взяты из кода (`argparse`-определений и `settings.DEFAULT_CONFIG`), а не из README.
 
 | Команда | Модуль | Эквивалент без установки скриптов |
 |---|---|---|

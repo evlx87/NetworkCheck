@@ -39,7 +39,7 @@
 Excel/JSON/HTML, центральный сервер с веб-дашбордом и API (RBAC, аудит,
 rate limiting), агенты сбора инвентаря, уведомления webhook/SMTP/Telegram.
 
-- Версия: **2.2.0** (`ncheck/__init__.py`).
+- Версия: **2.2.1** (`ncheck/__init__.py`).
 - Тесты: **1128** (pytest + coverage), покрытие `ncheck/` — **100%**.
 - Основные среды: Linux и WSL2 (mirrored networking); активный скан требует root.
 - Приватность по умолчанию: дашборд и API слушают только `127.0.0.1`; внешний адрес требует явного `--allow-remote` (см. [Безопасность](security.md)).
