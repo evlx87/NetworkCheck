@@ -6,6 +6,25 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Клиент-администратор: автономный .exe для Windows (релиз)**:
+  job `windows-admin-gui` в release-Workflow — PyInstaller onedir
+  (`--windowed`, GUI без консоли) из собранного колеса:
+  `ncheck-admin-gui.exe` + `_internal/`, Python и PySide6 на целевой
+  машине не нужны. При наличии Inno Setup дополнительно собирается
+  инсталлятор `ncheck-admin-gui-setup-<версия>.exe` (Program Files,
+  ярлык в меню Пуск и на рабочем столе, запуск после установки);
+  артефакты (`*.zip`, `setup.exe`) публикуются в GitHub Release наряду
+  с агентом. Скрипты: `deploy/windows/build_admin_gui.py` (по образцу
+  `build_agent.py`), точка входа `deploy/windows/admin_gui_entry.py`,
+  шаблон инсталлятора `deploy/windows/installer/networkcheck-admin-gui.iss`.
+  `ncheck-admin-gui --version` — новая команда (работает и без Qt);
+  release-workflow можно запускать вручную (`workflow_dispatch`) для
+  проверки пайплайна на ветке — GitHub Release публикуется только
+  по тегам `v*`. Тесты: контракт `--version`, компиляция deploy-скриптов,
+  шаблоны инсталлятора.
+
 ### Changed
 
 - **Документация актуализирована после закрытия плана v2.2.x**:
