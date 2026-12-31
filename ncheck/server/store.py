@@ -321,6 +321,11 @@ def _token_hash(token):
 
 
 # Пункт 4.5 плана развития: безопасные права на файлы БД.
+# Платформенная ветка — через flag модуля: глобальный os.name патчить
+# нельзя (pathlib выбирает класс пути по нему, и monkeypatch os.name
+# ломает pathlib/machinery pytest во всём процессе). В тестах flag
+# подменяется точечно: monkeypatch.setattr(store, "_IS_POSIX", ...).
+_IS_POSIX = os.name != "nt"
 _DB_FILE_MODE = 0o600   # файл БД — чтение/запись только владельцем
 _DB_DIR_MODE = 0o700    # каталог БД — доступ только владельцу
 
@@ -365,7 +370,7 @@ def ensure_db_file_permissions(db_path=None):
     Возвращает True, если файл найден и права обрабатывались.
     """
     path = db.get_db_path(db_path)
-    if os.name == "nt":
+    if not _IS_POSIX:
         logger.info(
             "Права файла БД на Windows не выставляются автоматически: "
             "ограничьте доступ к %s (ACL только для текущего "
@@ -381,7 +386,7 @@ def ensure_db_file_permissions(db_path=None):
 
 def _chmod_db_dir_best_effort(directory):
     """0700 на каталог БД, только если он создан этим запуском."""
-    if os.name == "nt":
+    if not _IS_POSIX:
         return
     try:
         os.chmod(directory, _DB_DIR_MODE)

@@ -2,11 +2,13 @@
 # -*- coding: utf-8 -*-
 """Тесты прав на файл БД при старте сервера (пункт 4.5 плана развития).
 
-POSIX-логика эмулируется подменой ``os.name`` и записью вызовов
-``os.chmod`` через monkeypatch (стиль tests/test_cov_discovery_scanner.py
-и tests/test_cli_ext.py): основные тесты детерминированы и на Linux,
-и на Windows-ранере. Единственный тест с реальным chmod 0600
-пропускается на Windows (skipif).
+Платформенная ветка управляется flag'ом модуля ``store._IS_POSIX``:
+глобальный ``os.name`` патчить нельзя — pathlib выбирает класс пути
+(PosixPath/WindowsPath) по нему, и monkeypatch ``os.name`` ломает
+pathlib и machinery pytest во всём процессе (INTERNALERROR на Linux,
+NotImplementedError на Windows). Вызовы ``os.chmod`` записываются
+через monkeypatch — pathlib их не использует. Единственный тест с
+реальным chmod 0600 пропускается на Windows (skipif).
 """
 
 import logging
@@ -31,8 +33,8 @@ class _ChmodRecorder:
 
 
 def _patch_posix(monkeypatch):
-    """Эмулирует POSIX-окружение: os.name == "posix" + записи chmod."""
-    monkeypatch.setattr(os, "name", "posix")
+    """Эмулирует POSIX-ветку: store._IS_POSIX = True + записи chmod."""
+    monkeypatch.setattr(store, "_IS_POSIX", True)
     recorder = _ChmodRecorder()
     monkeypatch.setattr(os, "chmod", recorder)
     return recorder
@@ -90,7 +92,7 @@ def test_posix_chmod_error_logged_not_raised(tmp_path, monkeypatch, caplog):
     db_file = tmp_path / "ncheck.db"
     db_file.write_bytes(b"")
     os.chmod(str(db_file), 0o644)
-    monkeypatch.setattr(os, "name", "posix")
+    monkeypatch.setattr(store, "_IS_POSIX", True)
 
     def _boom(path, mode):
         raise OSError("эмуляция ошибки chmod")
@@ -106,10 +108,10 @@ def test_posix_chmod_error_logged_not_raised(tmp_path, monkeypatch, caplog):
 # ---------- ensure_db_file_permissions: Windows ----------
 
 def test_nt_logs_recommendation_without_chmod(tmp_path, monkeypatch, caplog):
-    """os.name == "nt" → только info-рекомендация, без chmod (пункт 4.5)."""
+    """_IS_POSIX = False → только info-рекомендация, без chmod (п. 4.5)."""
     db_file = tmp_path / "ncheck.db"
     db_file.write_bytes(b"")
-    monkeypatch.setattr(os, "name", "nt")
+    monkeypatch.setattr(store, "_IS_POSIX", False)
     recorder = _ChmodRecorder()
     monkeypatch.setattr(os, "chmod", recorder)
 
