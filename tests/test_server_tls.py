@@ -215,8 +215,10 @@ def _start_tls_server(server_ctx):
     return result, thread
 
 
-def _connect_client(certs, port, with_client_cert):
+def _connect_client(certs, port, with_client_cert, max_version=None):
     ctx = ssl.create_default_context(cafile=certs["ca_cert"])
+    if max_version is not None:
+        ctx.maximum_version = max_version
     if with_client_cert:
         ctx.load_cert_chain(certs["client_cert"], certs["client_key"])
     raw = socket.create_connection(("127.0.0.1", port), timeout=15)
@@ -249,10 +251,19 @@ def test_mtls_handshake_rejects_client_without_cert(certs):
         certs["server_cert"], certs["server_key"],
         client_ca_file=certs["ca_cert"], require_client_cert=True,
     )
+    # TLS 1.2 на обеих сторонах: сервер проверяет клиентский сертификат
+    # до отправки своих Finished и при отказе шлёт фатальный alert —
+    # клиентский wrap_socket reliably бросает OSError. При TLS 1.3 клиент
+    # может считать рукопожатие завершённым, а alert всплывает только на
+    # первом чтении/записи — поведение зависит от таймингов платформы
+    # (Windows CI: DID NOT RAISE). Смысл проверки не меняется: сервер с
+    # CERT_REQUIRED по-прежнему отклоняет клиента без сертификата.
+    server_ctx.maximum_version = ssl.TLSVersion.TLSv1_2
     result, thread = _start_tls_server(server_ctx)
 
     with pytest.raises(OSError):
-        _connect_client(certs, result["port"], with_client_cert=False)
+        _connect_client(certs, result["port"], with_client_cert=False,
+                        max_version=ssl.TLSVersion.TLSv1_2)
 
     thread.join(timeout=15)
     assert result.get("handshake") is not True
