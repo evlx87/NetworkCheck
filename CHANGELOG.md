@@ -107,6 +107,19 @@
   начала и подмену `prev_hash` (exit code 1 при нарушениях);
   retention-очистка (`prune_audit`) перякоривает цепочку;
   `tests/test_audit_chain.py`.
+- **Жизненный цикл активов (направление 5, п. 5.4)**: миграция
+  клиентской схемы v7 добавляет в `assets` цену закупки
+  (`purchase_price`, REAL), окончание гарантии (`warranty_until`)
+  и причину списания (`decommission_reason`); дата закупки
+  (`purchase_date`) и дата списания (`writeoff_date`) уже были в
+  схеме и не дублируются. Поля валидируются при редактировании
+  (`ncheck assets edit`): даты — ISO `YYYY-MM-DD`, цена закупки —
+  конечное неотрицательное число; при ошибке команда завершается
+  с кодом 1. Инвентаризационный отчёт «куплено/списано за период»
+  с включительными границами периода: `GET /api/assets/inventory`
+  (контракт `{items,total,limit,offset}`, роль viewer) и команда
+  `ncheck assets inventory --kind purchased|decommissioned
+  --from --to`. Покрытие: `tests/test_asset_lifecycle.py`.
 - **Индикатор полноты карточки устройств (направление 2, п. 2.7)**:
   модуль `ncheck/completeness.py` — 12 полей карточки с источником
   заполнения (сканер/агент/вручную); `completeness` (X из 12, пробелы

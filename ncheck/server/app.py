@@ -14,7 +14,14 @@ from urllib.parse import urlparse
 
 from flask import Flask, Response, g, jsonify, request, send_file
 
-from ncheck import __version__, db, freeips, metrics, reports
+from ncheck import (
+    __version__,
+    assets as assets_mod,
+    db,
+    freeips,
+    metrics,
+    reports,
+)
 from ncheck.agent_schema import ReportValidationError
 from ncheck import settings
 from ncheck.server import auth, notifications, store
@@ -730,6 +737,40 @@ def create_app(db_path=None, stale_after_seconds=None,
             return jsonify(store.enrichment_gaps(
                 conn, status=request.args.get("status") or None
             ))
+        finally:
+            conn.close()
+
+    @app.get("/api/assets/inventory")
+    def assets_inventory():
+        """Инвентаризационный отчёт (пункт 5.4 плана развития):
+        активы, купленные или списанные за период.
+
+        Параметры: kind=purchased|decommissioned, from/to — ISO-даты
+        (границы периода включительно), limit/offset — пагинация.
+        Контракт ответа: {items, total, limit, offset}.
+        """
+        conn = connect()
+        try:
+            try:
+                limit, offset = store.clamp_page_limit(
+                    request.args.get("limit") or store.DEFAULT_PAGE_LIMIT,
+                    request.args.get("offset") or 0,
+                )
+            except ValueError as exc:
+                return _error(str(exc), 400)
+            try:
+                items, total = assets_mod.inventory_report(
+                    conn,
+                    kind=request.args.get("kind") or "purchased",
+                    date_from=request.args.get("from"),
+                    date_to=request.args.get("to"),
+                    limit=limit,
+                    offset=offset,
+                )
+            except ValueError as exc:
+                return _error(str(exc), 400)
+            return jsonify({"items": items, "total": total,
+                            "limit": limit, "offset": offset})
         finally:
             conn.close()
 
