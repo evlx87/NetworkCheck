@@ -17,6 +17,11 @@ import time
 from datetime import timedelta
 
 from ncheck import __version__, db
+from ncheck.completeness import (
+    completeness_from_row,
+    device_completeness,
+    network_gaps,
+)
 from ncheck.agent_schema import (
     REPORT_INTERVAL_MAX_SECONDS,
     REPORT_INTERVAL_MIN_SECONDS,
@@ -1443,6 +1448,34 @@ _DEVICE_COLUMNS = (
 
 _DEVICE_FROM = "FROM devices d LEFT JOIN assets a ON a.device_id = d.id"
 
+# Флаги обогащения для индикатора полноты (пункт 2.7): есть ли у
+# устройства SSH host keys, TLS-сертификат и инвентарь агента
+# (agents.latest_inventory_json — пустой '{}' означает «нет данных»).
+# Таблица ``agents`` существует только в серверной схеме; в клиентских
+# БД (CLI-скан без сервера) флаг инвентаря агента честно равен 0.
+def _enrich_flags_sql(conn):
+    flags = (
+        ", EXISTS (SELECT 1 FROM device_ssh_keys sk"
+        " WHERE sk.device_id = d.id) AS has_ssh_keys"
+        ", EXISTS (SELECT 1 FROM device_certificates dc"
+        " WHERE dc.device_id = d.id) AS has_certificate"
+    )
+    has_agents = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table'"
+        " AND name = 'agents'"
+    ).fetchone()
+    if has_agents:
+        flags += (
+            ", EXISTS (SELECT 1 FROM agents ag"
+            " WHERE ag.device_id = d.id"
+            " AND ag.latest_inventory_json IS NOT NULL"
+            " AND ag.latest_inventory_json NOT IN ('', '{}', 'null'))"
+            " AS has_agent_inventory"
+        )
+    else:
+        flags += ", 0 AS has_agent_inventory"
+    return flags
+
 # Колонки текстового поиска q. SQLite LOWER/LIKE регистронезависимы для ASCII;
 # для не-ASCII регистра точное совпадение подстрок всё равно работает.
 _DEVICE_Q_COLUMNS = (
@@ -1642,7 +1675,7 @@ def query_devices(conn, status=None, q=None, sort=None,
     total = conn.execute(
         f"SELECT COUNT(*) AS n {from_sql}{where_sql}", params
     ).fetchone()["n"]
-    columns = _DEVICE_COLUMNS + (
+    columns = _DEVICE_COLUMNS + _enrich_flags_sql(conn) + (
         ", dp.open_ports,"
         " CASE WHEN av.av_scans > 0"
         " THEN ROUND(100.0 * av.av_online / av.av_scans, 1)"
@@ -1675,8 +1708,45 @@ def query_devices(conn, status=None, q=None, sort=None,
         item = dict(row)
         item["open_ports"] = _parse_open_ports(item.pop("open_ports", None))
         item["ports_count"] = len(item["open_ports"])
+        # Индикатор полноты карточки (пункт 2.7): X из 12 полей
+        # заполнено и чем — сканером, агентом или вручную.
+        item["completeness"] = device_completeness(
+            completeness_from_row(item)
+        )
         items.append(item)
     return items, int(total)
+
+
+def enrichment_gaps(conn, status=None):
+    """Отчёт «пробелы обогащения» по сети (пункт 2.7).
+
+    Заполненность каждого поля карточки (с источником: сканер/агент/
+    вручную) и устройства с наименьшей полнотой. ``status`` фильтрует
+    реестр (например, только online-устройства).
+    """
+    conditions = []
+    params = []
+    if status:
+        conditions.append("d.status = ?")
+        params.append(str(status))
+    where_sql = " WHERE " + " AND ".join(conditions) if conditions else ""
+    flags_sql = _enrich_flags_sql(conn)
+    rows = conn.execute(
+        f"SELECT {_DEVICE_COLUMNS}{flags_sql}, dp.open_ports"
+        f" {_DEVICE_FROM} LEFT JOIN device_ports dp"
+        " ON dp.device_id = d.id"
+        f"{where_sql}",
+        params,
+    ).fetchall()
+    devices = []
+    for row in rows:
+        item = dict(row)
+        item["open_ports"] = _parse_open_ports(item.pop("open_ports", None))
+        item["completeness"] = device_completeness(
+            completeness_from_row(item)
+        )
+        devices.append(item)
+    return network_gaps(devices)
 
 
 def query_agents(conn, status=None, limit=DEFAULT_PAGE_LIMIT, offset=0,
@@ -2141,6 +2211,21 @@ _DEVICE_CHANGE_FIELDS = (
 )
 
 
+def _has_agent_inventory(conn, device_id):
+    """Есть ли у устройства инвентарь от агента (пункт 2.7).
+
+    Пустой ``latest_inventory_json`` (``''``/``'{}'``/``'null'``)
+    означает «агент ещё не отчитался» и полнотой не считается.
+    """
+    row = conn.execute(
+        "SELECT 1 FROM agents WHERE device_id = ?"
+        " AND latest_inventory_json IS NOT NULL"
+        " AND latest_inventory_json NOT IN ('', '{}', 'null') LIMIT 1",
+        (int(device_id),),
+    ).fetchone()
+    return row is not None
+
+
 def device_detail(conn, device_id):
     """Карточка устройства: текущие данные, история сканов, изменения
     между двумя последними сканами, метрика доступности, TLS-сертификаты
@@ -2235,7 +2320,20 @@ def device_detail(conn, device_id):
     # устройства на SSH-портах.
     ssh_keys = db.query_device_ssh_keys(conn, device_id=device_id)
 
+    # Индикатор полноты карточки (пункт 2.7): X из 12 полей заполнено;
+    # SSH-ключи и сертификат уже загружены выше, инвентарь агента —
+    # отдельный EXISTS-запрос.
+    completeness = device_completeness(
+        completeness_from_row({
+            **device,
+            "has_ssh_keys": bool(ssh_keys),
+            "has_certificate": bool(certificates),
+            "has_agent_inventory": _has_agent_inventory(conn, device_id),
+        })
+    )
+
     return {
+        "completeness": completeness,
         "device": device,
         "history": history,
         "appearances": int(appearances),

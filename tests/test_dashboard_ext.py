@@ -282,7 +282,7 @@ def test_dashboard_tokens_tab_removed():
     assert "renderTokens" not in text
     # Порядок вкладок в switchTab зафиксирован явно и без tokens.
     assert ("['devices', 'scans', 'events', 'agents', "
-            "'notifications', 'reports', 'freeips', 'stats', 'audit']") in \
+            "'notifications', 'reports', 'freeips', 'enrichment', 'stats', 'audit']") in \
         text
     static_part = text.split("function initStaticMode")[1]
     assert '[data-tab="tokens"]' not in static_part
@@ -361,4 +361,4 @@ def test_dashboard_freeips_tab():
     assert text.count('data-export="free-ips"') == 3
     # Порядок вкладок в switchTab зафиксирован явно.
     assert ("['devices', 'scans', 'events', 'agents', "
-            "'notifications', 'reports', 'freeips', 'stats', 'audit']") in text
+            "'notifications', 'reports', 'freeips', 'enrichment', 'stats', 'audit']") in text
