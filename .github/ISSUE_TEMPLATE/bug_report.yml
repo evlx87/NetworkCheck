@@ -39,7 +39,7 @@ body:
     attributes:
       label: "Версия NetworkCheck"
       description: "Вывод команды `ncheck --version`."
-      placeholder: "2.3.0"
+      placeholder: "2.3.1"
     validations:
       required: true
   - type: dropdown

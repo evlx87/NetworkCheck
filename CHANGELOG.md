@@ -6,6 +6,19 @@
 
 ## [Unreleased]
 
+## [2.3.1] - 2026-12-31
+
+### Fixed
+
+- **Клиент-администратор: ImportError `QSettings` при запуске** (найден
+  при установке v2.3.0 на Windows): `QSettings` импортировался из
+  `PySide6.QtWidgets`, а в PySide6 он живёт в `QtCore` — упакованный
+  exe падал на старте (`qt_app.py`). Импорт исправлен; добавлены
+  регрессионный тест `test_qt_app_imports_qsettings_from_qtcore`
+  (статическая проверка AST, срабатывает без PySide6) и шаг
+  `Import check qt_app` в release-workflow (реальный импорт с
+  установленным PySide6).
+
 ## [2.3.0] - 2026-12-31
 
 ### Added

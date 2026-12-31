@@ -121,6 +121,12 @@ jobs:
           python -m pip install --no-deps "$WHEEL"
           python -m pip install -r agent-reqs.txt
 
+      - name: Import check qt_app (реальный PySide6)
+        shell: bash
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -c "import ncheck.admin_gui.qt_app; print('qt_app import OK')"
+
       - name: Ensure Inno Setup (для setup.exe)
         shell: bash
         run: |

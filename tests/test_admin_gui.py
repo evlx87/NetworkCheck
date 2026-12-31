@@ -404,6 +404,29 @@ def test_gui_modules_compile(filename):
     py_compile.compile(str(GUI_DIR / filename), doraise=True)
 
 
+def test_qt_app_imports_qsettings_from_qtcore():
+    # Регрессия релиза 2.3.0: QSettings импортировали из QtWidgets, а в
+    # PySide6 он живёт в QtCore — упакованный exe падал на импорте
+    # (CI не ставит PySide6, py_compile это не ловит). Проверяем статически.
+    import ast
+
+    tree = ast.parse((GUI_DIR / "qt_app.py").read_text(encoding="utf-8"))
+    imported = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module:
+            if node.module.startswith("PySide6."):
+                for alias in node.names:
+                    imported[alias.name] = node.module
+    assert imported.get("QSettings") == "PySide6.QtCore"
+    assert imported.get("QTimer") == "PySide6.QtCore"
+    # Ничего из QtCore не должно затесаться в импортах QtWidgets.
+    qtcore_only = {"QSettings", "QTimer", "QObject", "QSize", "QPoint"}
+    qtwidgets_names = {
+        name for name, mod in imported.items() if mod == "PySide6.QtWidgets"
+    }
+    assert not (qtcore_only & qtwidgets_names)
+
+
 def test_resolve_connection_priority_and_blanks(monkeypatch):
     monkeypatch.setenv("NCHECK_SERVER_URL", "http://env-host:8080")
     monkeypatch.setenv("NCHECK_ADMIN_KEY", "env_key")

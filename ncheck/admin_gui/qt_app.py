@@ -20,7 +20,7 @@ API-ключи (выпуск/отзыв), сборки (загрузка по HT
 import logging
 import sys
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QSettings, QTimer
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -35,7 +35,6 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QPushButton,
-    QSettings,
     QTabWidget,
     QTableWidget,
     QTableWidgetItem,
