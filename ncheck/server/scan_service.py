@@ -6,7 +6,8 @@ import logging
 import time
 from pathlib import Path
 
-from ncheck import metrics, settings
+from ncheck import db, metrics, settings
+from ncheck import topology as topology_mod
 from ncheck.db import (
     load_known_devices_from_db,
     load_previous_snapshot_from_db,
@@ -126,6 +127,38 @@ def _run_network_scan(
         "Результаты скана сохранены: подсеть=%s, онлайн=%s, оффлайн=%s",
         subnet, snapshot.get("online_count"), snapshot.get("offline_count"),
     )
+
+    # Топология (пункт 5.3 плана развития): SNMP-опрос управляемых
+    # коммутаторов после скана. По умолчанию выключено
+    # (topology.enabled); ошибки опроса не роняют скан.
+    try:
+        if settings.get("topology.enabled"):
+            if not topology_mod.HAS_SNMPWALK:
+                logger.warning(
+                    "topology.enabled = true, но snmpwalk не найден —"
+                    " опрос коммутаторов пропущен"
+                )
+            else:
+                try:
+                    conn = db.get_connection(db_path)
+                    try:
+                        summary = topology_mod.poll_topology(conn)
+                    finally:
+                        conn.close()
+                    logger.info(
+                        "Топология: опрошено коммутаторов %d/%d, портов %d,"
+                        " привязок %d, изменений %d",
+                        summary["switches_polled"],
+                        len(summary["switches"]),
+                        summary["ports_total"], summary["bindings"],
+                        len(summary["changed"]),
+                    )
+                except Exception:
+                    logger.exception(
+                        "Не удалось опросить коммутаторы (топология)"
+                    )
+    except Exception:
+        logger.exception("Не удалось опросить коммутаторы (топология)")
 
     # Предупреждение об истечении API-ключей (пункт 4.4): события
     # API_KEY_EXPIRING фиксируются до доставки; дедупликация окна

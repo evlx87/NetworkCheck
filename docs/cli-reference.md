@@ -21,12 +21,13 @@
 ```text
 ncheck [параметры сканирования] [IP]
 ncheck db init | upgrade | status | migrate | fix-time
-ncheck assets list | show | edit | export
+ncheck assets list | show | edit | export | inventory
+ncheck topology poll | list | show
 ncheck free-ips [-s CIDR] [--reserved SPEC] [--json FILE]
 ncheck migrate ...        # сокращение до `ncheck db migrate ...`
 ```
 
-Подкоманды `db` и `assets` реализованы в `ncheck/admin_cli.py` и передаются ему из `ncheck/cli.py`; `ncheck migrate ...` — просто алиас для `ncheck db migrate ...`.
+Подкоманды `db`, `assets` и `topology` реализованы в `ncheck/admin_cli.py` и передаются ему из `ncheck/cli.py`; `ncheck migrate ...` — просто алиас для `ncheck db migrate ...`.
 
 ### Параметры сканирования и отчётов
 
@@ -92,6 +93,8 @@ ncheck migrate ...        # сокращение до `ncheck db migrate ...`
 |---|---|
 | `--inventory-number` | `inventory_number` |
 | `--location` | `location` |
+| `--building` | `building` |
+| `--rack` | `rack` |
 | `--room` | `room` |
 | `--department` | `department` |
 | `--responsible` | `responsible_person` |
@@ -105,6 +108,25 @@ ncheck migrate ...        # сокращение до `ncheck db migrate ...`
 | `--notes` | `notes` |
 
 Поля жизненного цикла (пункт 5.4) валидируются при редактировании: даты — ISO `YYYY-MM-DD`, цена закупки — конечное неотрицательное число; пустое значение очищает поле. При ошибке команда завершается с кодом 1.
+
+---
+
+### `ncheck topology` — топология сети (пункт 5.3)
+
+SNMP-опрос управляемых коммутаторов через системные `snmpwalk`/`snmpget`
+(тот же стек, что и SNMP-фаза скана; требует установленного net-snmp):
+ifTable (ifDescr/ifName/ifAlias) + FDB-таблица моста (BRIDGE-MIB) →
+сопоставление MAC-адресов коммутатора с реестром устройств → привязки
+«устройство ↔ коммутатор/порт». Конфигурация — секция `[topology]`.
+
+| Команда | Параметры | Описание |
+|---|---|---|
+| `topology poll` | `--switch IP` (можно несколько); `--format {table,json}` | Опросить коммутаторы (по умолчанию — `topology.switches`): сохранить порты (`switch_ports`) и привязки (`device_uplinks`); смена привязки фиксируется событием `UPLINK_CHANGED` |
+| `topology list` | `--switch IP` — фильтр по коммутатору; `--format {table,json}` | Список привязок устройств к портам коммутаторов |
+| `topology show <target>` | `target` — ID, IP, MAC или имя устройства | Привязка устройства к порту коммутатора (JSON) |
+
+Ручной запуск не зависит от `topology.enabled`: этот флаг включает
+только автоматический опрос после серверного скана (serve/scheduler).
 
 ---
 

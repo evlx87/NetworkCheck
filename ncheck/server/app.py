@@ -22,6 +22,7 @@ from ncheck import (
     metrics,
     reports,
     retention,
+    topology as topology_mod,
 )
 from ncheck.agent_schema import ReportValidationError
 from ncheck import settings
@@ -826,6 +827,56 @@ def create_app(db_path=None, stale_after_seconds=None,
                 )
             except ValueError as exc:
                 return _error(str(exc), 400)
+            return jsonify({"items": items, "total": total,
+                            "limit": limit, "offset": offset})
+        finally:
+            conn.close()
+
+    @app.get("/api/topology/switches")
+    def topology_switches():
+        """Список управляемых коммутаторов (пункт 5.3 плана развития).
+
+        Контракт ответа: {items, total, limit, offset}.
+        """
+        conn = connect()
+        try:
+            try:
+                limit, offset = store.clamp_page_limit(
+                    request.args.get("limit") or store.DEFAULT_PAGE_LIMIT,
+                    request.args.get("offset") or 0,
+                )
+            except ValueError as exc:
+                return _error(str(exc), 400)
+            items, total = topology_mod.list_switches(
+                conn, limit=limit, offset=offset,
+            )
+            return jsonify({"items": items, "total": total,
+                            "limit": limit, "offset": offset})
+        finally:
+            conn.close()
+
+    @app.get("/api/topology/uplinks")
+    def topology_uplinks():
+        """Привязки устройств к портам коммутаторов (пункт 5.3).
+
+        Параметры: switch_ip — фильтр по коммутатору; limit/offset —
+        пагинация. Контракт ответа: {items, total, limit, offset}.
+        """
+        conn = connect()
+        try:
+            try:
+                limit, offset = store.clamp_page_limit(
+                    request.args.get("limit") or store.DEFAULT_PAGE_LIMIT,
+                    request.args.get("offset") or 0,
+                )
+            except ValueError as exc:
+                return _error(str(exc), 400)
+            items, total = topology_mod.list_uplinks(
+                conn,
+                switch_ip=request.args.get("switch_ip") or None,
+                limit=limit,
+                offset=offset,
+            )
             return jsonify({"items": items, "total": total,
                             "limit": limit, "offset": offset})
         finally:

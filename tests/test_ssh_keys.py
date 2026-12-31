@@ -317,7 +317,7 @@ class TestSshKeysSchema:
     def test_fresh_db_has_ssh_keys_table(self, tmp_db_path):
         applied = db.init_db(tmp_db_path)
         assert applied == list(range(1, db.SCHEMA_VERSION + 1))
-        assert db.SCHEMA_VERSION == 8
+        assert db.SCHEMA_VERSION == 9
         conn = db.get_connection(tmp_db_path)
         try:
             row = conn.execute(

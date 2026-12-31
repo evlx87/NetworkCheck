@@ -4,7 +4,8 @@
 NetworkCheck — активы.
 
 Актив — это организационная информация об устройстве:
-инвентарный номер, кабинет, ответственное лицо, категория, статус и т.д.
+инвентарный номер, расположение (здание/стойка/комната),
+ответственное лицо, категория, статус и т.д.
 """
 
 import logging
@@ -23,6 +24,8 @@ _IP_RE = re.compile(r"^\d{1,3}(\.\d{1,3}){3}\Z")
 ASSET_FIELDS = [
     "inventory_number",
     "location",
+    "building",
+    "rack",
     "room",
     "department",
     "responsible_person",
@@ -110,6 +113,8 @@ LIST_FIELDS = [
     "last_seen",
     "inventory_number",
     "location",
+    "building",
+    "rack",
     "room",
     "department",
     "responsible_person",
@@ -232,6 +237,8 @@ def get_asset(conn, device_id):
 
             a.inventory_number,
             a.location,
+            a.building,
+            a.rack,
             a.room,
             a.department,
             a.responsible_person,
@@ -347,6 +354,8 @@ def list_assets(
 
             a.inventory_number,
             a.location,
+            a.building,
+            a.rack,
             a.room,
             a.department,
             a.responsible_person,
@@ -378,9 +387,11 @@ def list_assets(
                 OR a.inventory_number LIKE ?
                 OR a.responsible_person LIKE ?
                 OR a.location LIKE ?
+                OR a.building LIKE ?
+                OR a.rack LIKE ?
             )
         """
-        params.extend([like] * 8)
+        params.extend([like] * 10)
 
     if status:
         sql += " AND d.status = ?"
@@ -437,6 +448,7 @@ _INVENTORY_DATE_COLUMN = {
 _INVENTORY_COLUMNS = (
     "d.id, d.current_ip AS ip, d.hostname, d.friendly_name,"
     " a.inventory_number, a.department, a.responsible_person,"
+    " a.building, a.rack,"
     " a.purchase_date, a.purchase_price, a.warranty_until,"
     " a.writeoff_date, a.decommission_reason"
 )

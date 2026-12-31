@@ -65,7 +65,7 @@ def test_fresh_db_has_device_ports_table(tmp_path):
     path = str(tmp_path / "ncheck.db")
     applied = db.init_db(path)
     assert applied == list(range(1, db.SCHEMA_VERSION + 1))
-    assert db.SCHEMA_VERSION == 8
+    assert db.SCHEMA_VERSION == 9
     conn = db.get_connection(path)
     try:
         row = conn.execute(

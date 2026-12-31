@@ -827,6 +827,8 @@ try {
   </div>
   <div class="dialog-body">
     <div id="device-details" class="details-grid"></div>
+    <h3 data-i18n="device.uplink_title">Привязка к коммутатору</h3>
+    <div id="device-uplink" class="dialog-list"></div>
     <h3 data-i18n="device.ports_title">Открытые порты</h3>
     <div id="device-ports" class="dialog-list"></div>
     <h3 data-i18n="device.changes_title">Изменения с прошлого скана</h3>
@@ -1234,6 +1236,15 @@ const I18N = {
     "device.inventory_number": "Инвентарный номер",
     "device.location": "Расположение",
     "device.responsible": "Ответственный",
+    "device.building": "Здание",
+    "device.rack": "Стойка",
+    "device.room": "Кабинет",
+    "device.uplink_title": "Привязка к коммутатору",
+    "device.uplink.empty": "Привязка к порту коммутатора не найдена. Опрос выполняется командой ncheck topology poll или автоматически после скана сервера (topology.enabled = true).",
+    "device.uplink.switch": "Коммутатор",
+    "device.uplink.port": "Порт",
+    "device.uplink.bound": "Привязано",
+    "device.uplink.updated": "Обновлено",
     "device.completeness": "Заполнено карточки",
     "device.gaps_prefix": " · пробелы: ",
     "device.load_failed": "Не удалось загрузить: ",
@@ -1643,6 +1654,15 @@ const I18N = {
     "device.inventory_number": "Inventory number",
     "device.location": "Location",
     "device.responsible": "Responsible person",
+    "device.building": "Building",
+    "device.rack": "Rack",
+    "device.room": "Room",
+    "device.uplink_title": "Switch port binding",
+    "device.uplink.empty": "No switch port binding found. Polling runs via ncheck topology poll or automatically after a server scan (topology.enabled = true).",
+    "device.uplink.switch": "Switch",
+    "device.uplink.port": "Port",
+    "device.uplink.bound": "Bound",
+    "device.uplink.updated": "Updated",
     "device.completeness": "Card completeness",
     "device.gaps_prefix": " · gaps: ",
     "device.load_failed": "Could not load: ",
@@ -2435,7 +2455,7 @@ function renderDevices() {
     tr.appendChild(td(el('div', 'mono', device.mac || '—')));
     tr.appendChild(td(el('div', '', formatTime(device.last_seen))));
     tr.appendChild(td(availabilityCell(device)));
-    const assetBits = [device.inventory_number, device.location, device.responsible_person].filter(Boolean);
+    const assetBits = [device.inventory_number, device.building, device.rack, device.location, device.responsible_person].filter(Boolean);
     tr.appendChild(td(el('div', assetBits.length ? '' : 'small', assetBits.length ? assetBits.join(' · ') : t('devices.asset_empty'))));
     const actionCell = el('td');
     const detailsButton = el('button', 'btn btn-link', t('common.details'));
@@ -3343,11 +3363,15 @@ async function openDeviceDialog(device) {
     [t('device.last_seen'), formatTime(device.last_seen)],
     [t('device.inventory_number'), device.inventory_number],
     [t('device.location'), device.location],
+    [t('device.building'), device.building],
+    [t('device.rack'), device.rack],
+    [t('device.room'), device.room],
     [t('device.responsible'), device.responsible_person],
   ];
   items.forEach((item) => details.appendChild(detail(item[0], item[1], item[2])));
 
   const portsBox = $('device-ports'); clear(portsBox);
+  const uplinkBox = $('device-uplink'); clear(uplinkBox);
   const availabilityBox = $('device-availability'); clear(availabilityBox);
   const changesBox = $('device-changes'); clear(changesBox);
   const changeLogBox = $('device-change-log'); clear(changeLogBox);
@@ -3356,11 +3380,12 @@ async function openDeviceDialog(device) {
 
   if (STATIC_MODE) {
     const note = t('device.static_note');
-    [portsBox, availabilityBox, changesBox, changeLogBox, historyBox, eventsBox].forEach((box) => box.appendChild(el('div', 'small', note)));
+    [uplinkBox, portsBox, availabilityBox, changesBox, changeLogBox, historyBox, eventsBox].forEach((box) => box.appendChild(el('div', 'small', note)));
   } else {
     changesBox.appendChild(el('div', 'small', t('status.loading')));
     try {
       const data = await getJSON('/api/devices/' + device.id);
+      renderDeviceUplink(uplinkBox, device, data);
       renderDevicePorts(portsBox, device, data);
       renderDeviceAvailability(availabilityBox, data);
       renderDeviceChanges(changesBox, data);
@@ -3382,6 +3407,32 @@ async function openDeviceDialog(device) {
   const dialog = $('device-dialog');
   if (typeof dialog.showModal === 'function') dialog.showModal();
   else dialog.setAttribute('open', '');
+}
+// Привязка к коммутатору (пункт 5.3): устройство и его порт по данным
+// SNMP-опроса FDB-таблицы управляемых коммутаторов (topology poll).
+function renderDeviceUplink(box, device, data) {
+  clear(box);
+  const uplink = (data && data.uplink) || null;
+  if (!uplink) {
+    box.appendChild(el('div', 'small', t('device.uplink.empty')));
+    return;
+  }
+  const portLabel = [uplink.port_name,
+    uplink.if_index == null ? '' : 'ifIndex ' + uplink.if_index]
+    .filter(Boolean).join(' · ');
+  const rows = [
+    [t('device.uplink.switch'), uplink.switch_ip],
+    [t('device.uplink.port'), portLabel],
+    ['MAC', uplink.mac],
+    [t('device.uplink.bound'), formatTime(uplink.first_seen)],
+    [t('device.uplink.updated'), formatTime(uplink.last_seen)],
+  ];
+  rows.forEach((item) => {
+    const row = el('div', 'dialog-row');
+    row.appendChild(el('span', 'small', item[0]));
+    row.appendChild(el('span', 'mono small', item[1] || '—'));
+    box.appendChild(row);
+  });
 }
 // Открытые порты в карточке (ступень 1): текущий список портов и история
 // по сканам (какие порты были у устройства на каждом скане).

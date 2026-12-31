@@ -16,7 +16,7 @@ import shutil
 import time
 from datetime import timedelta
 
-from ncheck import __version__, audit_chain, db, dedup
+from ncheck import __version__, audit_chain, db, dedup, topology
 from ncheck.completeness import (
     completeness_from_row,
     device_completeness,
@@ -1583,10 +1583,18 @@ _DEVICE_COLUMNS = (
     "d.id, d.current_ip AS ip, d.primary_mac AS mac, d.hostname,"
     " d.friendly_name, d.manufacturer, d.device_type, d.model, d.os,"
     " d.confidence, d.status, d.first_seen, d.last_seen,"
-    " a.inventory_number, a.location, a.responsible_person"
+    " a.inventory_number, a.location, a.building, a.rack, a.room,"
+    " a.responsible_person,"
+    " u.switch_ip AS uplink_switch, u.port_name AS uplink_port"
 )
 
-_DEVICE_FROM = "FROM devices d LEFT JOIN assets a ON a.device_id = d.id"
+# LEFT JOIN device_uplinks — привязка к порту коммутатора (пункт 5.3);
+# device_id — первичный ключ таблицы, строка не более одной на устройство.
+_DEVICE_FROM = (
+    "FROM devices d"
+    " LEFT JOIN assets a ON a.device_id = d.id"
+    " LEFT JOIN device_uplinks u ON u.device_id = d.id"
+)
 
 # Флаги обогащения для индикатора полноты (пункт 2.7): есть ли у
 # устройства SSH host keys, TLS-сертификат и инвентарь агента
@@ -1622,6 +1630,7 @@ _DEVICE_Q_COLUMNS = (
     "d.current_ip", "d.primary_mac", "d.hostname", "d.friendly_name",
     "d.manufacturer", "d.device_type", "d.model", "d.os",
     "a.inventory_number", "a.location", "a.responsible_person",
+    "a.building", "a.rack",
 )
 
 
@@ -2438,7 +2447,8 @@ _DEVICE_DETAIL_COLUMNS = (
     "d.id, d.uid, d.current_ip AS ip, d.primary_mac AS mac, d.hostname,"
     " d.friendly_name, d.manufacturer, d.device_type, d.model, d.os,"
     " d.confidence, d.status, d.first_seen, d.last_seen, d.notes,"
-    " a.inventory_number, a.location, a.responsible_person"
+    " a.inventory_number, a.location, a.building, a.rack, a.room,"
+    " a.responsible_person"
 )
 
 # Поля сравнения снимков скана для карточки устройства:
@@ -2575,6 +2585,10 @@ def device_detail(conn, device_id):
         })
     )
 
+    # Привязка к порту коммутатора (пункт 5.3): данные SNMP-опроса
+    # FDB-таблицы управляемых коммутаторов (ncheck/topology.py).
+    uplink = topology.get_uplink(conn, device_id)
+
     return {
         "completeness": completeness,
         "device": device,
@@ -2587,6 +2601,7 @@ def device_detail(conn, device_id):
         "certificates": certificates,
         "ssh_keys": ssh_keys,
         "events": events,
+        "uplink": uplink,
     }
 
 
