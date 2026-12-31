@@ -74,6 +74,18 @@
   Workflow `.github/workflows/nightly.yml` (cron 03:17 UTC +
   workflow_dispatch, ubuntu-latest, артефакт логов при failure);
   юнит-тесты хелперов — `tests/test_e2e_nightly.py`.
+- **Планировщик backup БД (направление 3, п. 3.3)**: модуль
+  `ncheck/backup.py` — резервная копия SQLite через backup API в
+  `<каталог БД>/backups/ncheck-<UTC-timestamp>.db` с проверкой
+  `PRAGMA integrity_check` до и после копии (при проблеме исходной
+  базы копия не создаётся, неудачная копия удаляется) и ротацией
+  `keep` последних копий; новая секция конфигурации `[backup]`
+  (`enabled`, `interval_hours`, `keep`, `dir`, `integrity_check`);
+  `BackupScheduler` в `ncheck/server/scheduler.py` — периодическое
+  копирование вместе с сервером (аренда `db-backup` исключает дубли
+  при нескольких процессах); команда `ncheck db backup` (ручной запуск
+  и `--list`/`--keep`/`--dir`, подходит для cron); тесты
+  `tests/test_backup.py`.
 - **Индикатор полноты карточки устройств (направление 2, п. 2.7)**:
   модуль `ncheck/completeness.py` — 12 полей карточки с источником
   заполнения (сканер/агент/вручную); `completeness` (X из 12, пробелы

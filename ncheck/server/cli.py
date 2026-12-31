@@ -20,7 +20,7 @@ from ncheck.server.app import (
     create_app,
     make_agents_only_app,
 )
-from ncheck.server.scheduler import NetworkScanScheduler
+from ncheck.server.scheduler import BackupScheduler, NetworkScanScheduler
 from ncheck.server.scan_service import (
     report_path_for_subnet,
     run_network_scan,
@@ -850,6 +850,19 @@ def main(argv=None):
             )
             scheduler.start()
 
+        # Направление 3, п. 3.3: периодическое резервное копирование БД
+        # (секция [backup]); аренда db-backup защищает от дублей между
+        # процессами сервера.
+        backup_scheduler = None
+        if settings.get("backup.enabled"):
+            backup_scheduler = BackupScheduler(
+                interval_seconds=(
+                    float(settings.get("backup.interval_hours")) * 3600.0),
+                run_immediately=False,
+                db_path=settings.get("storage.database"),
+            )
+            backup_scheduler.start()
+
         scheme = "https" if args.cert else "http"
         print(f"[*] NetworkCheck {__version__}")
         if include_dashboard:
@@ -867,6 +880,11 @@ def main(argv=None):
                   f"{settings.get('server.scan_interval_seconds')} с")
         else:
             print("[i] Фоновый сетевой скан отключён")
+        if backup_scheduler is not None:
+            print("[*] Резервное копирование БД каждые "
+                  f"{settings.get('backup.interval_hours')} ч "
+                  "(хранится копий: "
+                  f"{settings.get('backup.keep')})")
         scan_state = (
             f"каждые {settings.get('server.scan_interval_seconds')} с"
             if scheduler is not None else "отключён"
@@ -963,6 +981,9 @@ def main(argv=None):
         if scheduler is not None:
             scheduler.stop()
             logger.info("Фоновый планировщик остановлен")
+        if backup_scheduler is not None:
+            backup_scheduler.stop()
+            logger.info("Планировщик резервного копирования остановлен")
         return 0
 
     parser.print_help()
