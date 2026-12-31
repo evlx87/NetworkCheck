@@ -9,6 +9,7 @@ NetworkCheck — административные команды.
     ncheck db status
     ncheck db migrate
     ncheck db fix-time
+    ncheck db backup [--dir DIR] [--keep N] [--list]
 
     ncheck assets list
     ncheck assets show <target>
@@ -28,6 +29,7 @@ import logging
 import sys
 from pathlib import Path
 
+from ncheck import backup as backup_mod
 from ncheck import db, settings
 from ncheck import assets as assets_mod
 from ncheck.server import store as server_store
@@ -248,6 +250,32 @@ def cmd_db_fix_time(args):
     return 0
 
 
+def cmd_db_backup(args):
+    """Создать резервную копию БД или показать список копий (п. 3.3)."""
+    backup_dir = args.dir or None
+    if args.list:
+        backups = backup_mod.list_backups(backup_dir=backup_dir)
+        if not backups:
+            print("[i] Резервных копий нет.")
+            return 0
+        print(f"[+] Резервные копии ({len(backups)}):")
+        for path in backups:
+            size = path.stat().st_size
+            print(f"  {path.name}  ({size} байт)")
+        return 0
+
+    logger.info("Команда db backup: каталог %s", backup_dir or "по умолчанию")
+    target = backup_mod.make_backup(
+        backup_dir=backup_dir,
+        keep=args.keep if args.keep is not None else None,
+    )
+    if target is None:
+        print("[!] Резервная копия не создана (см. сообщения выше).")
+        return 1
+    print(f"[+] Резервная копия создана: {target}")
+    return 0
+
+
 # ---------- assets ----------
 def cmd_assets_list(args):
     db.ensure_db()
@@ -453,6 +481,27 @@ def build_parser():
         help="Перевести сохранённые метки времени в UTC",
     )
 
+    db_backup = db_sub.add_parser(
+        "backup",
+        help="Резервная копия базы данных (целостность + ротация)",
+    )
+    db_backup.add_argument(
+        "--dir",
+        default=None,
+        help="Каталог копий (по умолчанию backup.dir или <каталог БД>/backups)",
+    )
+    db_backup.add_argument(
+        "--keep",
+        type=int,
+        default=None,
+        help="Сколько последних копий хранить (по умолчанию backup.keep)",
+    )
+    db_backup.add_argument(
+        "--list",
+        action="store_true",
+        help="Показать список существующих копий и выйти",
+    )
+
     # ---------- assets ----------
     assets_parser = sub.add_parser("assets", help="Работа с активами")
     assets_sub = assets_parser.add_subparsers(dest="assets_command", required=True)
@@ -529,6 +578,9 @@ def main(argv=None):
 
         if args.db_command == "fix-time":
             return cmd_db_fix_time(args)
+
+        if args.db_command == "backup":
+            return cmd_db_backup(args)
 
     if args.command == "assets":
         if args.assets_command == "list":
