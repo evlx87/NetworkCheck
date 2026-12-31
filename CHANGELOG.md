@@ -14,6 +14,12 @@
 
 ### Added
 
+- **SBOM (CycloneDX) в релизе (направление 4, п. 4.6)**:
+  release-workflow генерирует CycloneDX JSON (`cyclonedx-bom==9.0.2`,
+  `cyclonedx-py environment` по `pyproject.toml`; корневой компонент —
+  проект `ncheck`, версия — из имени собранного колеса) и прикрепляет
+  `ncheck-<версия>-sbom.cdx.json` к GitHub Release наряду с колесом,
+  sdist и автономным агентом Windows.
 - **Пайплайн безопасности зависимостей (направление 3, п. 3.6)**:
   job `security-audit` в CI (`pip-audit==2.10.1` в dev-зависимостях,
   аудит установленного окружения по базе OSV; единственное исключение
