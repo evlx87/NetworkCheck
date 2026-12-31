@@ -21,6 +21,7 @@ from ncheck import (
     freeips,
     metrics,
     reports,
+    retention,
 )
 from ncheck.agent_schema import ReportValidationError
 from ncheck import settings
@@ -77,6 +78,21 @@ def _bearer_token():
     if len(parts) == 2 and parts[0].lower() == "bearer":
         return parts[1].strip()
     return ""
+
+
+def _month_arg(name):
+    """Необязательный query-параметр месяца «YYYY-MM» (п. 3.4).
+
+    Пустое/отсутствующее значение — None; некорректное — ValueError
+    (вызывающий отдаёт 400).
+    """
+    raw = (request.args.get(name) or "").strip()
+    if not raw:
+        return None
+    if not retention.MONTH_RE.match(raw):
+        raise ValueError(
+            f"{name} должен быть в формате YYYY-MM (например, 2026-01)")
+    return raw
 
 
 # Раздельные порты (подготовка направления 6.4): контур агентов может
@@ -663,6 +679,36 @@ def create_app(db_path=None, stale_after_seconds=None,
         conn = connect()
         try:
             return jsonify(store.build_stats(conn))
+        finally:
+            conn.close()
+
+    @app.get("/api/monthly-stats")
+    def monthly_stats():
+        """Месячные агрегаты (направление 3, п. 3.4): online%, число
+        устройств и событий по месяцам — для трендов.
+
+        Месяца сортируются от свежих к старым; фильтры ``from_month`` /
+        ``to_month`` (``YYYY-MM``), пагинация — стандартный контракт
+        ``{items, total, limit, offset}``. Роль — viewer. Агрегаты
+        переживают сжатие scan_devices (retention): история не теряется.
+        """
+        conn = connect()
+        try:
+            try:
+                limit, offset = store.clamp_page_limit(
+                    request.args.get("limit") or store.DEFAULT_PAGE_LIMIT,
+                    request.args.get("offset") or 0,
+                )
+                from_month = _month_arg("from_month")
+                to_month = _month_arg("to_month")
+            except ValueError as exc:
+                return _error(str(exc), 400)
+            items, total = retention.list_monthly_stats(
+                conn, limit=limit, offset=offset,
+                from_month=from_month, to_month=to_month,
+            )
+            return jsonify({"items": items, "total": total,
+                            "limit": limit, "offset": offset})
         finally:
             conn.close()
 

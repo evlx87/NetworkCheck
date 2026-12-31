@@ -16,8 +16,9 @@ from ncheck.db import now_iso
 
 logger = logging.getLogger(__name__)
 
-_MAC_RE = re.compile(r"^([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$")
-_IP_RE = re.compile(r"^\d{1,3}(\.\d{1,3}){3}$")
+# \Z вместо $: $ в Python также матчит перед хвостовым \n
+_MAC_RE = re.compile(r"^([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}\Z")
+_IP_RE = re.compile(r"^\d{1,3}(\.\d{1,3}){3}\Z")
 
 ASSET_FIELDS = [
     "inventory_number",

@@ -10,6 +10,8 @@ NetworkCheck — административные команды.
     ncheck db migrate
     ncheck db fix-time
     ncheck db backup [--dir DIR] [--keep N] [--list]
+    ncheck db retention [--list | --rollup [--from-month YYYY-MM]
+                        [--keep-months N] [--dry-run]
 
     ncheck assets list
     ncheck assets show <target>
@@ -33,6 +35,7 @@ from pathlib import Path
 from ncheck import backup as backup_mod
 from ncheck import db, settings
 from ncheck import assets as assets_mod
+from ncheck import retention as retention_mod
 from ncheck.server import store as server_store
 from ncheck.state import load_known_devices
 
@@ -274,6 +277,70 @@ def cmd_db_backup(args):
         print("[!] Резервная копия не создана (см. сообщения выше).")
         return 1
     print(f"[+] Резервная копия создана: {target}")
+    return 0
+
+
+def cmd_db_retention(args):
+    """Месячные агрегаты и сжатие scan_devices (п. 3.4).
+
+    ``--list`` — показать агрегаты monthly_stats; ``--rollup`` — только
+    пересчитать агрегаты (идемпотентно); иначе — применить политику
+    ``[retention]`` (роллап + сжатие по ``scan_devices_keep_months``).
+    ``--keep-months`` переопределяет срок хранения, ``--dry-run`` —
+    только отчёт, без записи в БД.
+    """
+    if args.list:
+        conn = db.get_connection()
+        try:
+            items, total = retention_mod.list_monthly_stats(conn)
+        finally:
+            conn.close()
+        if not items:
+            print("[i] Месячных агрегатов пока нет.")
+            print("    Рассчитать: ncheck db retention --rollup")
+            return 0
+        print(f"[+] Месячные агрегаты ({total}):")
+        _print_table(
+            items,
+            ["month", "scans_total", "devices_seen", "online_pct",
+             "events_total", "computed_at"],
+        )
+        return 0
+
+    if args.rollup:
+        conn = db.get_connection()
+        try:
+            result = retention_mod.rollup_monthly(
+                conn, from_month=args.from_month)
+        except ValueError as exc:
+            print(f"[!] {exc}")
+            return 1
+        finally:
+            conn.close()
+        span = (f" (с {result['from']} по {result['to']})"
+                if result["months"] else "")
+        print(f"[+] Агрегаты пересчитаны: месяцев {result['months']}{span}")
+        return 0
+
+    summary = retention_mod.apply_retention(
+        dry_run=args.dry_run, keep_months=args.keep_months)
+    if summary.get("skipped"):
+        print(f"[i] {summary['skipped']}.")
+        print("    Ручной запуск: ncheck db retention --rollup (агрегаты)")
+        print("    или --keep-months N (сжатие scan_devices).")
+        return 0
+    if args.dry_run:
+        print("[+] Просмотр (dry-run): данные не изменялись.")
+    print(f"[+] Агрегаты пересчитаны: месяцев {summary['rollup_months']}")
+    if summary["keep_months"] > 0:
+        print(f"[+] Сжатие scan_devices: хранение "
+              f"{summary['keep_months']} мес. "
+              f"(граница {summary['cutoff_month']}): "
+              f"удалено строк {summary['deleted']} "
+              f"(старых сканов: {summary['runs']})")
+    else:
+        print("[i] Сжатие scan_devices выключено "
+              "(retention.scan_devices_keep_months = 0).")
     return 0
 
 
@@ -547,6 +614,42 @@ def build_parser():
         help="Показать список существующих копий и выйти",
     )
 
+    db_retention = db_sub.add_parser(
+        "retention",
+        help="Месячные агрегаты (monthly_stats) и сжатие scan_devices "
+             "(п. 3.4)",
+    )
+    db_retention.add_argument(
+        "--list",
+        action="store_true",
+        help="Показать месячные агрегаты и выйти",
+    )
+    db_retention.add_argument(
+        "--rollup",
+        action="store_true",
+        help="Только пересчитать месячные агрегаты (идемпотентно)",
+    )
+    db_retention.add_argument(
+        "--from-month",
+        dest="from_month",
+        default=None,
+        help="Месяц начала пересчёта YYYY-MM (для --rollup)",
+    )
+    db_retention.add_argument(
+        "--keep-months",
+        dest="keep_months",
+        type=int,
+        default=None,
+        help="Переопределить retention.scan_devices_keep_months "
+             "(срок хранения строк scan_devices в месяцах)",
+    )
+    db_retention.add_argument(
+        "--dry-run",
+        dest="dry_run",
+        action="store_true",
+        help="Показать, что будет удалено, ничего не удаляя",
+    )
+
     # ---------- assets ----------
     assets_parser = sub.add_parser("assets", help="Работа с активами")
     assets_sub = assets_parser.add_subparsers(dest="assets_command", required=True)
@@ -659,6 +762,9 @@ def main(argv=None):
 
         if args.db_command == "backup":
             return cmd_db_backup(args)
+
+        if args.db_command == "retention":
+            return cmd_db_retention(args)
 
     if args.command == "assets":
         if args.assets_command == "list":

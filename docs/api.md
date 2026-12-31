@@ -8,7 +8,7 @@
 
 Поверхность API:
 
-- **Чтение** (`/api/overview`, `/api/stats`, `/api/devices`, `/api/devices/<id>`, `/api/assets/inventory`, `/api/agents`, `/api/scans`, `/api/events`, `/api/device-changes`, `/api/audit`) — защищена API-ключами RBAC;
+- **Чтение** (`/api/overview`, `/api/stats`, `/api/monthly-stats`, `/api/devices`, `/api/devices/<id>`, `/api/assets/inventory`, `/api/agents`, `/api/scans`, `/api/events`, `/api/device-changes`, `/api/audit`) — защищена API-ключами RBAC;
 - **Workflow событий** (`POST /api/events/<id>/state`) — ack/resolve, роль **operator**;
 - **Экспорт** (`/api/export/devices`, `/api/export/events`, `/api/export/free-ips`) — CSV/JSON/XLSX, роль **operator**;
 - **Агенты** (`/api/v1/agents/enroll`, `/api/v1/agents/report`) — отдельный контур токенов `agnt_` (выдаются при одобрении заявки регистрации), ключи RBAC к ним не относятся;
@@ -130,6 +130,7 @@ ncheck-server serve --cert server.pem --key server.key  # встроенный H
 | GET | `/api/health-stats` | ключ, **viewer** | JSON-сводка метрик для виджета «Здоровье сервера» |
 | GET | `/api/overview` | ключ, **viewer** | Сводка KPI: устройства, агенты, сканы |
 | GET | `/api/stats` | ключ, **viewer** | Аналитика: динамика сканов, распределения активов, активность событий |
+| GET | `/api/monthly-stats` | ключ, **viewer** | Месячные агрегаты (п. 3.4): online%, число устройств и событий по месяцам (фильтры `from_month`/`to_month`) |
 | GET | `/api/agents` | ключ, **viewer** | Агенты: статусы и последний инвентарь |
 | GET | `/api/devices` | ключ, **viewer** | Устройства и активы |
 | GET | `/api/devices/<id>` | ключ, **viewer** | Карточка устройства: данные, история сканов, изменения с прошлого скана, журнал изменений полей (`change_log`), метрики доступности (`availability`), TLS-сертификаты (`certificates`), SSH host keys (`ssh_keys`), индикатор полноты карточки (`completeness`), события |
@@ -181,7 +182,7 @@ ncheck-server serve --cert server.pem --key server.key  # встроенный H
 
 ### Единая форма ответов-списков
 
-`/api/agents`, `/api/devices`, `/api/scans`, `/api/events`, `/api/device-changes`, `/api/audit` отвечают объектом:
+`/api/agents`, `/api/devices`, `/api/scans`, `/api/events`, `/api/device-changes`, `/api/audit`, `/api/monthly-stats` отвечают объектом:
 
 ```json
 {
@@ -193,7 +194,7 @@ ncheck-server serve --cert server.pem --key server.key  # встроенный H
 ```
 
 - **`total`** — полное число записей, попавших под фильтр (независимо от страницы);
-- **`limit`** — размер страницы: по умолчанию **100** (`store.DEFAULT_PAGE_LIMIT`) для `/api/agents`, `/api/devices`, `/api/events`, `/api/device-changes`, `/api/audit` и **20** для `/api/scans`;
+- **`limit`** — размер страницы: по умолчанию **100** (`store.DEFAULT_PAGE_LIMIT`) для `/api/agents`, `/api/devices`, `/api/events`, `/api/device-changes`, `/api/audit`, `/api/monthly-stats` и **20** для `/api/scans`;
 - **`offset`** — смещение, по умолчанию `0`;
 - **`limit` ограничен сверху 1000** (`store.MAX_PAGE_LIMIT`): значение больше 1000 молча урезается, ошибкой не считается;
 - `limit < 1`, `offset < 0` или нецелые значения → **400** (например, `limit=abc`, `limit=0`, `limit=-5`, `limit=1.5`, `offset=-1`);
@@ -215,6 +216,7 @@ ncheck-server serve --cert server.pem --key server.key  # встроенный H
 | `/api/device-changes` | `device_id` | точное совпадение с id устройства реестра; нецелое значение → **400** |
 | `/api/device-changes` | `field` | точное совпадение: `ip`, `hostname`, `friendly_name`, `macs`, `status`, `os`, `ports` |
 | `/api/audit` | — | только `limit`/`offset` |
+| `/api/monthly-stats` | `from_month`, `to_month` | границы диапазона месяцев `YYYY-MM` (включительно); некорректное значение → **400** |
 
 ### Состояния событий (ack/resolve)
 
@@ -333,6 +335,7 @@ SSH-портом (22/2222) и сохраняет наблюдения в таб�
 - **scan** (`/api/scans`): `id`, `started_at`, `finished_at`, `subnet`, `mode`, `total_hosts`, `online_count`, `offline_count`, `conflict_count`, `duration_sec`. Новые сканы сверху (`ORDER BY id DESC`).
 - **event** (`/api/events`): `id`, `created_at`, `event_type`, `device_id`, `ip`, `details`, `hostname`, `friendly_name` (имена подтягиваются из `devices`).
 - **audit** (`/api/audit`): `id`, `created_at`, `actor`, `action`, `details`, `ip`. Сверху новые.
+- **monthly stat** (`/api/monthly-stats`): `month` (`YYYY-MM`, UTC), `scans_total`, `observations_total`, `observations_online`, `online_pct` (доля наблюдений «в сети», точность 0.1; `null`, если наблюдений не было), `devices_seen`, `events_total`, `computed_at`. Сверху новые (`ORDER BY month DESC`).
 
 ### `/api/overview`
 
@@ -349,6 +352,37 @@ SSH-портом (22/2222) и сохраняет наблюдения в таб�
 ```
 
 `devices.online` — сумма `occupied` + `conflict`; в `agents` добавляется счётчик `revoked`, если есть отозванные; `scans.last` — последняя запись `scan_runs` или `null`.
+
+### `/api/monthly-stats` (направление 3, п. 3.4)
+
+Месячные агрегаты истории сети из таблицы `monthly_stats` — для трендов: online% (доля устройств «в сети» по месяцам), число замеченных устройств, число событий и сканов. Данные переживают сжатие `scan_devices` (retention): агрегаты за удаляемые месяцы пересчитываются **до** удаления строк (`ncheck/retention.py`; см. `docs/data-model.md`).
+
+- Роль — **viewer**; пагинация — стандартный контракт `{items, total, limit, offset}` (limit по умолчанию 100);
+- месяцы сортируются от свежих к старым;
+- фильтры: `from_month`, `to_month` (`YYYY-MM`, включительно); некорректное значение → **400**;
+- на базе без миграции v8 возвращается пустой контракт (`items: []`, `total: 0`).
+
+Пример: `GET /api/monthly-stats?from_month=2026-01&limit=12`
+
+```json
+{
+  "items": [
+    {
+      "month": "2026-12",
+      "scans_total": 4210,
+      "observations_total": 12830,
+      "observations_online": 11940,
+      "online_pct": 93.1,
+      "devices_seen": 87,
+      "events_total": 64,
+      "computed_at": "2026-12-31T09:00:00+00:00"
+    }
+  ],
+  "total": 1,
+  "limit": 100,
+  "offset": 0
+}
+```
 
 ### `/metrics` и `/api/health-stats` (направление 3, п. 3.2)
 

@@ -20,7 +20,11 @@ from ncheck.server.app import (
     create_app,
     make_agents_only_app,
 )
-from ncheck.server.scheduler import BackupScheduler, NetworkScanScheduler
+from ncheck.server.scheduler import (
+    BackupScheduler,
+    NetworkScanScheduler,
+    RetentionScheduler,
+)
 from ncheck.server.scan_service import (
     report_path_for_subnet,
     run_network_scan,
@@ -984,6 +988,20 @@ def main(argv=None):
             )
             backup_scheduler.start()
 
+        # Направление 3, п. 3.4: фоновая задача ретенции (секция
+        # [retention]): месячные агрегаты monthly_stats и сжатие старых
+        # строк scan_devices. Аренда db-retention защищает от дублей
+        # между процессами сервера.
+        retention_scheduler = None
+        if settings.get("retention.enabled"):
+            retention_scheduler = RetentionScheduler(
+                interval_seconds=(
+                    float(settings.get("retention.interval_hours")) * 3600.0),
+                run_immediately=False,
+                db_path=settings.get("storage.database"),
+            )
+            retention_scheduler.start()
+
         scheme = "https" if args.cert else "http"
         print(f"[*] NetworkCheck {__version__}")
         if include_dashboard:
@@ -1006,6 +1024,13 @@ def main(argv=None):
                   f"{settings.get('backup.interval_hours')} ч "
                   "(хранится копий: "
                   f"{settings.get('backup.keep')})")
+        if retention_scheduler is not None:
+            print("[*] Ретенция: месячные агрегаты "
+                  f"{'вкл' if settings.get('retention.rollup') else 'выкл'}, "
+                  "хранение scan_devices: "
+                  f"{settings.get('retention.scan_devices_keep_months')} мес., "
+                  f"задача каждые "
+                  f"{settings.get('retention.interval_hours')} ч")
         scan_state = (
             f"каждые {settings.get('server.scan_interval_seconds')} с"
             if scheduler is not None else "отключён"
@@ -1105,6 +1130,9 @@ def main(argv=None):
         if backup_scheduler is not None:
             backup_scheduler.stop()
             logger.info("Планировщик резервного копирования остановлен")
+        if retention_scheduler is not None:
+            retention_scheduler.stop()
+            logger.info("Планировщик ретенции остановлен")
         return 0
 
     parser.print_help()
