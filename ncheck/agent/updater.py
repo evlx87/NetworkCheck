@@ -41,6 +41,7 @@ import zipfile
 from pathlib import Path
 
 from ncheck import __version__
+from ncheck.agent.tls import tls_request_options
 
 logger = logging.getLogger(__name__)
 
@@ -425,12 +426,16 @@ def extract_archive(archive_path, dest_dir):
     return count
 
 
-def stage_update(task, base_dir, getter=None, headers=None, timeout=60):
+def stage_update(task, base_dir, getter=None, headers=None, timeout=60,
+                 tls=None):
     """Скачивает сборку, проверяет SHA256/размер, распаковывает в pending.
 
     ``getter`` — функция скачивания, совместимая с ``requests.get``
     (принимает url, headers, stream, timeout; возвращает ответ с
     ``iter_content``/``status_code``/``close``); внедряется в тестах.
+    ``tls`` — дополнительные TLS-параметры запроса (``verify``/``cert``
+    из состояния агента, mTLS п. 4.2), чтобы скачивание сборки ходило
+    к серверу с теми же настройками, что и отчёты.
     Возвращает манифест (также сохранён в ``pending/<версия>.manifest.json``).
     При любой ошибке незавершённые данные удаляются, бросается
     ``UpdateStageError``.
@@ -454,7 +459,8 @@ def stage_update(task, base_dir, getter=None, headers=None, timeout=60):
     size = 0
     try:
         response = getter(
-            url, headers=headers, stream=True, timeout=timeout
+            url, headers=headers, stream=True, timeout=timeout,
+            **(tls or {}),
         )
         try:
             code = getattr(response, "status_code", 200)
@@ -645,7 +651,8 @@ def flush_update_result(state, state_file, poster=None):
     }
     logger.debug("Отправка статуса обновления: %s", payload)
     try:
-        response = poster(url, json=payload, headers=headers, timeout=15)
+        response = poster(url, json=payload, headers=headers, timeout=15,
+                          **tls_request_options(state))
     except Exception as exc:
         logger.warning(
             "Не удалось отправить статус обновления на сервер (повторим "
@@ -702,7 +709,8 @@ def process_server_update(config, state, state_file, base_dir=None,
         )
         try:
             manifest = stage_update(
-                task, base, getter=getter, headers=headers
+                task, base, getter=getter, headers=headers,
+                tls=tls_request_options(state),
             )
         except UpdateStageError as exc:
             logger.error(

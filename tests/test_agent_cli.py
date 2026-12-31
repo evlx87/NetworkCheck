@@ -77,10 +77,12 @@ def test_enroll_success_passes_options(monkeypatch, tmp_path):
     seen = {}
 
     def fake_enroll(server_url, state_file, name=None, timeout=None,
-                    verify=True, force=False, wait=None, interval=None):
+                    verify=True, force=False, wait=None, interval=None,
+                    client_cert=None, client_key=None):
         seen.update(server_url=server_url, state_file=state_file,
                     name=name, timeout=timeout, verify=verify,
-                    force=force, wait=wait, interval=interval)
+                    force=force, wait=wait, interval=interval,
+                    client_cert=client_cert, client_key=client_key)
         return {"agent_id": "AG-1", "server_url": server_url}
 
     monkeypatch.setattr(cli, "enroll", fake_enroll)
@@ -99,6 +101,9 @@ def test_enroll_success_passes_options(monkeypatch, tmp_path):
     assert seen["verify"] is True
     assert seen["force"] is False
     assert seen["timeout"] == 15
+    # mTLS (п. 4.2): без флагов пара клиентского сертификата не передаётся.
+    assert seen["client_cert"] is None
+    assert seen["client_key"] is None
 
 
 def test_enroll_insecure_and_ca_cert(monkeypatch, tmp_path):

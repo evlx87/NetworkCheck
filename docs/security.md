@@ -236,7 +236,10 @@ stderr. Установочный скрипт `deploy/setup_ubuntu.sh` (сете
       `--cert`/`--key` только для встроенного сервера отладки без
       waitress). Поставьте nginx/traefik перед `127.0.0.1:8080` и
       настройте сертификат; агентам тогда указывайте `https://...`
-      (при собственном УЦ — `--ca-cert`).
+      (при собственном УЦ — `--ca-cert`). Опционально — mTLS для
+      агентов (п. 4.2): клиентские сертификаты проверяются reverse
+      proxy либо встроенным сервером (`server.ssl.*` /
+      `serve --client-ca`); см. docs/deployment.md, «mTLS для агентов».
 - [ ] **Ограничение `CAP_NET_RAW`**: systemd-юнит выдаёт сервису
       только `CAP_NET_RAW` (`AmbientCapabilities` +
       `CapabilityBoundingSet`) наряду с `NoNewPrivileges`,

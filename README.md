@@ -602,6 +602,27 @@ agent_token_ttl_days = 0
 # вход по API-ключу (POST /api/login) создаёт сессию с
 # httpOnly-cookie; срок продлевается по активности.
 session_ttl_hours = 12
+# mTLS для агентов (направление 4, п. 4.2): клиентский ЦС,
+# которым сервер проверяет сертификаты агентов. Применяется
+# встроенным TLS-сервером: waitress TLS не терминирует —
+# в продакшене TLS можно терминировать reverse proxy
+# (пример с ssl_verify_client — docs/deployment.md,
+# раздел «mTLS для агентов»).
+[server.ssl]
+# PEM-файл клиентского ЦС (проверка сертификатов
+# агентов). Пустая строка — проверка выключена.
+# Флаг: serve --client-ca FILE; окружение:
+# NCHECK_SERVER_CLIENT_CA.
+client_ca_file = ""
+# client_ca_file = "/etc/ncheck/agent-ca.pem" (абсолютный путь на машине сервера)
+# true — клиентский сертификат агента обязателен
+# (строгий mTLS, CERT_REQUIRED; без client_ca_file
+# сервер не стартует). false + client_ca_file —
+# переходный режим: проверяем предъявленный
+# сертификат, но не блокируем агентов без него.
+# Флаг: serve --require-client-cert; окружение:
+# NCHECK_SERVER_REQUIRE_CLIENT_CERT.
+require_client_cert = false
 
 [retention]
 # Сколько дней хранить запись об устройстве, если оно не появлялось

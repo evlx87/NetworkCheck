@@ -26,6 +26,7 @@ from ncheck.server.scan_service import (
     run_network_scan,
     run_network_scans,
 )
+from ncheck.server.tls import build_server_ssl_context
 
 
 def _is_loopback_host(host):
@@ -253,6 +254,16 @@ def build_parser():
                             "(переопределяет server.auto_scan_ports)")
     serve.add_argument("--cert", help="PEM-сертификат для встроенного HTTPS")
     serve.add_argument("--key", help="Приватный ключ для встроенного HTTPS")
+    serve.add_argument(
+        "--client-ca", default=None,
+        help="PEM клиентского ЦС для проверки сертификатов агентов (mTLS, "
+             "п. 4.2); по умолчанию server.ssl.client_ca_file",
+    )
+    serve.add_argument(
+        "--require-client-cert", action="store_true",
+        help="Требовать клиентский сертификат от агентов (строгий mTLS, "
+             "CERT_REQUIRED); по умолчанию server.ssl.require_client_cert",
+    )
     serve.add_argument(
         "--allow-remote", action="store_true",
         help="Разрешить привязку к не-loopback адресу (0.0.0.0/LAN). Без "
@@ -785,6 +796,28 @@ def main(argv=None):
             )
         if bool(args.cert) != bool(args.key):
             parser.error("--cert и --key нужно указывать вместе")
+        # mTLS (п. 4.2): клиентский ЦС и строгость проверки; флаги
+        # переопределяют конфигурацию server.ssl.*.
+        client_ca_file = str(
+            args.client_ca
+            or settings.get("server.ssl.client_ca_file")
+            or ""
+        ).strip()
+        require_client_cert = bool(args.require_client_cert) or bool(
+            settings.get("server.ssl.require_client_cert")
+        )
+        if require_client_cert and not client_ca_file:
+            parser.error(
+                "--require-client-cert / server.ssl.require_client_cert "
+                "требуют клиентский ЦС: укажите --client-ca FILE или "
+                "server.ssl.client_ca_file"
+            )
+        if client_ca_file and not (args.cert and args.key):
+            parser.error(
+                "клиентский ЦС (--client-ca / server.ssl.client_ca_file) "
+                "настраивает проверку сертификатов агентов только во "
+                "встроенном TLS-сервере: укажите --cert/--key"
+            )
         # Раздельные порты: разрешение и проверка до тяжёлой инициализации.
         try:
             agents_port = (
@@ -878,7 +911,6 @@ def main(argv=None):
                   f"{settings.get('backup.interval_hours')} ч "
                   "(хранится копий: "
                   f"{settings.get('backup.keep')})")
-        ssl_context = (args.cert, args.key) if args.cert else None
         scan_state = (
             f"каждые {settings.get('server.scan_interval_seconds')} с"
             if scheduler is not None else "отключён"
@@ -893,6 +925,16 @@ def main(argv=None):
         # 4.4 WSGI: вместо app.run (встроенный сервер разработки) —
         # waitress в проде. app.run оставлен только для локальной отладки.
         if _use_waitress():
+            if args.cert:
+                waitress_tls_note = (
+                    "waitress не терминирует TLS: --cert/--key и mTLS-"
+                    "настройки (--client-ca/--require-client-cert) "
+                    "проигнорированы; запускайте без waitress (встроенный "
+                    "сервер) либо терминируйте TLS reverse proxy "
+                    "(docs/deployment.md, «mTLS для агентов»)"
+                )
+                logger.warning(waitress_tls_note)
+                print(f"[!] {waitress_tls_note}", file=sys.stderr)
             from waitress import serve as _wsgi_serve
 
             agent_server = None
@@ -937,6 +979,24 @@ def main(argv=None):
                 print("[i] Раздельные порты требуют waitress (промышленная "
                       "зависимость); запускаюсь на одном порте.",
                       file=sys.stderr)
+            ssl_context = None
+            if args.cert:
+                try:
+                    ssl_context = build_server_ssl_context(
+                        args.cert, args.key,
+                        client_ca_file=client_ca_file or None,
+                        require_client_cert=require_client_cert,
+                    )
+                except (OSError, ValueError) as exc:
+                    print(f"[!] Не удалось загрузить TLS-материалы сервера: "
+                          f"{exc}", file=sys.stderr)
+                    return 2
+                if client_ca_file:
+                    mode = ("обязательны" if require_client_cert
+                            else "необязательны (проверяются при "
+                                 "предъявлении)")
+                    print(f"[*] mTLS агентов: клиентские сертификаты {mode}; "
+                          f"ЦС: {client_ca_file}")
             try:
                 app.run(host=args.host, port=args.port, debug=False,
                         use_reloader=False, threaded=True,

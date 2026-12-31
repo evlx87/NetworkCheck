@@ -50,3 +50,8 @@ assets.json
 
 # Артефакт автономной сборки агента Windows
 /agent-dist/
+
+# Мутационное тестирование (mutmut 3.x: кэш и отчёты в mutants_dir;
+# .mutmut-cache — кэш mutmut 2.x на случай старых окружений)
+/mutmut-results/
+.mutmut-cache
