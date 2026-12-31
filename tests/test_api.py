@@ -268,3 +268,19 @@ def test_hsts_sent_only_over_tls(api_client):
     assert resp.headers.get("Strict-Transport-Security") == (
         "max-age=31536000; includeSubDomains"
     )
+
+# --- Документация API (направление 5, п. 5.2) ------------------------------
+
+def test_openapi_docs_not_exposed(anon_client):
+    """Сервер — Flask, а не FastAPI: дефолтных /docs, /redoc и
+    /openapi.json нет, схема API не публикуется (решение п. 5.2).
+    Пути вне /api/* проходят мимо аутентификации и должны давать 404."""
+    for path in ("/docs", "/redoc", "/openapi.json"):
+        assert anon_client.get(path).status_code == 404, path
+
+
+def test_openapi_docs_not_exposed_without_auth(open_client):
+    """То же при ``auth_required = false`` (старая модель): ни один
+    режим не открывает схему API; /api/docs в этом режиме тоже 404."""
+    for path in ("/docs", "/redoc", "/openapi.json", "/api/docs"):
+        assert open_client.get(path).status_code == 404, path

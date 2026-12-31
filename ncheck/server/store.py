@@ -17,6 +17,11 @@ import time
 from datetime import timedelta
 
 from ncheck import __version__, db
+from ncheck.completeness import (
+    completeness_from_row,
+    device_completeness,
+    network_gaps,
+)
 from ncheck.agent_schema import (
     REPORT_INTERVAL_MAX_SECONDS,
     REPORT_INTERVAL_MIN_SECONDS,
@@ -320,13 +325,97 @@ def _token_hash(token):
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
+# Пункт 4.5 плана развития: безопасные права на файлы БД.
+# Платформенная ветка — через flag модуля: глобальный os.name патчить
+# нельзя (pathlib выбирает класс пути по нему, и monkeypatch os.name
+# ломает pathlib/machinery pytest во всём процессе). В тестах flag
+# подменяется точечно: monkeypatch.setattr(store, "_IS_POSIX", ...).
+_IS_POSIX = os.name != "nt"
+_DB_FILE_MODE = 0o600   # файл БД — чтение/запись только владельцем
+_DB_DIR_MODE = 0o700    # каталог БД — доступ только владельцу
+
+
+def _db_file_targets(path):
+    """Файл БД и существующие спутники WAL-режима (-wal/-shm)."""
+    targets = [path]
+    for suffix in ("-wal", "-shm"):
+        sidecar = path.with_name(path.name + suffix)
+        if sidecar.exists():
+            targets.append(sidecar)
+    return targets
+
+
+def _chmod_db_file_best_effort(path):
+    """Выставляет 0600 на один файл БД; ошибка — только предупреждение."""
+    try:
+        mode = path.stat().st_mode & 0o777
+        if mode & 0o077:
+            logger.warning(
+                "Чрезмерно широкие права на файл БД %s: %04o \u2192 %04o",
+                path, mode, _DB_FILE_MODE,
+            )
+        if mode != _DB_FILE_MODE:
+            os.chmod(path, _DB_FILE_MODE)
+    except OSError as exc:
+        logger.warning(
+            "Не удалось выставить права на файл БД %s: %s", path, exc)
+
+
+def ensure_db_file_permissions(db_path=None):
+    """Безопасные права на файл БД при старте сервера (пункт 4.5).
+
+    POSIX (os.name != "nt"): 0600 на файл ncheck.db и его WAL-спутники
+    (-wal/-shm); при чрезмерно широких правах (биты группы/остальных)
+    логируется предупреждение. Отсутствие файла или ошибка chmod не
+    фатальны — только предупреждение в журнал, без исключения.
+
+    Windows: POSIX-права не выставляются автоматически — логируется
+    информационное сообщение с рекомендацией ограничить доступ ACL.
+
+    Возвращает True, если файл найден и права обрабатывались.
+    """
+    path = db.get_db_path(db_path)
+    if not _IS_POSIX:
+        logger.info(
+            "Права файла БД на Windows не выставляются автоматически: "
+            "ограничьте доступ к %s (ACL только для текущего "
+            "пользователя).", path,
+        )
+        return False
+    if not path.exists():
+        return False
+    for target in _db_file_targets(path):
+        _chmod_db_file_best_effort(target)
+    return True
+
+
+def _chmod_db_dir_best_effort(directory):
+    """0700 на каталог БД, только если он создан этим запуском."""
+    if not _IS_POSIX:
+        return
+    try:
+        os.chmod(directory, _DB_DIR_MODE)
+        logger.debug(
+            "Права каталога БД %s: %04o", directory, _DB_DIR_MODE)
+    except OSError as exc:
+        logger.warning(
+            "Не удалось выставить права на каталог БД %s: %s",
+            directory, exc)
+
+
 def init_server_db(db_path=None):
     """Создаёт базовую схему и обновляет серверные таблицы.
 
     Сначала применяются клиентские миграции (PRAGMA user_version),
     затем серверные (schema_meta). Возвращает словарь с применёнными
     версиями: {"client": [...], "server": [...]}.
+
+    После инициализации выставляет безопасные права на файлы БД
+    (пункт 4.5): 0600 на файл (POSIX), 0700 на каталог, если он
+    создан этим запуском.
     """
+    path = db.get_db_path(db_path)
+    dir_created = not path.parent.exists()
     client_applied = db.init_db(db_path)
     conn = db.get_connection(db_path)
     try:
@@ -335,6 +424,9 @@ def init_server_db(db_path=None):
         conn.commit()
     finally:
         conn.close()
+    ensure_db_file_permissions(db_path)
+    if dir_created:
+        _chmod_db_dir_best_effort(path.parent)
     logger.info(
         "Серверная схема готова: клиентские миграции %s, серверные %s",
         client_applied or "без изменений",
@@ -1443,6 +1535,34 @@ _DEVICE_COLUMNS = (
 
 _DEVICE_FROM = "FROM devices d LEFT JOIN assets a ON a.device_id = d.id"
 
+# Флаги обогащения для индикатора полноты (пункт 2.7): есть ли у
+# устройства SSH host keys, TLS-сертификат и инвентарь агента
+# (agents.latest_inventory_json — пустой '{}' означает «нет данных»).
+# Таблица ``agents`` существует только в серверной схеме; в клиентских
+# БД (CLI-скан без сервера) флаг инвентаря агента честно равен 0.
+def _enrich_flags_sql(conn):
+    flags = (
+        ", EXISTS (SELECT 1 FROM device_ssh_keys sk"
+        " WHERE sk.device_id = d.id) AS has_ssh_keys"
+        ", EXISTS (SELECT 1 FROM device_certificates dc"
+        " WHERE dc.device_id = d.id) AS has_certificate"
+    )
+    has_agents = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table'"
+        " AND name = 'agents'"
+    ).fetchone()
+    if has_agents:
+        flags += (
+            ", EXISTS (SELECT 1 FROM agents ag"
+            " WHERE ag.device_id = d.id"
+            " AND ag.latest_inventory_json IS NOT NULL"
+            " AND ag.latest_inventory_json NOT IN ('', '{}', 'null'))"
+            " AS has_agent_inventory"
+        )
+    else:
+        flags += ", 0 AS has_agent_inventory"
+    return flags
+
 # Колонки текстового поиска q. SQLite LOWER/LIKE регистронезависимы для ASCII;
 # для не-ASCII регистра точное совпадение подстрок всё равно работает.
 _DEVICE_Q_COLUMNS = (
@@ -1642,7 +1762,7 @@ def query_devices(conn, status=None, q=None, sort=None,
     total = conn.execute(
         f"SELECT COUNT(*) AS n {from_sql}{where_sql}", params
     ).fetchone()["n"]
-    columns = _DEVICE_COLUMNS + (
+    columns = _DEVICE_COLUMNS + _enrich_flags_sql(conn) + (
         ", dp.open_ports,"
         " CASE WHEN av.av_scans > 0"
         " THEN ROUND(100.0 * av.av_online / av.av_scans, 1)"
@@ -1675,8 +1795,45 @@ def query_devices(conn, status=None, q=None, sort=None,
         item = dict(row)
         item["open_ports"] = _parse_open_ports(item.pop("open_ports", None))
         item["ports_count"] = len(item["open_ports"])
+        # Индикатор полноты карточки (пункт 2.7): X из 12 полей
+        # заполнено и чем — сканером, агентом или вручную.
+        item["completeness"] = device_completeness(
+            completeness_from_row(item)
+        )
         items.append(item)
     return items, int(total)
+
+
+def enrichment_gaps(conn, status=None):
+    """Отчёт «пробелы обогащения» по сети (пункт 2.7).
+
+    Заполненность каждого поля карточки (с источником: сканер/агент/
+    вручную) и устройства с наименьшей полнотой. ``status`` фильтрует
+    реестр (например, только online-устройства).
+    """
+    conditions = []
+    params = []
+    if status:
+        conditions.append("d.status = ?")
+        params.append(str(status))
+    where_sql = " WHERE " + " AND ".join(conditions) if conditions else ""
+    flags_sql = _enrich_flags_sql(conn)
+    rows = conn.execute(
+        f"SELECT {_DEVICE_COLUMNS}{flags_sql}, dp.open_ports"
+        f" {_DEVICE_FROM} LEFT JOIN device_ports dp"
+        " ON dp.device_id = d.id"
+        f"{where_sql}",
+        params,
+    ).fetchall()
+    devices = []
+    for row in rows:
+        item = dict(row)
+        item["open_ports"] = _parse_open_ports(item.pop("open_ports", None))
+        item["completeness"] = device_completeness(
+            completeness_from_row(item)
+        )
+        devices.append(item)
+    return network_gaps(devices)
 
 
 def query_agents(conn, status=None, limit=DEFAULT_PAGE_LIMIT, offset=0,
@@ -1971,6 +2128,11 @@ def build_overview(conn, stale_after_seconds=900, now=None):
     ).fetchone()
     last_scan = dict(last_scan_row) if last_scan_row else None
 
+    # Предупреждение об истечении API-ключей (пункт 4.4): число активных
+    # ключей с TTL, истекающих в ближайшие API_KEY_EXPIRY_WARN_DAYS дней
+    # (баннер дашборда).
+    expiring_keys = auth.list_expiring_api_keys(conn, now=now_dt)
+
     return {
         "time": iso_utc(now_dt),
         "version": __version__,
@@ -1984,6 +2146,10 @@ def build_overview(conn, stale_after_seconds=900, now=None):
         "scans": {
             "total": scan_total,
             "last": last_scan,
+        },
+        "api_keys": {
+            "expiring_soon": len(expiring_keys),
+            "warn_days": auth.API_KEY_EXPIRY_WARN_DAYS,
         },
     }
 
@@ -2141,6 +2307,21 @@ _DEVICE_CHANGE_FIELDS = (
 )
 
 
+def _has_agent_inventory(conn, device_id):
+    """Есть ли у устройства инвентарь от агента (пункт 2.7).
+
+    Пустой ``latest_inventory_json`` (``''``/``'{}'``/``'null'``)
+    означает «агент ещё не отчитался» и полнотой не считается.
+    """
+    row = conn.execute(
+        "SELECT 1 FROM agents WHERE device_id = ?"
+        " AND latest_inventory_json IS NOT NULL"
+        " AND latest_inventory_json NOT IN ('', '{}', 'null') LIMIT 1",
+        (int(device_id),),
+    ).fetchone()
+    return row is not None
+
+
 def device_detail(conn, device_id):
     """Карточка устройства: текущие данные, история сканов, изменения
     между двумя последними сканами, метрика доступности, TLS-сертификаты
@@ -2235,7 +2416,20 @@ def device_detail(conn, device_id):
     # устройства на SSH-портах.
     ssh_keys = db.query_device_ssh_keys(conn, device_id=device_id)
 
+    # Индикатор полноты карточки (пункт 2.7): X из 12 полей заполнено;
+    # SSH-ключи и сертификат уже загружены выше, инвентарь агента —
+    # отдельный EXISTS-запрос.
+    completeness = device_completeness(
+        completeness_from_row({
+            **device,
+            "has_ssh_keys": bool(ssh_keys),
+            "has_certificate": bool(certificates),
+            "has_agent_inventory": _has_agent_inventory(conn, device_id),
+        })
+    )
+
     return {
+        "completeness": completeness,
         "device": device,
         "history": history,
         "appearances": int(appearances),

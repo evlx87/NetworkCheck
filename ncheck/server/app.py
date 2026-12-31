@@ -162,6 +162,18 @@ def create_app(db_path=None, stale_after_seconds=None,
             auth.prune_audit(_conn, retention_days)
         finally:
             _conn.close()
+
+    # Предупреждение об истечении API-ключей (пункт 4.4): при старте
+    # сервера фиксируем события API_KEY_EXPIRING для ключей с TTL в
+    # пределах API_KEY_EXPIRY_WARN_DAYS и доставляем накопившиеся
+    # уведомления. Ошибка не мешает старту приложения.
+    try:
+        auth.record_expiring_api_key_events(db_path=store_path)
+        notifications.notify_pending_events(store_path)
+    except Exception:
+        logger.exception(
+            "Не удалось проверить срок действия API-ключей при старте"
+        )
     dashboard_file = Path(dashboard_path or _DASHBOARD_FILE)
 
     # Rate limiting (этап 4.2): внутрипроцессный, на IP клиента.
@@ -500,6 +512,19 @@ def create_app(db_path=None, stale_after_seconds=None,
                 return _error(str(exc), 400)
             return jsonify({"items": items, "total": total,
                             "limit": limit, "offset": offset})
+        finally:
+            conn.close()
+
+    @app.get("/api/enrichment-gaps")
+    def enrichment_gaps():
+        """Пробелы обогащения (пункт 2.7): заполненность полей
+        карточки по сети и устройства с наименьшей полнотой.
+        """
+        conn = connect()
+        try:
+            return jsonify(store.enrichment_gaps(
+                conn, status=request.args.get("status") or None
+            ))
         finally:
             conn.close()
 

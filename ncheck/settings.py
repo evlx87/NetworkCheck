@@ -130,10 +130,11 @@ DEFAULT_CONFIG = {
         # Типы событий для уведомления (таблица events); SUBNET_BUSY —
         # заполнение подсети выше free_ips.notify_threshold,
         # CERT_EXPIRING — истекающие TLS-сертификаты (п. 2.3),
-        # SSH_KEY_CHANGED — сменился SSH host-key устройства (п. 2.4).
+        # SSH_KEY_CHANGED — сменился SSH host-key устройства (п. 2.4),
+        # API_KEY_EXPIRING — истекающие API-ключи (п. 4.4).
         "events": ["IP_CONFLICT", "DEVICE_NEW", "DEVICE_OFFLINE",
                    "SUBNET_BUSY", "CERT_EXPIRING",
-                   "SSH_KEY_CHANGED"],
+                   "SSH_KEY_CHANGED", "API_KEY_EXPIRING"],
         # Окно дедупликации событий, часы: повторное то же состояние
         # не создаёт новое событие чаще, чем раз в окно.
         "dedup_window_hours": 24,

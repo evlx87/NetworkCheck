@@ -609,7 +609,7 @@ enabled = true
 # Типы событий, о которых уведомляем; SUBNET_BUSY —
 # заполнение подсети выше free_ips.notify_threshold,
 # CERT_EXPIRING — истекающие TLS-сертификаты.
-events = ["IP_CONFLICT", "DEVICE_NEW", "DEVICE_OFFLINE", "SUBNET_BUSY", "CERT_EXPIRING", "SSH_KEY_CHANGED"]
+events = ["IP_CONFLICT", "DEVICE_NEW", "DEVICE_OFFLINE", "SUBNET_BUSY", "CERT_EXPIRING", "SSH_KEY_CHANGED", "API_KEY_EXPIRING"]
 # Окно дедупликации событий, часы: повторное то же состояние не создаёт
 # новое событие чаще, чем раз в окно.
 dedup_window_hours = 24
