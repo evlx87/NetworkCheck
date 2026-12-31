@@ -102,6 +102,10 @@ DEFAULT_CONFIG = {
         "enroll_request_ttl_hours": 24,
         # Срок жизни постоянного токена агента в днях; 0 — бессрочно.
         "agent_token_ttl_days": 0,
+        # Срок жизни серверной сессии дашборда в часах (пункт 4.8):
+        # вход по API-ключу (POST /api/login) создаёт сессию с
+        # httpOnly-cookie; срок продлевается по активности.
+        "session_ttl_hours": 12,
     },
     "retention": {
         "known_retention_days": 90,
@@ -336,6 +340,9 @@ def _apply_env(cfg):
         ),
         "NCHECK_SERVER_AGENT_TOKEN_TTL_DAYS": (
             ("server", "agent_token_ttl_days"), int
+        ),
+        "NCHECK_SERVER_SESSION_TTL_HOURS": (
+            ("server", "session_ttl_hours"), int
         ),
 
         "NCHECK_RETENTION_DAYS": (("retention", "known_retention_days"), int),

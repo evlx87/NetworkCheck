@@ -33,9 +33,19 @@ try {
     </div>
     <div class="top-actions">
       <span class="updated"><span id="status-dot" class="dot"></span><span id="updated-at">Загрузка…</span></span>
-      <input id="api-key-input" class="api-key" type="password" placeholder="API-ключ"
-             autocomplete="off" spellcheck="false" aria-label="API-ключ сервера"
-             title="API-ключ, выпущенный командой ncheck-server key create">
+      <div id="login-controls" class="login-controls">
+        <input id="login-key-input" class="api-key" type="password" placeholder="API-ключ"
+               autocomplete="off" spellcheck="false" aria-label="API-ключ сервера"
+               title="API-ключ, выпущенный командой ncheck-server key create">
+        <button id="login-btn" class="btn" type="button"
+                title="Войти по API-ключу: сервер создаст сессию (ключ в браузере не хранится)">Войти</button>
+      </div>
+      <span id="session-info" class="session-info hidden"
+            title="Активная серверная сессия (httpOnly-cookie, TTL продлевается по активности)">
+        Вы вошли: <b id="session-actor">—</b>
+      </span>
+      <button id="logout-btn" class="btn hidden" type="button"
+              title="Завершить серверную сессию">Выйти</button>
       <select id="refresh-interval" class="select" aria-label="Интервал автообновления"
               title="Интервал автообновления дашборда">
         <option value="0">Автообновление: выкл</option>

@@ -24,6 +24,20 @@
 
 ### Added
 
+- **Серверная сессия дашборда (направление 4, п. 4.8)**: вход по
+  API-ключу (`POST /api/login`) — сервер проверяет ключ RBAC-механикой
+  и создаёт внутрипроцессную сессию; браузер получает только httpOnly
+  cookie `ncheck_session` (SameSite=Lax, Secure при TLS, TTL —
+  `server.session_ttl_hours`, по умолчанию 12 ч, продление по
+  активности). Ключ больше не хранится в localStorage браузера: на
+  дашборде форма входа, индикатор «вошли как …» и кнопка «Выйти»
+  (`POST /api/logout`, `GET /api/session`). Защищённые `/api/*`
+  принимают и заголовочный ключ (обратная совместимость для
+  API-клиентов), и cookie-сессию; отзыв/истечение ключа немедленно
+  делает сессию недействительной. Защита от подбора на `/api/login`:
+  более 10 неудач на IP за 15 мин — 429 с `Retry-After`; действия
+  аудита `login`/`login_failed`/`logout`. Покрытие:
+  `tests/test_dashboard_session.py`.
 - **SBOM (CycloneDX) в релизе (направление 4, п. 4.6)**:
   release-workflow генерирует CycloneDX JSON (`cyclonedx-bom==9.0.2`,
   `cyclonedx-py environment` по `pyproject.toml`; корневой компонент —
