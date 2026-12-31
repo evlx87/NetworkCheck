@@ -1,6 +1,6 @@
 # Архитектура NetworkCheck
 
-Version пакета `ncheck`: **2.2.1** (`ncheck/__init__.py`). Три точки входа объявлены в `pyproject.toml`:
+Version пакета `ncheck`: **2.3.0** (`ncheck/__init__.py`). Три точки входа объявлены в `pyproject.toml`:
 
 | Команда | Модуль | Роль |
 |---|---|---|

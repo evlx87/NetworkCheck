@@ -346,7 +346,7 @@ SSH-портом (22/2222) и сохраняет наблюдения в таб�
 ```json
 {
   "time": "2026-12-27T12:00:00+00:00",
-  "version": "2.2.1",
+  "version": "2.3.0",
   "devices": {"total": 12, "online": 10, "offline": 2, "conflict": 1},
   "agents": {"total": 3, "online": 2, "offline": 1, "pending": 0},
   "scans": {"total": 5, "last": { "...запись scan_runs...": null }}

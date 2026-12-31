@@ -23,7 +23,7 @@ pip install -e ".[dev,server,agent]"   # ядро + ruff/pytest-cov + серве
 # Быстрая проверка синтаксиса
 .venv/bin/python -m compileall -q ncheck tests
 
-# Тесты с покрытием (сейчас 1928 тестов, покрытие ncheck/ — 98.5%)
+# Тесты с покрытием (сейчас 1932 теста, покрытие ncheck/ — 98.5%)
 .venv/bin/python -m pytest --cov=ncheck --cov-report=term-missing
 
 # Статический анализ (ruff: PEP8 E/W/F, длина строки 100)
@@ -152,7 +152,7 @@ Workflow `.github/workflows/release.yml` срабатывает по тегу `v
 генерация SBOM (CycloneDX JSON) и GitHub Release с артефактами (включая
 `ncheck-<версия>-sbom.cdx.json`). Версия задаётся в `ncheck/__init__.py`
 (`__version__`) и `pyproject.toml`; история версий — [CHANGELOG.md](../CHANGELOG.md).
-Текущий релиз — `v2.2.1`.
+Текущий релиз — `v2.3.0`.
 
 Порядок выпуска:
 

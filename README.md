@@ -8,7 +8,7 @@
 
 Пакет умеет обнаруживать хосты через ARP и пассивный трафик, обогащать профили устройств, сканировать порты и баннеры, классифицировать оборудование, вести реестр и историю сканов, строить Excel/JSON/PDF/HTML-отчёты, а также хранить устройства и их активы в SQLite.
 
-> Версия: `2.2.1`. Основная среда — Linux и WSL2 с mirrored-сетью.
+> Версия: `2.3.0`. Основная среда — Linux и WSL2 с mirrored-сетью.
 
 > 🔒 **Приватность по умолчанию**: дашборд и API слушают только `127.0.0.1`; внешний адрес (`0.0.0.0`/LAN) требует явного `--allow-remote`. Подробности — в разделе [«Безопасность и приватность»](#безопасность-и-приватность).
 
@@ -970,7 +970,7 @@ NetworkCheck/
 │   │   ├── scheduler.py         # периодический скан в том же процессе
 │   │   └── cli.py               # ncheck-server: serve/scheduler/scan-once/init-db/key/token/agent/notify-test
 │   └── agent/                   # агент сбора инвентаря и отчётов на сервер
-├── tests/                       # pytest-набор по подсистемам (1928 тестов)
+├── tests/                       # pytest-набор по подсистемам (1932 теста)
 │   ├── test_regressions.py      # регрессии: конфиг, время, БД, CLI, логирование
 │   ├── test_api.py              # пагинация/фильтры/сортировка API
 │   ├── test_auth.py             # API-ключи, RBAC, аудит (4.1)
@@ -1050,7 +1050,7 @@ docker compose exec ncheck-server ncheck-server key create --role admin
 Workflow `.github/workflows/release.yml` по тегу `v*`: тесты, сборка
 wheel + sdist, smoke-установка wheel в чистый venv, генерация SBOM
 (CycloneDX JSON) и GitHub Release с артефактами (включая
-`ncheck-<версия>-sbom.cdx.json`). Текущий релиз — `v2.2.1`.
+`ncheck-<версия>-sbom.cdx.json`). Текущий релиз — `v2.3.0`.
 
 ## Разработка и тесты
 
@@ -1058,7 +1058,7 @@ wheel + sdist, smoke-установка wheel в чистый venv, генера
 # Быстрая проверка синтаксиса
 .venv/bin/python -m compileall -q ncheck tests
 
-# Тесты (pytest + покрытие; сейчас 1928 тестов)
+# Тесты (pytest + покрытие; сейчас 1932 теста)
 .venv/bin/python -m pytest --cov=ncheck --cov-report=term-missing
 
 # Статический анализ (нужен ruff: pip install -e ".[dev]")
@@ -1136,8 +1136,8 @@ NetworkCheck собирает чувствительные данные лока
 зелёным CI — история в `CHANGELOG.md`. Актуальный остаток плана (тренд
 занятости подсетей, DHCP-фингерпринты 2.5) — в `UPDATE_PLAN.md`.
 
-- покрытие тестов: **1928 тестов**, coverage `ncheck/` — **98.5%**;
-- выпущены теги `v2.2.0` и `v2.2.1` (агент-служба Windows, server-driven
+- покрытие тестов: **1932 теста**, coverage `ncheck/` — **98.5%**;
+- выпущены теги `v2.2.0`–`v2.3.0` (агент-служба Windows, server-driven
   конфигурация, pull-обновления агентов, клиент-администратор); wheel/sdist,
   GitHub Release (включая SBOM CycloneDX) и автономный агент
   Windows (`ncheck-agent-win64-*.zip`) собирает release-workflow.
