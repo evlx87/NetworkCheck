@@ -136,6 +136,7 @@ ncheck-server serve --cert server.pem --key server.key  # встроенный H
 | GET | `/api/assets/inventory` | ключ, **viewer** | Инвентаризационный отчёт (п. 5.4): активы, купленные (`kind=purchased`) или списанные (`kind=decommissioned`) за период; `from`/`to` — ISO-даты (границы включительно); `limit`/`offset`; контракт `{items,total,limit,offset}` |
 | GET | `/api/device-changes` | ключ, **viewer** | История изменений полей устройств: материализованные сравнения сканов (фильтры `device_id`, `field`) |
 | GET | `/api/scans` | ключ, **viewer** | История сканирований |
+| GET | `/api/scan-dispatch` | ключ, **viewer** | Назначения сегментов агентов (п. 5.1): статусы/прогресс распределённого сканирования; фильтры `status`, `agent_id`, `subnet`; контракт `{enabled,items,total,limit,offset}` |
 | GET | `/api/scans/compare` | ключ, **viewer** | Сравнение двух сканов (`?a=<id>&b=<id>`): новые, исчезнувшие и изменившиеся устройства |
 | GET | `/api/scans/compare/export` | ключ, **operator** | Выгрузка сравнения: CSV/XLSX/JSON (`format=`), журнал аудита |
 | GET | `/api/free-ips` | ключ, **viewer** | Отчёт о свободных IP (`?subnet=` можно повторять): статусы occupied/suspect/reserved/free, связные блоки свободных адресов |
@@ -156,6 +157,8 @@ ncheck-server serve --cert server.pem --key server.key  # встроенный H
 | GET | `/api/v1/agents/builds/download` | токен агента `agnt_` (Bearer) | Целевая сборка агента (zip); 404 — не назначена, 410 — файл удалён |
 | POST | `/api/v1/agents/update-status` | токен агента `agnt_` (Bearer) | Результат обновления: `applied`/`failed`/`rolled_back`/`skipped` |
 | GET | `/api/v1/agent-builds` | API-ключ | Список сборок на сервере (чтение; управление — CLI) |
+| GET | `/api/v1/agents/scan-tasks` | токен агента `agnt_` (Bearer) | Назначенные агенту сегменты для скана (п. 5.1); при `scan_dispatch.enabled = false` — пустой список |
+| POST | `/api/v1/agents/scan-results` | токен агента `agnt_` (Bearer) | Результат скана назначенного сегмента (п. 5.1); дубль завершённого назначения — 409 |
 | GET | `/api/admin/v1/enrollments` | ключ, **admin** | Заявки на регистрацию в ожидании |
 | POST | `/api/admin/v1/enrollments/<request_id>/approve` | ключ, **admin** | Одобрить заявку (тело `{"label": …}` — имя агента) |
 | POST | `/api/admin/v1/enrollments/<request_id>/reject` | ключ, **admin** | Отклонить pending-заявку |
@@ -169,6 +172,8 @@ ncheck-server serve --cert server.pem --key server.key  # встроенный H
 | POST | `/api/admin/v1/keys/<key_id>/revoke` | ключ, **admin** | Отозвать API-ключ |
 | POST | `/api/admin/v1/builds/<build_id>/promote` | ключ, **admin** | Назначить сборку целевой |
 | DELETE | `/api/admin/v1/builds/<build_id>` | ключ, **admin** | Удалить сборку (файл и запись) |
+| POST | `/api/admin/v1/scan-dispatch/assignments` | ключ, **admin** | Назначить сегмент (CIDR) агенту (п. 5.1); дубль активного сегмента — 409 |
+| POST | `/api/admin/v1/scan-dispatch/assignments/<id>/revoke` | ключ, **admin** | Отозвать активное назначение (п. 5.1) |
 
 При `server.auth_required = true` все эндпоинты, кроме `/api/health` и `/api/v1/agents/*`, требуют API-ключ: запрос без ключа получает **401**, с ключом недостаточной роли — **403** (см. «Коды ошибок»). `/metrics` не относится к `/api/*` и публичен по построению (агрегированные метрики без секретов — см. ниже).
 
@@ -544,6 +549,56 @@ curl -s -X POST http://127.0.0.1:8080/api/v1/agents/update-status \
 - Аутентификация: любой API-ключ (в том числе роль viewer).
 - **200**: `{"items": [{id, version, filename, sha256, size_bytes, notes, is_target, uploaded_at}, ...], "total": N}` — новые сверху.
 
+### Распределённое сканирование (пункт 5.1)
+
+Контур задач и результатов распределённого сканирования: сервер
+назначает подсети enrolled-агентам (CLI `ncheck-server scan-dispatch`
+или админский API), агент забирает задачи и присылает результаты.
+Функция включается секцией `[scan_dispatch]` (`enabled`); при
+`enabled = false` эндпоинт задач отвечает пустым списком.
+
+#### `GET /api/v1/agents/scan-tasks`
+
+Назначенные агенту сегменты. Агент опрашивает эндпоинт в своём цикле
+(как конфигурацию, направление 6.2). Назначение «заявляется» за
+агентом (`claimed_at`); повторный опрос ту же задачу не выдаёт, пока
+заявка жива (`scan_dispatch.claim_ttl_seconds`); просроченная заявка
+возвращает сегмент в очередь.
+
+```bash
+curl -s http://127.0.0.1:8080/api/v1/agents/scan-tasks \
+  -H "Authorization: Bearer agnt_<токен_агента>"
+```
+
+- **200**: `{"ok": true, "enabled": true, "tasks": [{"assignment_id": N, "subnet": "10.0.0.0/24", "assigned_at": "...", "claimed_at": "...", "note": "..."}]}`.
+- **401**: токен агента отсутствует, неизвестен, отозван или истёк.
+
+#### `POST /api/v1/agents/scan-results`
+
+Результат скана назначенного сегмента. Сервер сохраняет снимок в
+общую базу (`scan_runs.mode = 'agent_scan'`,
+`scan_runs.source_agent_id` — агент-источник; устройства — через
+общий `upsert_device`, дубли не плодятся) и помечает назначение
+завершённым.
+
+```bash
+curl -s -X POST http://127.0.0.1:8080/api/v1/agents/scan-results \
+  -H "Authorization: Bearer agnt_<токен_агента>" \
+  -H 'Content-Type: application/json' \
+  -d '{"assignment_id": 1, "subnet": "10.0.0.0/24",
+       "collected_at": "2026-01-01T00:00:00+00:00",
+       "ports_scanned": false,
+       "devices": [{"ip": "10.0.0.5", "macs": ["aa:bb:..."],
+                     "status": "occupied", "hostname": "pc-1"}]}'
+```
+
+- **200**: `{"ok": true, "result": {"accepted": true, "assignment_id": N, "subnet": "...", "status": "completed", "run_id": N, "devices": N, "online_count": N, "received_at": "..."}}`.
+- Отчёт об ошибке скана: тело `{"assignment_id": N, "status": "failed", "error": "..."}` — назначение помечается `failed`.
+- **400**: некорректное тело (нет `assignment_id`, не-массив `devices`, некорректный IP, подсеть результата не совпадает с назначением).
+- **401**: токен агента недействителен.
+- **404**: назначение не найдено.
+- **409**: назначение принадлежит другому агенту или уже завершено/отозвано (защита от дублей).
+
 ## Управленческий API `/api/admin/v1/*` (направление 6.4)
 
 HTTP-зеркала операций CLI `ncheck-server`: одобрение заявок на
@@ -641,6 +696,26 @@ push-триггер обновлений, отчёты и события. См. 
   неизвестная сборка — **404**.
 - `DELETE /api/admin/v1/builds/<build_id>` — удалить файл и запись;
   не найдена — **404**.
+
+### Распределённое сканирование (пункт 5.1)
+
+- `POST /api/admin/v1/scan-dispatch/assignments` — тело
+  `{"subnet": "10.0.0.0/24", "agent_id": "...", "note": "..."}`:
+  назначить сегмент агенту. Некорректный CIDR/пустое поле — **400**,
+  неизвестный агент — **404**, отозванный агент или дубль активного
+  сегмента — **409** (один сегмент не может быть назначен двум
+  агентам одновременно; уникальный частичный индекс БД). Ответ
+  `{"ok": true, "assignment": {id, subnet, agent_id, status,
+  assigned_at, assigned_by, claimed_at, completed_at, note}}`;
+  операция в журнале аудита (`scan_dispatch_assign`).
+- `POST /api/admin/v1/scan-dispatch/assignments/<id>/revoke` —
+  отозвать активное назначение: сегмент можно назначить другому
+  агенту. Не найдено — **404**, уже завершено/отозвано — **409**;
+  аудит `scan_dispatch_revoke`.
+- Чтение статусов/прогресса — `GET /api/scan-dispatch` (роль
+  viewer+; см. таблицу эндпоинтов): `{enabled, items, total,
+  limit, offset}`, фильтры `status` (`assigned|completed|failed|
+  revoked`), `agent_id`, `subnet`.
 
 ## Примеры curl
 

@@ -238,6 +238,47 @@ def build_parser():
         "current", help="Текущая целевая сборка или «не назначена»"
     )
 
+    scan_dispatch = sub.add_parser(
+        "scan-dispatch",
+        help="Распределённое сканирование агентами (пункт 5.1 плана "
+             "развития): назначение сегментов enrolled-агентам и "
+             "история назначений",
+    )
+    scan_dispatch_sub = scan_dispatch.add_subparsers(
+        dest="scan_dispatch_command", required=True
+    )
+    sd_assign = scan_dispatch_sub.add_parser(
+        "assign", help="Назначить сегмент (CIDR) агенту"
+    )
+    sd_assign.add_argument(
+        "subnet", help="Подсеть в CIDR-нотации, например 10.0.0.0/24"
+    )
+    sd_assign.add_argument(
+        "--agent", required=True, help="Id агента из agent list"
+    )
+    sd_assign.add_argument(
+        "--note", default="", help="Заметка к назначению (до 500 символов)"
+    )
+    sd_revoke = scan_dispatch_sub.add_parser(
+        "revoke",
+        help="Отозвать активное назначение: сегмент можно назначить "
+             "другому агенту",
+    )
+    sd_revoke.add_argument(
+        "assignment_id", type=int,
+        help="Id назначения из scan-dispatch list",
+    )
+    sd_list = scan_dispatch_sub.add_parser(
+        "list", help="История назначений (с фильтрами)"
+    )
+    sd_list.add_argument(
+        "--status", default=None,
+        help="Фильтр статуса: assigned|completed|failed|revoked",
+    )
+    sd_list.add_argument(
+        "--agent", default=None, help="Фильтр по id агента"
+    )
+
     serve = sub.add_parser("serve", help="Запустить API и веб-дашборд")
     serve.add_argument("--host", default=settings.get("server.host"))
     serve.add_argument("--port", type=int, default=settings.get("server.port"))
@@ -666,6 +707,60 @@ def main(argv=None):
             print(f"[!] Агент {args.agent_id} не найден или уже отозван",
                   file=sys.stderr)
             return 1
+        finally:
+            conn.close()
+
+    if args.command == "scan-dispatch":
+        store.init_server_db()
+        conn = store.get_server_connection()
+        try:
+            if args.scan_dispatch_command == "assign":
+                try:
+                    assignment = store.create_scan_assignment(
+                        conn, args.subnet, args.agent,
+                        actor="cli", note=args.note,
+                    )
+                except store.DispatchError as exc:
+                    print(f"[!] {exc}", file=sys.stderr)
+                    return 1
+                print(f"[+] Назначение id={assignment['id']}: сегмент "
+                      f"{assignment['subnet']} -> агент "
+                      f"{assignment['agent_id']}")
+                return 0
+            if args.scan_dispatch_command == "revoke":
+                try:
+                    assignment = store.revoke_scan_assignment(
+                        conn, args.assignment_id, actor="cli"
+                    )
+                except store.DispatchError as exc:
+                    print(f"[!] {exc}", file=sys.stderr)
+                    return 1
+                print(f"[+] Назначение id={assignment['id']} отозвано: "
+                      f"сегмент {assignment['subnet']} больше не назначен")
+                return 0
+            # list
+            try:
+                items, total = store.list_scan_assignments(
+                    conn,
+                    status=args.status,
+                    agent_id=args.agent,
+                )
+            except ValueError as exc:
+                print(f"[!] {exc}", file=sys.stderr)
+                return 1
+            if not items:
+                print("[i] Назначений нет")
+                return 0
+            for item in items:
+                agent = item["agent_id"] or "(не назначен)"
+                line = (f"{item['id']}; {item['subnet']}; {agent}; "
+                        f"статус={item['status']}; "
+                        f"назначено={item['assigned_at']}")
+                if item["completed_at"]:
+                    line += f"; завершено={item['completed_at']}"
+                print(line)
+            print(f"[i] Всего: {total}")
+            return 0
         finally:
             conn.close()
 

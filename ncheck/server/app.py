@@ -120,7 +120,9 @@ def create_app(db_path=None, stale_after_seconds=None,
                enroll_window_minutes=None, agent_token_ttl_days=None,
                enroll_request_ttl_hours=None, include_dashboard=None,
                agent_report_interval_seconds=None,
-               session_ttl_hours=None):
+               session_ttl_hours=None,
+               scan_dispatch_enabled=None,
+               scan_dispatch_claim_ttl_seconds=None):
     """Создаёт приложение. Для тестов можно передать временный путь БД.
 
     ``auth_required`` — обязательна ли аутентификация /api/* ключами RBAC
@@ -133,6 +135,9 @@ def create_app(db_path=None, stale_after_seconds=None,
     ``include_dashboard``
     — отдавать ли веб-дашборд («/»); при None берётся из
     ``server.dashboard_enabled`` (False — режим «только API»).
+    ``scan_dispatch_enabled`` и ``scan_dispatch_claim_ttl_seconds``
+    (пункт 5.1, распределённое сканирование агентами) аналогично
+    берутся из конфигурации ``scan_dispatch.*`` при None.
     """
     if stale_after_seconds is None:
         stale_after_seconds = settings.get("server.agent_stale_after_seconds")
@@ -164,6 +169,12 @@ def create_app(db_path=None, stale_after_seconds=None,
         session_ttl_hours = settings.get("server.session_ttl_hours")
     if include_dashboard is None:
         include_dashboard = bool(settings.get("server.dashboard_enabled"))
+    if scan_dispatch_enabled is None:
+        scan_dispatch_enabled = bool(settings.get("scan_dispatch.enabled"))
+    if scan_dispatch_claim_ttl_seconds is None:
+        scan_dispatch_claim_ttl_seconds = settings.get(
+            "scan_dispatch.claim_ttl_seconds"
+        )
     if not include_dashboard:
         logger.info(
             "Веб-дашборд отключён (server.dashboard_enabled=false): "
@@ -792,6 +803,42 @@ def create_app(db_path=None, stale_after_seconds=None,
                             "limit": limit, "offset": offset})
         finally:
             conn.close()
+
+    @app.get("/api/scan-dispatch")
+    def scan_dispatch_list():
+        """Назначения сегментов агентам (пункт 5.1, роль viewer+).
+
+        Фильтры: status (assigned|completed|failed|revoked), agent_id,
+        subnet; пагинация limit/offset. Контракт ответа:
+        ``{enabled, items, total, limit, offset}`` — статусы и прогресс
+        распределённого сканирования.
+        """
+        conn = connect()
+        try:
+            try:
+                limit, offset = store.clamp_page_limit(
+                    request.args.get("limit") or store.DEFAULT_PAGE_LIMIT,
+                    request.args.get("offset") or 0,
+                )
+                items, total = store.list_scan_assignments(
+                    conn,
+                    status=request.args.get("status") or None,
+                    agent_id=request.args.get("agent_id") or None,
+                    subnet=request.args.get("subnet") or None,
+                    limit=limit,
+                    offset=offset,
+                )
+            except ValueError as exc:
+                return _error(str(exc), 400)
+        finally:
+            conn.close()
+        return jsonify({
+            "enabled": bool(scan_dispatch_enabled),
+            "items": items,
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+        })
 
     @app.get("/api/scans/compare")
     def scans_compare():
@@ -1677,6 +1724,128 @@ def create_app(db_path=None, stale_after_seconds=None,
             conn.close()
         return jsonify({"items": items, "total": len(items)}), 200
 
+    # --- Распределённое сканирование агентами (пункт 5.1) ----------------
+    # Контур агентов: задачи (назначенные сегменты) и приём результатов
+    # сканов. Аутентификация — постоянным токеном агента (как report/
+    # config); маршруты доступны и на отдельном агентском порте.
+
+    def _authenticate_agent_request():
+        """Токен агента для эндпоинтов распределённого сканирования.
+
+        Возвращает пару ``(agent, None)`` при успехе или
+        ``(None, ответ_ошибки)``: 401 при отсутствии/неизвестном/
+        отозванном/истёкшем токене (та же механика, что у отчётов).
+        """
+        token = _bearer_token()
+        if not token:
+            return None, _error(
+                "Требуется Authorization: Bearer <токен агента>", 401
+            )
+        conn = connect()
+        try:
+            status = store.agent_token_status(conn, token)
+            if status == "unknown":
+                return None, _error("Неизвестный токен агента", 401)
+            if status != "ok":
+                return None, _error(
+                    "Токен агента отозван или истёк: требуется повторная "
+                    "регистрация — выполните ncheck-agent enroll --force, "
+                    "затем администратор одобряет заявку "
+                    "(ncheck-server agent pending / approve)",
+                    401,
+                )
+            agent = store.authenticate_agent(conn, token)
+        finally:
+            conn.close()
+        if agent is None:
+            return None, _error("Неизвестный токен агента", 401)
+        return agent, None
+
+    @app.get("/api/v1/agents/scan-tasks")
+    def agent_scan_tasks():
+        """Назначенные агенту сегменты для сканирования (пункт 5.1).
+
+        Агент опрашивает эндпоинт в своём цикле (как конфигурацию
+        направление 6.2). При ``scan_dispatch.enabled = false`` —
+        пустой список задач (функция выключена). Назначение заявляется
+        за агентом; просроченные заявки возвращаются в очередь
+        (``scan_dispatch.claim_ttl_seconds``). 200: ``{"ok": true,
+        "enabled": bool, "tasks": [{assignment_id, subnet, ...}]}``;
+        401 — токен агента отсутствует, неизвестен, отозван или истёк.
+        """
+        agent, denied = _authenticate_agent_request()
+        if denied is not None:
+            return denied
+        conn = connect()
+        try:
+            if not scan_dispatch_enabled:
+                return jsonify(
+                    {"ok": True, "enabled": False, "tasks": []}
+                ), 200
+            tasks = store.fetch_scan_tasks(
+                conn,
+                agent["agent_id"],
+                claim_ttl_seconds=scan_dispatch_claim_ttl_seconds,
+            )
+        finally:
+            conn.close()
+        logger.debug(
+            "Задачи скана выданы: агент_id=%s, задач=%d, IP=%s",
+            agent["agent_id"], len(tasks), request.remote_addr or "?",
+        )
+        return jsonify({"ok": True, "enabled": True, "tasks": tasks}), 200
+
+    @app.post("/api/v1/agents/scan-results")
+    def agent_scan_results():
+        """Результат скана назначенного сегмента (пункт 5.1).
+
+        Тело: ``{"assignment_id": N, "subnet": "...", "collected_at":
+        "...", "ports_scanned": bool, "devices": [...]}`` либо отчёт об
+        ошибке ``{"assignment_id": N, "status": "failed", "error":
+        "..."}``. Сервер сохраняет снимок (mode='agent_scan',
+        scan_runs.source_agent_id) и помечает назначение завершённым;
+        повторный отчёт по завершённому назначению отклоняется (409 —
+        защита от дублей). 400 — некорректное тело; 404 — назначение
+        не найдено; 401 — токен агента недействителен.
+        """
+        agent, denied = _authenticate_agent_request()
+        if denied is not None:
+            return denied
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return _error("Ожидался JSON-объект", 400)
+        conn = connect()
+        try:
+            result = store.record_agent_scan_result(
+                conn,
+                agent,
+                data,
+                db_path=store_path,
+                remote_ip=request.remote_addr or "",
+                history_limit=history_limit,
+            )
+        except store.DispatchNotFound as exc:
+            logger.warning(
+                "Результат скана отклонён: %s, IP=%s",
+                exc, request.remote_addr or "?",
+            )
+            return _error(str(exc), 404)
+        except store.DispatchConflict as exc:
+            logger.warning(
+                "Результат скана отклонён: %s, IP=%s",
+                exc, request.remote_addr or "?",
+            )
+            return _error(str(exc), 409)
+        except store.DispatchError as exc:
+            logger.warning(
+                "Некорректный результат скана: %s, IP=%s",
+                exc, request.remote_addr or "?",
+            )
+            return _error(str(exc), 400)
+        finally:
+            conn.close()
+        return jsonify({"ok": True, "result": result}), 200
+
     # --- Управленческий API (направление 6.4, PR-A) ----------------------
     # HTTP-зеркала операций CLI ``ncheck-server`` (одобрение/отклонение
     # заявок, ротация и отзыв агентов, настройки, API-ключи, целевая
@@ -2049,6 +2218,84 @@ def create_app(db_path=None, stale_after_seconds=None,
             details=f"build_id={build_id}",
         )
         return jsonify({"ok": True, "build_id": build_id}), 200
+
+    @app.post("/api/admin/v1/scan-dispatch/assignments")
+    def admin_scan_dispatch_assign():
+        """Назначить сегмент агенту (пункт 5.1, роль admin).
+
+        Тело: ``{"subnet": "10.0.0.0/24", "agent_id": "...", "note":
+        "..."}``. Один активный сегмент не может быть назначен двум
+        агентам (409 при конфликте). Операция пишется в журнал аудита.
+        """
+        data = _admin_body()
+        subnet = data.get("subnet")
+        agent_id = data.get("agent_id")
+        if not isinstance(subnet, str) or not subnet.strip():
+            return _error(
+                "Поле subnet должно быть непустой строкой (CIDR)", 400
+            )
+        if not isinstance(agent_id, str) or not agent_id.strip():
+            return _error(
+                "Поле agent_id должно быть непустой строкой", 400
+            )
+        conn = connect()
+        try:
+            assignment = store.create_scan_assignment(
+                conn, subnet, agent_id,
+                actor=_actor_name(),
+                note=str(data.get("note") or "")[:500],
+            )
+        except store.DispatchNotFound as exc:
+            return _error(str(exc), 404)
+        except store.DispatchConflict as exc:
+            return _error(str(exc), 409)
+        except store.DispatchError as exc:
+            return _error(str(exc), 400)
+        finally:
+            conn.close()
+        _audit(
+            actor=_actor_name(), action="scan_dispatch_assign",
+            details=(f"assignment_id={assignment['id']} "
+                     f"subnet={assignment['subnet']} "
+                     f"agent_id={agent_id}"),
+            ip=request.remote_addr or "",
+        )
+        logger.info(
+            "Сегмент назначен агенту через API: subnet=%s, agent_id=%s",
+            assignment["subnet"], agent_id,
+        )
+        return jsonify({"ok": True, "assignment": assignment}), 200
+
+    @app.post("/api/admin/v1/scan-dispatch/assignments/<int:assignment_id>/revoke")
+    def admin_scan_dispatch_revoke(assignment_id):
+        """Отозвать активное назначение (пункт 5.1, роль admin).
+
+        Сегмент возвращается в нераспределённые и может быть назначен
+        другому агенту. 404 — назначение не найдено; 409 — назначение
+        уже завершено/отозвано. Операция пишется в журнал аудита.
+        """
+        conn = connect()
+        try:
+            assignment = store.revoke_scan_assignment(
+                conn, assignment_id, actor=_actor_name()
+            )
+        except store.DispatchNotFound as exc:
+            return _error(str(exc), 404)
+        except store.DispatchError as exc:
+            return _error(str(exc), 409)
+        finally:
+            conn.close()
+        _audit(
+            actor=_actor_name(), action="scan_dispatch_revoke",
+            details=f"assignment_id={assignment_id} "
+                    f"subnet={assignment['subnet']}",
+            ip=request.remote_addr or "",
+        )
+        logger.info(
+            "Назначение отозвано через API: id=%d, subnet=%s",
+            assignment_id, assignment["subnet"],
+        )
+        return jsonify({"ok": True, "assignment": assignment}), 200
 
     @app.errorhandler(404)
     def not_found(_exc):

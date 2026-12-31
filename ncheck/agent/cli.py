@@ -12,12 +12,14 @@ from ncheck import __version__
 from ncheck.agent import updater
 from ncheck.agent.client import (
     AgentClientError,
+    AgentTokenRejected,
     enroll,
     fetch_agent_config,
     load_state,
     run_agent,
 )
 from ncheck.agent.collector import build_report, collect_inventory
+from ncheck.agent.dispatch import process_scan_dispatch
 
 logger = logging.getLogger(__name__)
 
@@ -195,6 +197,17 @@ def build_parser():
                      help="Отправить один отчёт и завершиться")
     run.add_argument("--timeout", type=float, default=15)
 
+    scan = sub.add_parser(
+        "scan",
+        help="Один проход распределённого сканирования (пункт 5.1): "
+             "получить назначенные сервером сегменты, просканировать и "
+             "отправить результаты",
+    )
+    scan.add_argument("--state-file", default=default_state_file())
+    scan.add_argument("--timeout", type=float, default=30,
+                      help="Таймаут HTTP-запросов к серверу в секундах "
+                           "(по умолчанию 30)")
+
     update_parent = argparse.ArgumentParser(add_help=False)
     update_parent.add_argument(
         "--state-file", default=default_state_file(),
@@ -282,6 +295,32 @@ def main(argv=None):
         if not ok:
             logger.error("агент завершил работу с ошибкой")
         return 0 if ok else 1
+    if args.command == "scan":
+        logger.info("распределённый скан: файл состояния=%s",
+                    args.state_file)
+        try:
+            state = load_state(args.state_file)
+        except AgentClientError as exc:
+            logger.error("не удалось загрузить состояние агента: %s", exc)
+            print(f"[!] {exc}", file=sys.stderr)
+            return 1
+        try:
+            summary = process_scan_dispatch(state, timeout=args.timeout)
+        except AgentTokenRejected as exc:
+            logger.error("токен агента отклонён сервером: %s", exc)
+            print(f"[!] {exc}", file=sys.stderr)
+            return 1
+        except AgentClientError as exc:
+            logger.error("распределённый скан завершился ошибкой: %s", exc)
+            print(f"[!] {exc}", file=sys.stderr)
+            return 1
+        if not summary["enabled"]:
+            print("[i] Распределённое сканирование на сервере выключено "
+                  "(scan_dispatch.enabled = false)")
+            return 0
+        print(f"[i] Задач: {summary['tasks']}, выполнено: "
+              f"{summary['completed']}, ошибок: {summary['errors']}")
+        return 0 if summary["errors"] == 0 else 1
     if args.command == "update":
         return _run_update_command(args)
     logger.debug("команда не распознана, выводится справка")

@@ -70,6 +70,18 @@ DEFAULT_CONFIG = {
         # Проверять PRAGMA integrity_check до и после копии.
         "integrity_check": True,
     },
+    # Распределённое сканирование агентами (пункт 5.1 плана развития):
+    # сервер назначает подсети enrolled-агентам, агенты сканируют свои
+    # сегменты и отправляют результаты на сервер. Выключено по умолчанию.
+    "scan_dispatch": {
+        # Главный переключатель: false — сервер не выдаёт агентам
+        # сегменты (назначения можно создавать, но задачи не выдаются).
+        "enabled": False,
+        # Время жизни заявки сегмента на агента, секунды: если результат
+        # не пришёл за этот срок, назначение может быть выдано снова
+        # (агент мог упасть между получением задачи и отправкой отчёта).
+        "claim_ttl_seconds": 3600,
+    },
     "server": {
         "host": "127.0.0.1",
         "port": 8080,
@@ -318,6 +330,13 @@ def _apply_env(cfg):
         "NCHECK_DB": (("storage", "database"), str),
 
         "NCHECK_DEFAULT_REPORT": (("reports", "default_excel"), str),
+
+        "NCHECK_SCAN_DISPATCH_ENABLED": (
+            ("scan_dispatch", "enabled"), _to_bool
+        ),
+        "NCHECK_SCAN_DISPATCH_CLAIM_TTL": (
+            ("scan_dispatch", "claim_ttl_seconds"), int
+        ),
 
         "NCHECK_SERVER_HOST": (("server", "host"), str),
         "NCHECK_SERVER_PORT": (("server", "port"), int),

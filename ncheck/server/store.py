@@ -29,7 +29,7 @@ from ncheck.agent_schema import (
     ReportValidationError,
     validate_report_payload,
 )
-from ncheck.config import STATUS_OCCUPIED
+from ncheck.config import STATUS_CONFLICT, STATUS_OCCUPIED
 from ncheck.server import auth
 from ncheck.timeutil import iso_utc, parse_time, utc_now
 
@@ -95,6 +95,9 @@ CREATE INDEX IF NOT EXISTS idx_agent_reports_agent
 # (интервал отчётов и другие параметры; таблица agent_settings).
 # v8 (направление 6.3): сборки агентов на сервере (pull-обновления):
 # таблица agent_builds и колонки статусов обновлений в agents.
+# v10 (пункт 5.1): распределённое сканирование агентами — назначения
+# сегментов (scan_assignments) и источник скан-снимка
+# (scan_runs.source_agent_id).
 
 # Этап 4.2: отзыв токенов регистрации и жизненный цикл постоянных токенов
 # агентов (срок жизни, ротация, отзыв). Колонки добавляются к существующим
@@ -213,6 +216,35 @@ ALTER TABLE audit_log ADD COLUMN prev_hash TEXT;
 ALTER TABLE audit_log ADD COLUMN hash TEXT;
 """
 
+# Пункт 5.1 плана развития: распределённое сканирование агентами. Сервер
+# назначает подсети (CIDR) enrolled-агентам; агент получает задачу,
+# сканирует сегмент и отправляет результат, который сервер сохраняет как
+# обычный скан-снимок (mode='agent_scan', scan_runs.source_agent_id).
+# Уникальный частичный индекс не дает назначить один и тот же активный
+# сегмент двум агентам; строки хранят историю назначений (assigned ->
+# completed/failed/revoked).
+SCAN_DISPATCH_SCHEMA = """
+CREATE TABLE IF NOT EXISTS scan_assignments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    subnet TEXT NOT NULL,
+    agent_pk INTEGER REFERENCES agents(id) ON DELETE SET NULL,
+    status TEXT NOT NULL DEFAULT 'assigned',
+    assigned_at TEXT NOT NULL,
+    assigned_by TEXT NOT NULL DEFAULT '',
+    claimed_at TEXT,
+    completed_at TEXT,
+    note TEXT NOT NULL DEFAULT ''
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_scan_assignments_active_subnet
+    ON scan_assignments(subnet) WHERE status = 'assigned';
+
+CREATE INDEX IF NOT EXISTS idx_scan_assignments_agent
+    ON scan_assignments(agent_pk);
+
+ALTER TABLE scan_runs ADD COLUMN source_agent_id TEXT NOT NULL DEFAULT '';
+"""
+
 SERVER_MIGRATIONS = (
     (1, SERVER_SCHEMA),
     (2, auth.AUTH_SCHEMA),
@@ -223,6 +255,7 @@ SERVER_MIGRATIONS = (
     (7, AGENT_SETTINGS_SCHEMA),
     (8, AGENT_BUILDS_SCHEMA),
     (9, AUDIT_CHAIN_SCHEMA),
+    (10, SCAN_DISPATCH_SCHEMA),
 )
 
 # Актуальная версия серверной схемы.
@@ -2591,4 +2624,356 @@ def set_event_state(conn, event_id, state, actor="", now=None):
         "state": state,
         "actor": str(actor or ""),
         "updated_at": updated_at,
+    }
+
+
+# ---------- Распределённое сканирование агентами (пункт 5.1) ----------
+
+DISPATCH_STATUSES = ("assigned", "completed", "failed", "revoked")
+
+
+class DispatchError(ValueError):
+    """Некорректная операция назначения/результата сегмента."""
+
+
+class DispatchNotFound(DispatchError):
+    """Назначение или агент не найдены."""
+
+
+class DispatchConflict(DispatchError):
+    """Конфликт назначения: дубль сегмента, чужое/завершённое назначение."""
+
+
+def _canonical_cidr(subnet):
+    """Каноническая строка CIDR; DispatchError при некорректном значении."""
+    import ipaddress
+
+    try:
+        network = ipaddress.ip_network(str(subnet).strip(), strict=False)
+    except ValueError as exc:
+        raise DispatchError(f"Некорректная подсеть {subnet!r}: {exc}") from exc
+    return str(network)
+
+
+_ASSIGNMENT_SELECT = (
+    "SELECT a.*, g.agent_id AS agent_id, g.hostname AS agent_hostname "
+    "FROM scan_assignments a "
+    "LEFT JOIN agents g ON g.id = a.agent_pk"
+)
+
+
+def _assignment_view(row):
+    """Строка scan_assignments -> словарь для API/CLI."""
+    return {
+        "id": row["id"],
+        "subnet": row["subnet"],
+        "agent_pk": row["agent_pk"],
+        "agent_id": row["agent_id"],
+        "hostname": row["agent_hostname"],
+        "status": row["status"],
+        "assigned_at": row["assigned_at"],
+        "assigned_by": row["assigned_by"],
+        "claimed_at": row["claimed_at"],
+        "completed_at": row["completed_at"],
+        "note": row["note"],
+    }
+
+
+def _find_agent_by_id(conn, agent_id):
+    return conn.execute(
+        "SELECT * FROM agents WHERE agent_id = ?",
+        (str(agent_id or "").strip(),),
+    ).fetchone()
+
+
+def create_scan_assignment(conn, subnet, agent_id, actor="cli", now=None,
+                           note=""):
+    """Назначает сегмент (CIDR) enrolled-агенту.
+
+    Защита от дублей: один и тот же активный сегмент не может быть
+    назначен двум агентам (проверка до вставки + уникальный частичный
+    индекс ``idx_scan_assignments_active_subnet``). Возвращает
+    созданное назначение (словарь вида :func:`_assignment_view`).
+    """
+    canonical = _canonical_cidr(subnet)
+    agent = _find_agent_by_id(conn, agent_id)
+    if agent is None:
+        raise DispatchNotFound(f"Агент {agent_id} не найден")
+    if agent["revoked_at"]:
+        raise DispatchConflict(f"Агент {agent_id} отозван")
+    active = conn.execute(
+        "SELECT id FROM scan_assignments"
+        " WHERE subnet = ? AND status = 'assigned'",
+        (canonical,),
+    ).fetchone()
+    if active is not None:
+        raise DispatchConflict(
+            f"Сегмент {canonical} уже назначен (назначение id={active['id']})"
+        )
+    now_dt = parse_time(now) if now is not None else utc_now()
+    cur = conn.execute(
+        """
+        INSERT INTO scan_assignments (
+            subnet, agent_pk, status, assigned_at, assigned_by, note
+        ) VALUES (?, ?, 'assigned', ?, ?, ?)
+        """,
+        (
+            canonical,
+            agent["id"],
+            iso_utc(now_dt),
+            str(actor or "")[:200],
+            str(note or "")[:500],
+        ),
+    )
+    conn.commit()
+    row = conn.execute(
+        _ASSIGNMENT_SELECT + " WHERE a.id = ?", (cur.lastrowid,)
+    ).fetchone()
+    logger.info(
+        "Сегмент назначен: subnet=%s, agent_id=%s, назначение id=%d",
+        canonical, agent["agent_id"], cur.lastrowid,
+    )
+    return _assignment_view(row)
+
+
+def get_scan_assignment(conn, assignment_id):
+    """Назначение по id или None."""
+    row = conn.execute(
+        _ASSIGNMENT_SELECT + " WHERE a.id = ?",
+        (int(assignment_id),),
+    ).fetchone()
+    return _assignment_view(row) if row is not None else None
+
+
+def list_scan_assignments(conn, status=None, agent_id=None, subnet=None,
+                          limit=DEFAULT_PAGE_LIMIT, offset=0):
+    """История назначений с фильтрами. Возвращает (items, total)."""
+    where = []
+    params = []
+    if status is not None:
+        status = str(status).strip()
+        if status not in DISPATCH_STATUSES:
+            raise ValueError(
+                "status должен быть одним из: " + ", ".join(DISPATCH_STATUSES)
+            )
+        where.append("a.status = ?")
+        params.append(status)
+    if agent_id:
+        where.append("g.agent_id = ?")
+        params.append(str(agent_id).strip())
+    if subnet:
+        where.append("a.subnet = ?")
+        params.append(_canonical_cidr(subnet))
+    clause = (" WHERE " + " AND ".join(where)) if where else ""
+    total = conn.execute(
+        "SELECT COUNT(*) AS n FROM scan_assignments a"
+        " LEFT JOIN agents g ON g.id = a.agent_pk" + clause,
+        params,
+    ).fetchone()["n"]
+    rows = conn.execute(
+        _ASSIGNMENT_SELECT + clause
+        + " ORDER BY a.id DESC LIMIT ? OFFSET ?",
+        params + [int(limit), int(offset)],
+    ).fetchall()
+    return [_assignment_view(row) for row in rows], total
+
+
+def revoke_scan_assignment(conn, assignment_id, actor="cli", now=None):
+    """Отзывает активное назначение (сегмент можно назначить другому)."""
+    row = conn.execute(
+        "SELECT * FROM scan_assignments WHERE id = ?",
+        (int(assignment_id),),
+    ).fetchone()
+    if row is None:
+        raise DispatchNotFound(f"Назначение {assignment_id} не найдено")
+    if row["status"] != "assigned":
+        raise DispatchConflict(
+            f"Назначение {assignment_id} уже имеет статус {row['status']}"
+        )
+    now_dt = parse_time(now) if now is not None else utc_now()
+    conn.execute(
+        "UPDATE scan_assignments SET status = 'revoked', completed_at = ?"
+        " WHERE id = ?",
+        (iso_utc(now_dt), row["id"]),
+    )
+    conn.commit()
+    logger.info(
+        "Назначение отозвано: id=%d, subnet=%s, actor=%s",
+        row["id"], row["subnet"], actor,
+    )
+    return get_scan_assignment(conn, row["id"])
+
+
+def fetch_scan_tasks(conn, agent_id, claim_ttl_seconds=3600, now=None):
+    """Возвращает активные сегменты агента и заявляет их за собой.
+
+    Назначения с истёкшей заявкой (агент не отчитался за
+    ``claim_ttl_seconds``) возвращаются в очередь. Возвращает список
+    задач: ``{assignment_id, subnet, assigned_at, claimed_at, note}``.
+    """
+    agent = _find_agent_by_id(conn, agent_id)
+    if agent is None:
+        raise DispatchNotFound(f"Агент {agent_id} не найден")
+    now_dt = parse_time(now) if now is not None else utc_now()
+    now_iso_value = iso_utc(now_dt)
+    try:
+        ttl = max(1, int(claim_ttl_seconds))
+    except (TypeError, ValueError):
+        ttl = 3600
+    cutoff = iso_utc(now_dt - timedelta(seconds=ttl))
+    # Просроченные заявки возвращаем в очередь: агент мог упасть между
+    # получением задачи и отправкой отчёта.
+    conn.execute(
+        "UPDATE scan_assignments SET claimed_at = NULL"
+        " WHERE status = 'assigned' AND claimed_at IS NOT NULL"
+        " AND claimed_at < ?",
+        (cutoff,),
+    )
+    rows = conn.execute(
+        _ASSIGNMENT_SELECT
+        + " WHERE a.status = 'assigned' AND a.agent_pk = ?"
+        " AND (a.claimed_at IS NULL OR a.claimed_at < ?)"
+        " ORDER BY a.assigned_at, a.id",
+        (agent["id"], cutoff),
+    ).fetchall()
+    ids = [row["id"] for row in rows]
+    if ids:
+        conn.execute(
+            "UPDATE scan_assignments SET claimed_at = ?"
+            " WHERE id IN (" + ",".join("?" * len(ids)) + ")",
+            [now_iso_value] + ids,
+        )
+    conn.commit()
+    return [
+        {
+            "assignment_id": row["id"],
+            "subnet": row["subnet"],
+            "assigned_at": row["assigned_at"],
+            "claimed_at": now_iso_value,
+            "note": row["note"],
+        }
+        for row in rows
+    ]
+
+
+def record_agent_scan_result(conn, agent, payload, db_path,
+                             remote_ip="", history_limit=100, now=None):
+    """Сохраняет результат скана сегмента, назначенного агенту.
+
+    Защита от дублей: назначение должно существовать, принадлежать
+    этому агенту и иметь статус ``assigned`` (завершённое назначение
+    повторный отчёт не принимает). Снимок сохраняется через
+    ``db.save_snapshot_to_db`` (mode='agent_scan'); источник
+    дополнительно помечается в ``scan_runs.source_agent_id``.
+    Отчёт об ошибке (``status='failed'``) помечает назначение failed.
+    """
+    if not isinstance(payload, dict):
+        raise DispatchError("Ожидался JSON-объект")
+    try:
+        assignment_id = int(payload.get("assignment_id"))
+    except (TypeError, ValueError):
+        raise DispatchError(
+            "assignment_id должен быть целым числом")
+    row = conn.execute(
+        "SELECT * FROM scan_assignments WHERE id = ?", (assignment_id,)
+    ).fetchone()
+    if row is None:
+        raise DispatchNotFound(f"Назначение {assignment_id} не найдено")
+    if row["agent_pk"] != agent["id"]:
+        raise DispatchConflict(
+            f"Назначение {assignment_id} принадлежит другому агенту"
+        )
+    if row["status"] != "assigned":
+        raise DispatchConflict(
+            f"Назначение {assignment_id} уже имеет статус {row['status']}"
+        )
+
+    now_dt = parse_time(now) if now is not None else utc_now()
+    now_iso_value = iso_utc(now_dt)
+
+    # Отчёт об ошибке скана: назначение помечается failed.
+    if str(payload.get("status") or "").strip().lower() == "failed":
+        conn.execute(
+            "UPDATE scan_assignments SET status = 'failed',"
+            " completed_at = ?, note = ? WHERE id = ?",
+            (now_iso_value,
+             str(payload.get("error") or "")[:500], row["id"]),
+        )
+        conn.commit()
+        logger.warning(
+            "Агент сообщил об ошибке скана сегмента: назначение id=%d,"
+            " agent_id=%s, ошибка=%s",
+            assignment_id, agent["agent_id"],
+            str(payload.get("error") or "")[:200],
+        )
+        return {
+            "accepted": True,
+            "assignment_id": assignment_id,
+            "subnet": row["subnet"],
+            "status": "failed",
+            "received_at": now_iso_value,
+        }
+
+    devices = payload.get("devices")
+    if not isinstance(devices, list):
+        raise DispatchError("Поле devices должно быть массивом")
+    clean_devices = []
+    for dev in devices:
+        if not isinstance(dev, dict):
+            raise DispatchError("Каждый элемент devices должен быть объектом")
+        if not _valid_ipv4(dev.get("ip")):
+            raise DispatchError(
+                f"Некорректный IP устройства: {dev.get('ip')!r}")
+        clean_devices.append(dev)
+
+    if payload.get("subnet"):
+        reported = _canonical_cidr(payload["subnet"])
+        if reported != row["subnet"]:
+            raise DispatchError(
+                f"Подсеть результата {reported} не совпадает с подсетью"
+                f" назначения {row['subnet']}"
+            )
+
+    collected_at = str(payload.get("collected_at") or now_iso_value)
+    online = sum(
+        1 for dev in clean_devices
+        if dev.get("status") in (STATUS_OCCUPIED, STATUS_CONFLICT)
+    )
+    snapshot = {
+        "timestamp": collected_at,
+        "subnet": row["subnet"],
+        "devices": clean_devices,
+        "total_hosts": len(clean_devices),
+        "online_count": online,
+        "offline_count": len(clean_devices) - online,
+        "ports_scanned": bool(payload.get("ports_scanned")),
+    }
+    run_id = db.save_snapshot_to_db(
+        snapshot, db_path=db_path, mode="agent_scan"
+    )
+    conn.execute(
+        "UPDATE scan_runs SET source_agent_id = ? WHERE id = ?",
+        (agent["agent_id"], run_id),
+    )
+    conn.execute(
+        "UPDATE scan_assignments SET status = 'completed',"
+        " completed_at = ? WHERE id = ?",
+        (now_iso_value, assignment_id),
+    )
+    conn.commit()
+    logger.info(
+        "Результат скана агента сохранён: назначение id=%d, agent_id=%s,"
+        " subnet=%s, run_id=%d, устройств=%d (IP=%s)",
+        assignment_id, agent["agent_id"], row["subnet"], run_id,
+        len(clean_devices), remote_ip or "?",
+    )
+    return {
+        "accepted": True,
+        "assignment_id": assignment_id,
+        "subnet": row["subnet"],
+        "status": "completed",
+        "run_id": run_id,
+        "devices": len(clean_devices),
+        "online_count": online,
+        "received_at": now_iso_value,
     }
