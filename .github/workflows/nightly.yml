@@ -1,0 +1,54 @@
+name: Nightly smoke e2e
+
+# Направление 3, п. 3.1 плана развития: ночная сквозная цепочка
+# init-db → API-ключ → serve → enroll/одобрение → отчёт агента →
+# реальный скан ncheck --no-save (127.0.0.0/30) → graceful stop.
+# Ловит регрессии, невидимые юнит-тестам с моками.
+
+on:
+  schedule:
+    # Ежедневно в 03:17 UTC (расхождение с «круглыми» минутами —
+    # чтобы не сталкиваться с пиковой нагрузкой расписаний GitHub).
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-e2e
+  cancel-in-progress: false
+
+jobs:
+  e2e:
+    name: E2E-цепочка (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            pyproject.toml
+
+      - name: Install package (server + agent extras)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[server,agent]"
+
+      - name: Run nightly e2e chain
+        # Скрипт сам создаёт изолированный временный каталог; при сбое
+        # оставляет его в /tmp/ncheck-e2e-* и печатает хвосты логов.
+        run: python scripts/e2e_nightly.py
+
+      - name: Upload e2e logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: nightly-e2e-logs
+          path: /tmp/ncheck-e2e-*
+          if-no-files-found: warn

@@ -42,6 +42,38 @@
 
 ### Added
 
+- **Предложения дедупликации записей реестра (направление 2,
+  п. 2.8)**: подсказка «возможно, это одно устройство» при пересечении
+  портов/hostname/ssh-key у нескольких записей реестра:
+  - модуль `ncheck/dedup.py`: чистая функция
+    `find_dedup_suggestions(devices)` — группы записей реестра
+    (hostname, MAC, IP, открытые порты, SSH host keys), похожие на одно
+    устройство; сигналы `ssh_key_match`/`mac_match`/`hostname_match`/
+    `port_overlap`, уверенность high/medium, человекочитаемые причины;
+    DHCP учтён (IP сигналом не является), один общий порт — не сигнал
+    (ложных срабатываний не даём);
+  - эндпоинт `GET /api/dedup-suggestions` (роль viewer и выше) с
+    пагинацией в контракте `{items,total,limit,offset}`;
+  - тесты: `tests/test_dedup.py` (юнит-тесты модуля + интеграционный
+    тест эндпоинта).
+- **SBOM (CycloneDX) в релизе (направление 4, п. 4.6)**:
+  release-workflow генерирует CycloneDX JSON (`cyclonedx-bom==9.0.2`,
+  `cyclonedx-py environment` по `pyproject.toml`; корневой компонент —
+  проект `ncheck`, версия — из имени собранного колеса) и прикрепляет
+  `ncheck-<версия>-sbom.cdx.json` к GitHub Release наряду с колесом,
+  sdist и автономным агентом Windows.
+- **Nightly smoke e2e (направление 3, п. 3.1)**: сквозная цепочка на
+  реальном окружении — `scripts/e2e_nightly.py`: изолированный
+  временный каталог/БД, `init-db` → API-ключ → `serve` (waitress,
+  loopback) → `enroll` агента с одобрением заявки через admin-API →
+  разовый отчёт агента (`run --once`) → проверки через API с ключом
+  (`/api/agents`, `/api/devices`, `/api/scans`) → реальный скан
+  `ncheck --no-save` по безопасному сегменту 127.0.0.0/30 →
+  `scan-once` с записью снимка в БД → graceful stop; при сбое —
+  ненулевой код возврата, дамп логов и сохранение рабочего каталога.
+  Workflow `.github/workflows/nightly.yml` (cron 03:17 UTC +
+  workflow_dispatch, ubuntu-latest, артефакт логов при failure);
+  юнит-тесты хелперов — `tests/test_e2e_nightly.py`.
 - **Индикатор полноты карточки устройств (направление 2, п. 2.7)**:
   модуль `ncheck/completeness.py` — 12 полей карточки с источником
   заполнения (сканер/агент/вручную); `completeness` (X из 12, пробелы
@@ -61,6 +93,20 @@
   `expires_in_days` (`null` у бессрочных ключей), `/api/overview` —
   блоком `api_keys`, на дашборде — баннер «N ключей истекают в
   ближайшие 7 дней».
+- **Фаззинг-тесты парсеров IP/MAC/CIDR и payload'ов агента
+  (направление 3, п. 3.5)**: `tests/test_fuzz.py` на hypothesis —
+  произвольные строки/байты и JSON-структуры подаются в валидаторы
+  (`store._valid_ipv4`, `collector._normalize_mac`, `db._normalize_macs`,
+  регулярки `assets`, `freeips.ReservedRanges.parse`,
+  `utils.check_subnet_matches`, `settings.get_scan_subnets`,
+  `updater.parse_version`, `agent_schema.validate_report_payload`) и в
+  endpoint `/api/v1/agents/report`: мусор не роняет сканер/сервер и не
+  принимается за валидный ввод (accepted-значения перепроверяются
+  каноническим парсером; сервер отвечает только 200/400, никогда 500).
+  Покрыты граничные случаи: `0.0.0.0`, `255.255.255.255`,
+  `::ffff:1.2.3.4`, MAC с разными разделителями и регистром. Бюджет —
+  200 примеров на тест, `hypothesis==6.179.0` в dev-зависимостях.
+
 - **Пайплайн безопасности зависимостей (направление 3, п. 3.6)**:
   job `security-audit` в CI (`pip-audit==2.10.1` в dev-зависимостях,
   аудит установленного окружения по базе OSV; единственное исключение
@@ -248,6 +294,15 @@
   решение задокументировано в `docs/api.md` (раздел «Документация API
   (OpenAPI)»), поведение закреплено регрессионными тестами
   `tests/test_api.py`.
+
+### Fixed
+
+- **Парсеры не падают на unicode-цифрах (найдено фаззингом, п. 3.5)**:
+  `updater.parse_version`, `store._ip_sort_key` и `assets.find_device`
+  опирались на `str.isdigit()`, который истинен и для «²»/«１», а `int()`
+  принимает только ASCII-цифры — на таких значениях поднимался
+  `ValueError`. Теперь требуется ещё и `str.isascii()`; регрессионные
+  тесты — в `tests/test_fuzz.py`.
 
 ## [2.2.1] - 2026-12-30
 

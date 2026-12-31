@@ -273,7 +273,9 @@ def parse_version(value):
         return None
     parts = []
     for chunk in text.split("."):
-        if not chunk.isdigit():
+        # isdigit() истинна и для «²»/«１», а int() принимает только
+        # ASCII-цифры — требуем ASCII, иначе ValueError (фаззинг 3.5).
+        if not chunk.isascii() or not chunk.isdigit():
             return None
         parts.append(int(chunk))
     return tuple(parts) if parts else None
