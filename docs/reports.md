@@ -146,13 +146,14 @@
 
 ## HTML-дашборды: один шаблон, два режима
 
-Источник истины разметки — `ncheck/web/dashboard.html` (KPI-карточки, диаграммы, таблица с фильтрами, таймлайн, вкладки). Шаблон содержит плейсхолдер `/*__EMBEDDED_DATA__*/ null` и CSP-nonce `__CSP_NONCE__`.
+Источники дашборда — `web-src/` (`dashboard.html` — скелет разметки, `dashboard.css`, `dashboard.js` со словарём i18n ru/en и логикой вкладок); скрипт `scripts/build_dashboard.py` собирает из них единый артефакт `ncheck/web/dashboard.html` (KPI-карточки, диаграммы, таблица с фильтрами, таймлайн, вкладки) с плейсхолдером `/*__EMBEDDED_DATA__*/ null` и CSP-nonce `__CSP_NONCE__`. Расхождение артефакта с источниками ловит `tests/test_dashboard_build.py`.
 
 ### Живой дашборд сервера
 
 - `GET /` Flask-приложения отдаёт файл шаблона, подменяя `__CSP_NONCE__` одноразовым nonce (CSP без `unsafe-inline`).
 - `window.NCHECK_EMBEDDED` остаётся `null` — JS берёт данные из `/api/*` (overview, devices, scans, agents, events) и опрашивает API.
-- Вкладки: **Активы**, **История сканов**, **События / алерты**, **Агенты**.
+- Вход по API-ключу (`POST /api/login`): серверная httpOnly-сессия `ncheck_session` (TTL — `server.session_ttl_hours`); ключ не хранится в localStorage браузера (пункт 4.8).
+- Вкладки: **Активы**, **История сканов**, **События / алерты**, **Агенты**, **Уведомления**, **Отчёты**, **Свободные IP**, **Обогащение**, **Аналитика**, **Аудит**; переключатель языка ru/en в шапке (выбор — localStorage `ncheck_lang`).
 
 ### Статический снимок (`ncheck --html FILE`)
 
@@ -172,3 +173,5 @@
 ## Экспорт из API (этап 3.4)
 
 Команды сервера: `GET /api/export/devices` и `GET /api/export/events` с параметром `format=csv|json|xlsx`. Колонки фиксируются в `EXPORT_DEVICE_COLUMNS` (ID, IP, MAC, hostname, friendly name, производитель, тип, модель, ОС, статус, уверенность, first/last seen, инвентарный номер, расположение, ответственный) и `EXPORT_EVENT_COLUMNS` (ID, время, тип, IP, ID устройства, hostname, friendly name, детали). Имя файла: `<база>-<UTC-метка>.<fmt>`; каждый экспорт пишется в журнал аудита. Фильтры совпадают с соответствующими `/api/*` (status/q/sort для устройств, event_type для событий); выгрузка идёт без пагинации (`limit=None`). Требуют роль не ниже operator.
+
+Отдельный экспорт отчёта о свободных IP — `GET /api/export/free-ips` (роль operator, аудит `export_free_ips`, `?subnet=` можно повторять): CSV — сводка занятости по подсетям, XLSX — листы «Сводка»/«Свободные блоки»/«Подозрительные», JSON — полная структура отчёта (`ncheck/freeips.py`, сборка bytes — `build_freeips_csv_bytes`/`build_freeips_json_bytes`/`build_freeips_xlsx_bytes` в `ncheck/reports.py`).
