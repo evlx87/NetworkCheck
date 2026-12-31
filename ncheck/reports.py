@@ -408,10 +408,55 @@ def write_subnet_trend_sheet(wb, subnet_trend):
     autosize(ws)
 
 
+# План 1.2: потолок строк раздела «Изменения сети» в отчётах.
+MAX_CHANGES_ROWS = 100
+
+
+def _changes_text(item):
+    """Человекочитаемое «что изменилось» для записи ленты изменений (1.2)."""
+    kind = str(item.get("kind") or "")
+    if kind == "field_change":
+        field = str(item.get("field") or "поле")
+        old = str(item.get("old_value") or "").strip() or "—"
+        new = str(item.get("new_value") or "").strip() or "—"
+        return f"{field}: {old} → {new}"
+    if kind == "agent_registration":
+        return str(item.get("details") or "").strip() or "новая регистрация агента"
+    return str(item.get("details") or "")
+
+
+def write_changes_sheet(wb, changes, total=None):
+    """Лист «Изменения сети» (пункт 1.2): единая хронология изменений
+    инвентаря — события, пополевиные изменения, регистрации агентов."""
+    rows = [r for r in (changes or []) if isinstance(r, dict)]
+    ws = wb.create_sheet("Изменения сети")
+    ws.append(["Время", "Тип", "Устройство", "IP", "Что изменилось"])
+    shown = 0
+    for item in rows:
+        if shown >= MAX_CHANGES_ROWS:
+            break
+        device = str(item.get("friendly_name") or item.get("hostname") or "")
+        ws.append([
+            str(item.get("ts") or ""),
+            str(item.get("event_type") or ""),
+            device,
+            str(item.get("ip") or ""),
+            _changes_text(item),
+        ])
+        shown += 1
+    if not shown:
+        ws.append(["Нет данных."])
+    total = len(rows) if total is None else int(total)
+    if total > shown:
+        ws.append([f"…показаны первые {shown} из {total} изменений."])
+    autosize(ws)
+
+
 def build_excel_report_bytes(snapshot, previous=None, known_count=0,
-                            subnet_trend=None):
+                            subnet_trend=None, changes=None,
+                            changes_total=None):
     """Excel-отчёт как bytes: Сводка + Все IP + [Сравнение] + Статистика +
-    [Тренд подсетей] (пункт 1.1)."""
+    [Тренд подсетей] (пункт 1.1) + [Изменения сети] (пункт 1.2)."""
     wb = Workbook()
     wb.remove(wb.active)
     write_summary_sheet(wb, snapshot, known_count)
@@ -421,6 +466,8 @@ def build_excel_report_bytes(snapshot, previous=None, known_count=0,
     write_stats_sheet(wb, snapshot)
     if subnet_trend:
         write_subnet_trend_sheet(wb, subnet_trend)
+    if changes is not None:
+        write_changes_sheet(wb, changes, total=changes_total)
     buffer = io.BytesIO()
     wb.save(buffer)
     return buffer.getvalue()
@@ -558,10 +605,52 @@ def _pdf_subnet_trend_section(pdf, rows, max_subnets=6):
         )
 
 
+def _pdf_changes_section(pdf, changes, total=None, max_rows=25):
+    """Секция «Изменения сети за период» (пункт 1.2): хронология изменений."""
+    rows = [r for r in (changes or []) if isinstance(r, dict)]
+    pdf.ln(3)
+    pdf.set_text_color(15, 30, 55)
+    pdf.set_font(_PDF_FONT_FAMILY, "B", 12)
+    pdf.cell(0, 8, "Изменения сети за период",
+             new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    pdf.set_font(_PDF_FONT_FAMILY, "", 10)
+    pdf.set_text_color(30, 41, 59)
+    if not rows:
+        pdf.set_text_color(95, 105, 125)
+        pdf.cell(0, 6, "Нет данных.", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+        return
+    shown = rows[:max_rows]
+    with pdf.table(col_widths=(2.2, 1.6, 1.0, 3.2), line_height=5,
+                   padding=1.2,
+                   headings_style=FontFace(emphasis="BOLD",
+                                           fill_color=(226, 232, 240))) as table:
+        head = table.row()
+        head.cell("Время")
+        head.cell("Тип")
+        head.cell("IP")
+        head.cell("Что изменилось")
+        for item in shown:
+            row = table.row()
+            row.cell(_pdf_trunc(str(item.get("ts") or "—"), 24))
+            row.cell(_pdf_trunc(str(item.get("event_type") or "—"), 20))
+            row.cell(_pdf_trunc(str(item.get("ip") or "—"), 16))
+            row.cell(_pdf_trunc(_changes_text(item), 60))
+    total = len(rows) if total is None else int(total)
+    if total > len(shown):
+        pdf.set_font(_PDF_FONT_FAMILY, "", 9)
+        pdf.set_text_color(95, 105, 125)
+        pdf.cell(
+            0, 6,
+            f"…показаны первые {len(shown)} из {total} изменений.",
+            new_x=XPos.LMARGIN, new_y=YPos.NEXT,
+        )
+
+
 def build_pdf_report_bytes(snapshot, previous=None, known_count=0,
-                          subnet_trend=None):
+                          subnet_trend=None, changes=None,
+                          changes_total=None):
     """PDF-отчёт как bytes: сводка, [сравнение], таблица устройств, тренд
-    занятости подсетей (пункт 1.1).
+    занятости подсетей (пункт 1.1), [изменения сети за период] (пункт 1.2).
 
     Кириллица — встроенным DejaVu Sans (ncheck/fonts/, лицензия приложена;
     стандартные шрифты PDF кириллицу не поддерживают). Используют API
@@ -713,6 +802,9 @@ def build_pdf_report_bytes(snapshot, previous=None, known_count=0,
     # --- Тренд занятости подсетей (пункт 1.1) ---
     if subnet_trend:
         _pdf_subnet_trend_section(pdf, subnet_trend)
+    # --- Изменения сети за период (пункт 1.2) ---
+    if changes is not None:
+        _pdf_changes_section(pdf, changes, total=changes_total)
 
     logger.debug("PDF-отчёт сформирован: устройств %d", len(devices))
     return bytes(pdf.output())

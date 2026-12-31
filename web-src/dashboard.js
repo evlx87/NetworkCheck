@@ -251,6 +251,24 @@ const I18N = {
     "event_type.CERT_EXPIRING": "Истекает сертификат",
     "event_type.API_KEY_EXPIRING": "Истекает API-ключ",
     "event_type.CHANGE": "Изменение",
+    "tab.changes": "Хроника изменений",
+    "panel.changes.title": "Хроника изменений",
+    "panel.changes.desc": "Единая хронология изменений инвентаря: новые и исчезнувшие устройства, смена статусов и uplink-привязок, полевые изменения (IP, имя, MAC) и регистрации агентов.",
+    "changes.type_aria": "Фильтр по типу изменения",
+    "changes.type_all": "Все типы",
+    "changes.device_placeholder": "Устройство: id или IP",
+    "changes.device_aria": "Фильтр по устройству (id или IP)",
+    "changes.from_label": "с",
+    "changes.to_label": "по",
+    "changes.from_aria": "Начало периода",
+    "changes.to_aria": "Конец периода",
+    "changes.empty": "Изменений пока нет. Хроника заполняется после сканирования и регистрации агентов.",
+    "changes.nothing_found": "Ничего не найдено по выбранным фильтрам.",
+    "changes.field_format": "{field}: {old} → {new}",
+    "changes.th.what": "Что изменилось",
+    "event_type.UPLINK_CHANGED": "Смена uplink-привязки",
+    "event_type.FIELD_CHANGE": "Изменение поля",
+    "event_type.AGENT_REGISTERED": "Регистрация агента",
     "event_state.open": "Открыто",
     "event_state.ack": "Принято",
     "event_state.resolved": "Восстановлено",
@@ -670,6 +688,24 @@ const I18N = {
     "event_type.CERT_EXPIRING": "Certificate expiring",
     "event_type.API_KEY_EXPIRING": "API key expiring",
     "event_type.CHANGE": "Change",
+    "tab.changes": "Change timeline",
+    "panel.changes.title": "Change timeline",
+    "panel.changes.desc": "Unified inventory change chronology: new and gone devices, status and uplink changes, field changes (IP, name, MAC) and agent registrations.",
+    "changes.type_aria": "Change type filter",
+    "changes.type_all": "All types",
+    "changes.device_placeholder": "Device: id or IP",
+    "changes.device_aria": "Device filter (id or IP)",
+    "changes.from_label": "from",
+    "changes.to_label": "to",
+    "changes.from_aria": "Period start",
+    "changes.to_aria": "Period end",
+    "changes.empty": "No changes yet. The timeline fills after scanning and agent registrations.",
+    "changes.nothing_found": "Nothing found for the selected filters.",
+    "changes.field_format": "{field}: {old} → {new}",
+    "changes.th.what": "What changed",
+    "event_type.UPLINK_CHANGED": "Uplink changed",
+    "event_type.FIELD_CHANGE": "Field change",
+    "event_type.AGENT_REGISTERED": "Agent registered",
     "event_state.open": "Open",
     "event_state.ack": "Acknowledged",
     "event_state.resolved": "Resolved",
@@ -962,6 +998,7 @@ const state = {
   devices: { items: [], total: 0, limit: 100, offset: 0, q: '', status: '', sort: '', group: '', problem: false, hasPorts: false },
   scans: { items: [], total: 0, limit: 20, offset: 0 },
   events: { items: [], total: 0, limit: 50, offset: 0, type: '', state: '' },
+  changes: { items: [], total: 0, limit: 50, offset: 0, type: '', device: '', from: '', to: '' },
   agents: { items: [], total: 0, limit: 100, offset: 0, status: '' },
   stats: null,
   subnetTrend: null,
@@ -1084,6 +1121,9 @@ const EVENT_TYPE_KINDS = {
   CERT_EXPIRING: 'warn',
   API_KEY_EXPIRING: 'warn',
   CHANGE: 'muted',
+  UPLINK_CHANGED: 'warn',
+  FIELD_CHANGE: 'info',
+  AGENT_REGISTERED: 'ok',
 };
 function eventTypeText(type) {
   return EVENT_TYPE_KINDS[type] ? t('event_type.' + type) : (type || '—');
@@ -1330,6 +1370,27 @@ async function loadTab(tabKey) {
       state.events.total = data.total || 0;
     }
     renderEvents();
+    return;
+  }
+  if (tabKey === 'changes') {
+    if (STATIC_MODE) {
+      // Хроника изменений — представление живого сервера; в статическом
+      // снимке вкладка пустая (по образцу вкладки «Аудит»).
+      state.changes.items = [];
+      state.changes.total = 0;
+    } else {
+      const params = new URLSearchParams();
+      params.set('limit', String(state.changes.limit));
+      params.set('offset', String(state.changes.offset));
+      if (state.changes.type) params.set('event_type', state.changes.type);
+      if (state.changes.device) params.set('device', state.changes.device);
+      if (state.changes.from) params.set('from', state.changes.from);
+      if (state.changes.to) params.set('to', state.changes.to);
+      const data = await getJSON('/api/changes?' + params.toString());
+      state.changes.items = data.items || [];
+      state.changes.total = data.total || 0;
+    }
+    renderChanges();
     return;
   }
   if (tabKey === 'stats') {
@@ -2175,6 +2236,37 @@ function renderEvents() {
   });
 }
 
+function changesText(item) {
+  if (item.kind === 'field_change') {
+    return t('changes.field_format', {
+      field: item.field || '—',
+      old: item.old_value || '—',
+      new: item.new_value || '—',
+    });
+  }
+  return item.details || '—';
+}
+
+function renderChanges() {
+  const body = $('changes-body');
+  clear(body);
+  $('changes-count').textContent = formatNumber(state.changes.total);
+  renderPager('changes-pager', 'changes');
+  if (!state.changes.items.length) {
+    const tr = el('tr'); const cell = td(state.changes.total ? t('changes.nothing_found') : t('changes.empty'), 'empty'); cell.colSpan = 5; tr.appendChild(cell); body.appendChild(tr); return;
+  }
+  state.changes.items.forEach((item) => {
+    const tr = el('tr');
+    tr.appendChild(td(el('div', '', formatTime(item.ts))));
+    tr.appendChild(td(eventBadge(item.event_type)));
+    tr.appendChild(td(el('div', 'mono', item.ip || '—')));
+    const deviceName = [item.friendly_name, item.hostname].filter(Boolean).join(' · ');
+    tr.appendChild(td(el('div', '', deviceName || (item.device_id ? t('events.device_ref', { id: item.device_id }) : '—'))));
+    tr.appendChild(td(el('div', 'small', changesText(item))));
+    body.appendChild(tr);
+  });
+}
+
 function renderAgents() {
   const query = $('agent-search').value.trim().toLowerCase();
   const body = $('agents-body');
@@ -2860,7 +2952,7 @@ function switchTab(tabKey) {
   document.querySelectorAll('.tab-btn').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.tab === tabKey);
   });
-  ['devices', 'scans', 'events', 'agents', 'notifications', 'reports', 'freeips', 'enrichment', 'stats', 'audit'].forEach((key) => {
+  ['devices', 'scans', 'events', 'changes', 'agents', 'notifications', 'reports', 'freeips', 'enrichment', 'stats', 'audit'].forEach((key) => {
     $('tab-' + key).classList.toggle('hidden', key !== tabKey);
   });
 }
@@ -2872,6 +2964,16 @@ function onDeviceSearchInput() {
     state.devices.q = $('device-search').value.trim();
     state.devices.offset = 0;
     loadTab('devices');
+  }, 300);
+}
+
+let changeDeviceTimer = null;
+function onChangeDeviceInput() {
+  clearTimeout(changeDeviceTimer);
+  changeDeviceTimer = setTimeout(() => {
+    state.changes.device = $('change-device').value.trim();
+    state.changes.offset = 0;
+    loadTab('changes');
   }, 300);
 }
 
@@ -2945,6 +3047,22 @@ function bindControls() {
     state.events.state = $('event-state').value;
     state.events.offset = 0;
     loadTab('events');
+  });
+  $('change-type').addEventListener('change', () => {
+    state.changes.type = $('change-type').value;
+    state.changes.offset = 0;
+    loadTab('changes');
+  });
+  $('change-device').addEventListener('input', onChangeDeviceInput);
+  $('change-from').addEventListener('change', () => {
+    state.changes.from = $('change-from').value;
+    state.changes.offset = 0;
+    loadTab('changes');
+  });
+  $('change-to').addEventListener('change', () => {
+    state.changes.to = $('change-to').value;
+    state.changes.offset = 0;
+    loadTab('changes');
   });
   $('device-group').addEventListener('change', () => {
     state.devices.group = $('device-group').value;

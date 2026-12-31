@@ -8,7 +8,7 @@ import os
 import secrets
 import tempfile
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -94,6 +94,24 @@ def _month_arg(name):
         raise ValueError(
             f"{name} должен быть в формате YYYY-MM (например, 2026-01)")
     return raw
+
+
+def _time_arg(name, end_of_day=False):
+    """Необязательный query-параметр метки времени ``from``/``to`` (п. 1.2).
+
+    Пустое/отсутствующее значение — None; некорректная ISO-строка —
+    ValueError (вызывающий отдаёт 400). Значение нормализуется к UTC ISO
+    (``+00:00``) — формату, в котором метки хранятся в базе.
+    ``end_of_day=True`` (для ``to``): дата без времени (``YYYY-MM-DD``)
+    означает конец этого дня, а не его начало.
+    """
+    raw = (request.args.get(name) or "").strip()
+    if not raw:
+        return None
+    value = store.parse_time(raw)
+    if end_of_day and len(raw) == 10:
+        value = value + timedelta(days=1) - timedelta(seconds=1)
+    return store.iso_utc(value)
 
 
 # Раздельные порты (подготовка направления 6.4): контур агентов может
@@ -1181,6 +1199,42 @@ def create_app(db_path=None, stale_after_seconds=None,
                details=f"event {event_id} -> {state}")
         return jsonify(result)
 
+    @app.get("/api/changes")
+    def changes_feed():
+        """Единая лента изменений сети (направление 1, п. 1.2).
+
+        Одна хронология инвентарных изменений: события изменения
+        (DEVICE_NEW/DEVICE_OFFLINE/DEVICE_ONLINE/IP_CONFLICT/
+        UPLINK_CHANGED/CERT_EXPIRING), пополевиные изменения
+        (FIELD_CHANGE) и новые регистрации агентов (AGENT_REGISTERED).
+        Параметры: ``from``/``to`` — ISO-метки времени (границы
+        включительно), ``device`` — id устройства либо IP,
+        ``event_type`` — точный тип, ``limit``/``offset`` — пагинация.
+        Свежие записи — первыми.
+        """
+        conn = connect()
+        try:
+            try:
+                limit, offset = store.clamp_page_limit(
+                    request.args.get("limit") or store.DEFAULT_PAGE_LIMIT,
+                    request.args.get("offset") or 0,
+                )
+                ts_from = _time_arg("from")
+                ts_to = _time_arg("to", end_of_day=True)
+            except ValueError as exc:
+                return _error(str(exc), 400)
+            items, total = store.query_changes(
+                conn,
+                event_type=request.args.get("event_type") or None,
+                device=request.args.get("device") or None,
+                ts_from=ts_from, ts_to=ts_to,
+                limit=limit, offset=offset,
+            )
+            return jsonify({"items": items, "total": total,
+                            "limit": limit, "offset": offset})
+        finally:
+            conn.close()
+
     def _export_response(items, columns, base_name):
         """Общий ответ выгрузки: format=csv|json|xlsx + имя файла (3.4)."""
         fmt = (request.args.get("format") or "csv").strip().lower()
@@ -1504,6 +1558,33 @@ def create_app(db_path=None, stale_after_seconds=None,
                         "Не удалось получить тренд подсетей для отчёта",
                         exc_info=True,
                     )
+            # Изменения сети за период (пункт 1.2) — в Excel и PDF.
+            # Окно заканчивается моментом скана; ``changes_days`` — ширина
+            # окна в днях (0 отключает секцию).
+            changes = None
+            changes_total = 0
+            if fmt in ("xlsx", "pdf"):
+                try:
+                    changes_days = int(request.args.get("changes_days") or 30)
+                    if changes_days > 0:
+                        end_dt = (
+                            store.parse_time(snapshot.get("timestamp"))
+                            if snapshot.get("timestamp")
+                            else store.utc_now()
+                        )
+                        changes, changes_total = store.query_changes(
+                            conn,
+                            ts_from=store.iso_utc(
+                                end_dt - timedelta(days=changes_days)),
+                            ts_to=store.iso_utc(end_dt),
+                            limit=1000,
+                        )
+                except Exception:
+                    logger.warning(
+                        "Не удалось получить изменения сети для отчёта",
+                        exc_info=True,
+                    )
+                    changes = None
             if fmt == "html":
                 history = store.list_scan_snapshots_upto(conn, scan_id)
                 body = reports.build_html_report_bytes(
@@ -1513,7 +1594,8 @@ def create_app(db_path=None, stale_after_seconds=None,
                 suffix = "html"
             elif fmt == "xlsx":
                 body = reports.build_excel_report_bytes(
-                    snapshot, previous, subnet_trend=subnet_trend
+                    snapshot, previous, subnet_trend=subnet_trend,
+                    changes=changes, changes_total=changes_total
                 )
                 mimetype = (
                     "application/vnd.openxmlformats-officedocument."
@@ -1522,7 +1604,8 @@ def create_app(db_path=None, stale_after_seconds=None,
                 suffix = "xlsx"
             elif fmt == "pdf":
                 body = reports.build_pdf_report_bytes(
-                    snapshot, previous, subnet_trend=subnet_trend
+                    snapshot, previous, subnet_trend=subnet_trend,
+                    changes=changes, changes_total=changes_total
                 )
                 mimetype = "application/pdf"
                 suffix = "pdf"

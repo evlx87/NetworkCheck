@@ -112,6 +112,7 @@ try {
     <button class="tab-btn active" type="button" data-tab="devices"><span data-i18n="tab.devices">Активы</span><span class="count" id="tab-count-devices"></span></button>
     <button class="tab-btn" type="button" data-tab="scans"><span data-i18n="tab.scans">История сканов</span><span class="count" id="tab-count-scans"></span></button>
     <button class="tab-btn" type="button" data-tab="events"><span data-i18n="tab.events">События / алерты</span><span class="count" id="tab-count-events"></span></button>
+    <button class="tab-btn" type="button" data-tab="changes"><span data-i18n="tab.changes">Хроника изменений</span></button>
     <button class="tab-btn" type="button" data-tab="agents"><span data-i18n="tab.agents">Агенты</span><span class="count" id="tab-count-agents"></span></button>
     <button class="tab-btn" type="button" data-tab="notifications" data-i18n="tab.notifications">Уведомления</button>
     <button class="tab-btn" type="button" data-tab="reports" data-i18n="tab.reports">Отчёты</button>
@@ -254,6 +255,40 @@ try {
           <th data-i18n="th.time">Время</th><th data-i18n="th.type">Тип</th><th>IP</th><th data-i18n="th.device">Устройство</th><th data-i18n="th.details">Детали</th><th data-i18n="th.state">Состояние</th><th></th>
         </tr></thead>
         <tbody id="events-body"><tr><td class="empty" colspan="7" data-i18n="status.loading">Загрузка…</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="panel hidden" id="tab-changes">
+    <div class="panel-head">
+      <div>
+        <h2><span data-i18n="panel.changes.title">Хроника изменений</span> <span id="changes-count" class="pill">0</span></h2>
+        <p data-i18n="panel.changes.desc">Единая хронология изменений инвентаря: новые и исчезнувшие устройства, смена статусов и uplink-привязок, полевые изменения (IP, имя, MAC) и регистрации агентов.</p>
+      </div>
+    </div>
+    <div class="toolbar">
+      <select id="change-type" class="select" data-i18n-aria="changes.type_aria">
+        <option value="" data-i18n="changes.type_all">Все типы</option>
+        <option value="DEVICE_NEW" data-i18n="event_type.DEVICE_NEW">Новое устройство</option>
+        <option value="DEVICE_OFFLINE" data-i18n="event_type.DEVICE_OFFLINE">Ушло из сети</option>
+        <option value="DEVICE_ONLINE" data-i18n="event_type.DEVICE_ONLINE">Вернулось в сеть</option>
+        <option value="IP_CONFLICT" data-i18n="event_type.IP_CONFLICT">Конфликт IP</option>
+        <option value="UPLINK_CHANGED" data-i18n="event_type.UPLINK_CHANGED">Смена uplink-привязки</option>
+        <option value="CERT_EXPIRING" data-i18n="event_type.CERT_EXPIRING">Истекает сертификат</option>
+        <option value="FIELD_CHANGE" data-i18n="event_type.FIELD_CHANGE">Изменение поля</option>
+        <option value="AGENT_REGISTERED" data-i18n="event_type.AGENT_REGISTERED">Регистрация агента</option>
+      </select>
+      <input id="change-device" class="search changes-device" type="search" placeholder="Устройство: id или IP" data-i18n-placeholder="changes.device_placeholder" data-i18n-aria="changes.device_aria">
+      <label class="toolbar-date"><span data-i18n="changes.from_label">с</span><input id="change-from" class="date-input" type="date" data-i18n-aria="changes.from_aria"></label>
+      <label class="toolbar-date"><span data-i18n="changes.to_label">по</span><input id="change-to" class="date-input" type="date" data-i18n-aria="changes.to_aria"></label>
+      <div class="pager" id="changes-pager"></div>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr>
+          <th data-i18n="th.time">Время</th><th data-i18n="th.type">Тип</th><th>IP</th><th data-i18n="th.device">Устройство</th><th data-i18n="changes.th.what">Что изменилось</th>
+        </tr></thead>
+        <tbody id="changes-body"><tr><td class="empty" colspan="5" data-i18n="status.loading">Загрузка…</td></tr></tbody>
       </table>
     </div>
   </section>

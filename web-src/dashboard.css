@@ -233,6 +233,15 @@
     color: var(--text); padding: 9px 10px; outline: none; cursor: pointer;
   }
   .select:focus { border-color: var(--accent-2); }
+  /* Пункт 1.2: фильтры периода и устройства на вкладке «Хроника изменений». */
+  .date-input {
+    border: 1px solid var(--border); border-radius: 9px; background: var(--bg-soft);
+    color: var(--text); padding: 8px 10px; outline: none;
+  }
+  .date-input:focus { border-color: var(--accent-2); }
+  .toolbar-date { display: inline-flex; align-items: center; gap: 6px;
+    color: var(--muted); font-size: 12.5px; }
+  .changes-device { min-width: 180px; width: min(240px, 100%); }
   .pager { display: flex; gap: 8px; align-items: center; margin-left: auto; color: var(--muted); font-size: 12.5px; flex-wrap: wrap; }
   .pager .btn { padding: 6px 11px; font-size: 12.5px; }
   .export-group { display: inline-flex; gap: 6px; }
