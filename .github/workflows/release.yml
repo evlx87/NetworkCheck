@@ -188,18 +188,30 @@ jobs:
           )
           print("\n".join(data["project"]["optional-dependencies"]["gui"]))
           PY
+          # qt_app импортирует ncheck.apiclient (requests и др.), поэтому
+          # extras [agent] обязательны: без них PyInstaller не соберёт
+          # requests в exe и клиент упадёт при запуске.
+          python - <<'PY' > agent-reqs.txt
+          import pathlib
+          import tomllib
+
+          data = tomllib.loads(
+              pathlib.Path("pyproject.toml").read_text(encoding="utf-8")
+          )
+          print("\n".join(data["project"]["optional-dependencies"]["agent"]))
+          PY
           WHEEL=$(ls dist/*.whl)
           python -m pip install --no-deps "$WHEEL"
           python -m pip install -r gui-reqs.txt
+          python -m pip install -r agent-reqs.txt
 
       - name: Import check qt_app (реальный PySide6)
         shell: bash
         env:
           QT_QPA_PLATFORM: offscreen
         run: |
-          # Колесо ставится --no-deps, поэтому для импорта пакета
-          # доставляем базовые зависимости из requirements.txt.
-          python -m pip install -r requirements.txt
+          # Проверяем всю цепочку импорта GUI (qt_app -> apiclient -> requests)
+          # реальным PySide6 до сборки exe.
           python -c "import ncheck.admin_gui.qt_app; print('qt_app import OK')"
 
       - name: Ensure Inno Setup (для setup.exe)

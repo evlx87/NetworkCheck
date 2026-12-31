@@ -19,6 +19,8 @@ GUI-сборка windowed (без консоли); Python и PySide6 на цел
     python -m pip install pyinstaller
     python -m pip install --no-deps "<ncheck-wheel>"   # или pip install .
     python -m pip install "PySide6>=6.12.1,<7"          # extras [gui]
+    python -m pip install requests platformdirs ifaddr  # extras [agent]:
+                                                        # qt_app -> apiclient
 
 Запуск из любого каталога (корень репозитория определяется по расположению
 скрипта):
@@ -75,7 +77,9 @@ def _package_version() -> str:
 
 def _check_requirements() -> None:
     missing = []
-    for module in ("PySide6", "ncheck"):
+    # requests нужен для ncheck.apiclient (qt_app импортирует его на уровне
+    # модуля); без него PyInstaller соберёт нерабочий exe.
+    for module in ("PySide6", "requests", "ncheck"):
         try:
             __import__(module)
         except ImportError:
