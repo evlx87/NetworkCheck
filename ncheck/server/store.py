@@ -2261,6 +2261,117 @@ def count_devices(conn):
         return 0
 
 
+# Направление 1, п. 1.2: единая лента изменений сети — хронология
+# инвентарных событий. Источники уже наполняются существующими
+# механизмами (record_event, record_device_changes, регистрация агента);
+# здесь — только чтение, без новых таблиц и миграций.
+CHANGE_EVENT_TYPES = (
+    "DEVICE_NEW",
+    "DEVICE_OFFLINE",
+    "DEVICE_ONLINE",
+    "IP_CONFLICT",
+    "UPLINK_CHANGED",
+    "CERT_EXPIRING",
+)
+
+# Нормализованные типы строк device_changes и agents в объединении.
+FIELD_CHANGE_TYPE = "FIELD_CHANGE"
+AGENT_REGISTERED_TYPE = "AGENT_REGISTERED"
+
+# Объединение трёх источников в плоский набор колонок (kind/source_id/ts/
+# device_id/ip/event_type/field/old_value/new_value/details/hostname/
+# friendly_name). Плейсхолдеры IN — первое звено параметров запроса.
+_CHANGES_UNION_SQL = """
+    SELECT 'event' AS kind, e.id AS source_id, e.created_at AS ts,
+           e.device_id AS device_id, e.ip AS ip,
+           e.event_type AS event_type, '' AS field,
+           '' AS old_value, '' AS new_value,
+           COALESCE(e.details, '') AS details,
+           COALESCE(d.hostname, '') AS hostname,
+           COALESCE(d.friendly_name, '') AS friendly_name
+    FROM events e
+    LEFT JOIN devices d ON d.id = e.device_id
+    WHERE e.event_type IN ({placeholders})
+    UNION ALL
+    SELECT 'field_change', dc.id, COALESCE(dc.changed_at, ''),
+           dc.device_id, dc.ip,
+           '{field_type}', COALESCE(dc.field, ''),
+           COALESCE(dc.old_value, ''), COALESCE(dc.new_value, ''),
+           '',
+           COALESCE(d.hostname, ''), COALESCE(d.friendly_name, '')
+    FROM device_changes dc
+    LEFT JOIN devices d ON d.id = dc.device_id
+    UNION ALL
+    SELECT 'agent_registration', a.id, COALESCE(a.created_at, ''),
+           a.device_id, a.last_ip,
+           '{agent_type}', '', '', '',
+           'agent ' || COALESCE(a.agent_id, ''),
+           COALESCE(a.hostname, ''), COALESCE(d.friendly_name, '')
+    FROM agents a
+    LEFT JOIN devices d ON d.id = a.device_id
+"""
+
+
+def query_changes(conn, event_type=None, device=None, ts_from=None,
+                  ts_to=None, limit=DEFAULT_PAGE_LIMIT, offset=0):
+    """Единая лента изменений сети (направление 1, п. 1.2).
+
+    Одна хронология инвентарных изменений: события типов изменения
+    (DEVICE_NEW/DEVICE_OFFLINE/DEVICE_ONLINE/IP_CONFLICT/UPLINK_CHANGED/
+    CERT_EXPIRING), пополевиные изменения из ``device_changes`` (IP, имя,
+    MAC, статус, ОС, порты) и новые регистрации агентов. Возвращает
+    ``(items, total)``, свежие сверху.
+
+    Фильтры: ``event_type`` — точный тип (включая нормализованные
+    ``FIELD_CHANGE`` и ``AGENT_REGISTERED``); ``device`` — id устройства
+    (целое) либо IP; ``ts_from``/``ts_to`` — ISO-метки (границы
+    включительно). ``limit=None`` — выгрузка без пагинации (отчёты).
+    """
+    if limit is not None:
+        limit, offset = clamp_page_limit(limit, offset)
+    placeholders = ",".join("?" for _ in CHANGE_EVENT_TYPES)
+    union_sql = _CHANGES_UNION_SQL.format(
+        placeholders=placeholders,
+        field_type=FIELD_CHANGE_TYPE,
+        agent_type=AGENT_REGISTERED_TYPE,
+    )
+    conditions = []
+    params = list(CHANGE_EVENT_TYPES)
+    if event_type:
+        conditions.append("c.event_type = ?")
+        params.append(str(event_type))
+    if device is not None:
+        device = str(device).strip()
+        if device.isdigit():
+            conditions.append("c.device_id = ?")
+            params.append(int(device))
+        else:
+            conditions.append("c.ip = ?")
+            params.append(device)
+    if ts_from:
+        conditions.append("c.ts >= ?")
+        params.append(iso_utc(parse_time(ts_from)))
+    if ts_to:
+        conditions.append("c.ts <= ?")
+        params.append(iso_utc(parse_time(ts_to)))
+    where_sql = " WHERE " + " AND ".join(conditions) if conditions else ""
+
+    total = conn.execute(
+        f"SELECT COUNT(*) AS n FROM ({union_sql}) c{where_sql}", params
+    ).fetchone()["n"]
+    # REPLACE нормализует «дефис-пробел» datetime('now') к ISO-форме,
+    # иначе лексикографическая сортировка строк смешала бы форматы.
+    order_sql = " ORDER BY REPLACE(c.ts, ' ', 'T') DESC, c.source_id DESC"
+    select_sql = f"SELECT c.* FROM ({union_sql}) c{where_sql}{order_sql}"
+    if limit is None:
+        rows = conn.execute(select_sql, params).fetchall()
+    else:
+        rows = conn.execute(
+            select_sql + " LIMIT ? OFFSET ?", params + [limit, offset]
+        ).fetchall()
+    return [dict(row) for row in rows], int(total)
+
+
 def build_overview(conn, stale_after_seconds=900, now=None):
     """Сводка для KPI-карточек дашборда."""
     now_dt = parse_time(now) if now is not None else utc_now()
