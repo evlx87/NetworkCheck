@@ -22,17 +22,28 @@ Windows) сборщик инвентаря, который периодичес�
 | `uptime_seconds` | время работы системы |
 | `primary_ip`, `macs`, `network_interfaces` | основной IPv4-адрес, список MAC и интерфейсы (`name`, `mac`, `ips`); интерфейс с основным IP идёт первым |
 | `disks` | точки монтирования и `total_bytes`/`used_bytes`/`free_bytes` (Linux: `/`; Windows: буквы дисков C–Z) |
+| `listening_ports` | порты прослушивания на хосте агента: `{port, protocol}` (Linux: `/proc/net/{tcp,tcp6,udp,udp6}`; Windows: `Get-NetTCPConnection`/`Get-NetUDPEndpoint`, резерв — `netstat -ano`); до 256 записей |
+| `windows_updates` | установленные обновления Windows (`Get-HotFix`): `{hotfix_id, installed_on, description}`, не более 100; на Linux — пустой список |
+| `virtualization` | детект виртуализации: `{is_vm, platform, evidence}` — строки DMI/CIM (VMware/VirtualBox/QEMU/Xen/Hyper-V/KVM), флаг `hypervisor` в `/proc/cpuinfo`, MAC-OUI платформ; при отсутствии признаков — честное «не определено» |
+| `logged_in_users` | залогиненные пользователи (Linux: `who`, резерв `users`; Windows: `qwinsta`), до 64 имён |
 
 Дополнительно в отчёте: `schema_version`, `agent_version` (версия
-пакета), `collected_at` (UTC, ISO 8601). **Установленное ПО агент не
-собирает** — в `collector.py` нет опроса списка программ; серверная
-часть при приёме отчёта заполняет только профиль устройства
-(имя, производитель, тип `windows_pc`/`linux_server`, модель, ОС).
+пакета), `collected_at` (UTC, ISO 8601). **Список установленного ПО
+агент не собирает** — в `collector.py` нет опроса программ; из обновлений
+Windows собираются только записи `Get-HotFix` (`windows_updates`).
+Серверная часть при приёме отчёта заполняет только профиль устройства
+(имя, производитель, тип `windows_pc`/`linux_server`, модель, ОС);
+расширения инвентаря (`listening_ports`, `windows_updates`,
+`virtualization`, `logged_in_users`) сохраняются в
+`latest_inventory_json` агента и доступны через API агентов.
 
 Сервер валидирует отчёт по схеме (`validate_report_payload`):
 `schema_version` должен равняться 1, `hostname` обязателен,
-`primary_ip` — корректный IPv4, списки ограничены по длине; при
-нарушении — HTTP 400. Размер тела запроса ограничен 1 МБ (иначе — 413).
+`primary_ip` — корректный IPv4, списки ограничены по длине; поля
+расширенного инвентаря (п. 2.6) необязательны, но при наличии
+проверяются (порт — целое 1–65535, `is_vm` — логическое и т.д.);
+при нарушении — HTTP 400. Размер тела запроса ограничен 1 МБ
+(иначе — 413).
 
 ## Жизненный цикл регистрации
 

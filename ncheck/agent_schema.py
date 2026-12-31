@@ -158,4 +158,64 @@ def _validate_report_payload(payload):
         for key in ("total_bytes", "used_bytes", "free_bytes"):
             _require_int(disk.get(key), f"inventory.disks[].{key}")
 
+    # Направление 2, п. 2.6: расширения инвентаря. Поля необязательны
+    # (старые агенты их не присылают), но при наличии проверяются.
+    ports = _require_list(inventory.get("listening_ports"),
+                          "inventory.listening_ports", max_items=512)
+    for item in ports:
+        if not isinstance(item, dict):
+            raise ReportValidationError(
+                "Элемент inventory.listening_ports должен быть объектом"
+            )
+        port = item.get("port")
+        if isinstance(port, bool) or not isinstance(port, int):
+            raise ReportValidationError(
+                "Поле listening_ports[].port должно быть целым числом"
+            )
+        if not 0 < port < 65536:
+            raise ReportValidationError(
+                "Поле listening_ports[].port вне диапазона 1–65535"
+            )
+        _require_string(item.get("protocol"), "listening_ports[].protocol",
+                        max_length=8, required=True)
+
+    updates = _require_list(inventory.get("windows_updates"),
+                            "inventory.windows_updates", max_items=256)
+    for item in updates:
+        if not isinstance(item, dict):
+            raise ReportValidationError(
+                "Элемент inventory.windows_updates должен быть объектом"
+            )
+        _require_string(item.get("hotfix_id"),
+                        "windows_updates[].hotfix_id", max_length=64,
+                        required=True)
+        _require_string(item.get("installed_on"),
+                        "windows_updates[].installed_on", max_length=32)
+        _require_string(item.get("description"),
+                        "windows_updates[].description", max_length=512)
+
+    virt = inventory.get("virtualization")
+    if virt is not None:
+        if not isinstance(virt, dict):
+            raise ReportValidationError(
+                "Поле inventory.virtualization должно быть объектом"
+            )
+        if not isinstance(virt.get("is_vm"), bool):
+            raise ReportValidationError(
+                "Поле virtualization.is_vm должно быть логическим"
+            )
+        _require_string(virt.get("platform"), "virtualization.platform",
+                        max_length=64)
+        evidence = _require_list(virt.get("evidence"),
+                                 "virtualization.evidence", max_items=16)
+        for line in evidence:
+            _require_string(line, "virtualization.evidence[]",
+                            max_length=128)
+
+    users = _require_list(inventory.get("logged_in_users"),
+                          "inventory.logged_in_users", max_items=128)
+    for user in users:
+        _require_string(user, "logged_in_users[]", max_length=64,
+                        required=True)
+
     return payload

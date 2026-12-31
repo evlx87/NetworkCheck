@@ -414,6 +414,232 @@ def _timed_step(label, func, *args, **kwargs):
     return result
 
 
+# ---------- Расширения инвентаря (направление 2, п. 2.6) ----------
+
+# Префиксы MAC-OUI известных платформ виртуализации.
+_VM_OUI_PLATFORMS = {
+    "00:05:69": "VMware",
+    "00:0C:29": "VMware",
+    "00:1C:14": "VMware",
+    "00:50:56": "VMware",
+    "08:00:27": "VirtualBox",
+    "00:16:3E": "Xen",
+    "00:15:5D": "Hyper-V",
+    "00:1C:42": "Parallels",
+    "52:54:00": "QEMU/KVM",
+}
+
+# Подстроки строк DMI/CIM (Manufacturer/Model), указывающие на ВМ.
+_VM_DMI_MARKERS = (
+    ("vmware", "VMware"),
+    ("virtualbox", "VirtualBox"),
+    ("innotek", "VirtualBox"),
+    ("qemu", "QEMU/KVM"),
+    ("bochs", "Bochs"),
+    ("xen", "Xen"),
+    ("hyper-v", "Hyper-V"),
+    ("virtual machine", "Hyper-V"),
+    ("kvm", "KVM"),
+)
+
+
+def _detect_virtualization(manufacturer, model, macs, cpuinfo=""):
+    """Детект виртуализации: строки DMI/CIM, флаг hypervisor, MAC-OUI.
+
+    Каждый вывод фиксируется в ``evidence``; если признаков ВМ нет,
+    ``platform`` пуст и ``is_vm`` ложен (честное «не определено»,
+    а не догадка).
+    """
+    evidence = []
+    platform = ""
+    text = f"{manufacturer} {model}".lower()
+    for marker, name in _VM_DMI_MARKERS:
+        if marker in text:
+            platform = name
+            evidence.append(f"DMI/CIM: {marker}")
+            break
+    if not platform and "hypervisor" in (cpuinfo or "").lower():
+        platform = "Hypervisor"
+        evidence.append("CPU: флаг hypervisor")
+    if not platform:
+        for mac in macs or []:
+            oui = str(mac)[:8].upper()
+            name = _VM_OUI_PLATFORMS.get(oui)
+            if name:
+                platform = name
+                evidence.append(f"MAC OUI {oui}")
+                break
+    return {
+        "is_vm": bool(platform),
+        "platform": platform,
+        "evidence": evidence,
+    }
+
+
+def _normalize_ports(ports):
+    """Дедупликация, сортировка и ограничение списка портов."""
+    unique = {}
+    for item in ports:
+        key = (item.get("protocol"), item.get("port"))
+        if key not in unique:
+            unique[key] = {"port": int(item["port"]),
+                           "protocol": str(item["protocol"])}
+    result = sorted(unique.values(),
+                    key=lambda item: (item["protocol"], item["port"]))
+    return result[:256]
+
+
+def _linux_listening_ports():
+    """Порты LISTEN/UDP из /proc/net/{tcp,tcp6,udp,udp6} (без субпроцессов)."""
+    ports = []
+    for path, proto, states in (
+        ("/proc/net/tcp", "tcp", ("0A",)),      # TCP LISTEN
+        ("/proc/net/tcp6", "tcp", ("0A",)),
+        ("/proc/net/udp", "udp", ("07",)),      # UDP: связанный сокет
+        ("/proc/net/udp6", "udp", ("07",)),
+    ):
+        for line in _read_text(path).splitlines()[1:]:
+            parts = line.split()
+            if len(parts) < 4 or parts[3] not in states:
+                continue
+            try:
+                port = int(parts[1].rsplit(":", 1)[1], 16)
+            except (IndexError, ValueError):
+                continue
+            if 0 < port < 65536:
+                ports.append({"port": port, "protocol": proto})
+    return _normalize_ports(ports)
+
+
+def _windows_listening_ports_netstat():
+    """Резервный источник портов: netstat -ano (только TCP LISTENING)."""
+    out = _run_command(["netstat", "-ano"], timeout=10)
+    ports = []
+    for line in out.splitlines():
+        parts = line.split()
+        if (len(parts) >= 5 and parts[0].upper() == "TCP"
+                and parts[3].upper() == "LISTENING"):
+            try:
+                # parts[1] — местный адрес («0.0.0.0:445» или «[::]:135»).
+                port = int(parts[1].rsplit(":", 1)[1])
+            except (IndexError, ValueError):
+                continue
+            if 0 < port < 65536:
+                ports.append({"port": port, "protocol": "tcp"})
+    return ports
+
+
+def _windows_listening_ports():
+    """Порты прослушивания Windows: Get-NetTCPConnection/Get-NetUDPEndpoint."""
+    script = (
+        "$t=@(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue"
+        " | Select-Object -ExpandProperty LocalPort -Unique);"
+        "$u=@(Get-NetUDPEndpoint -ErrorAction SilentlyContinue"
+        " | Select-Object -ExpandProperty LocalPort -Unique);"
+        "[pscustomobject]@{Tcp=$t;Udp=$u} | ConvertTo-Json -Compress"
+    )
+    raw = _run_powershell(script)
+    ports = []
+    if raw:
+        try:
+            data = json.loads(raw)
+        except ValueError as exc:
+            logger.warning("вывод PowerShell о портах не разобран: %s", exc)
+            data = {}
+        if isinstance(data, dict):
+            for proto, key in (("tcp", "Tcp"), ("udp", "Udp")):
+                values = data.get(key) or []
+                if isinstance(values, (str, int)) and not isinstance(values, bool):
+                    values = [values]
+                if not isinstance(values, list):
+                    continue
+                for value in values:
+                    if isinstance(value, bool):
+                        continue
+                    try:
+                        port = int(value)
+                    except (TypeError, ValueError):
+                        continue
+                    if 0 < port < 65536:
+                        ports.append({"port": port, "protocol": proto})
+    if not ports:
+        # cmdlet недоступен (старая ОС) или дал пустой вывод — netstat.
+        ports = _windows_listening_ports_netstat()
+    return _normalize_ports(ports)
+
+
+def _windows_updates():
+    """Установленные обновления Windows (Get-HotFix), не более 100."""
+    script = (
+        "$hx=@(Get-HotFix -ErrorAction SilentlyContinue | "
+        "Sort-Object InstalledOn -Descending | Select-Object -First 100 | "
+        "ForEach-Object {"
+        "  [pscustomobject]@{"
+        "    HotFixId=$_.HotFixId;"
+        "    InstalledOn="
+        "if ($_.InstalledOn) { $_.InstalledOn.ToString('yyyy-MM-dd') }"
+        "else { '' };"
+        "    Description=$_.Description"
+        "  }"
+        "});"
+        "$hx | ConvertTo-Json -Depth 4 -Compress"
+    )
+    raw = _run_powershell(script)
+    if not raw:
+        return []
+    try:
+        data = json.loads(raw)
+    except ValueError as exc:
+        logger.warning("вывод PowerShell об обновлениях не разобран: %s", exc)
+        return []
+    if isinstance(data, dict):
+        data = [data]
+    if not isinstance(data, list):
+        return []
+    updates = []
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        hotfix_id = str(item.get("HotFixId") or "")[:32]
+        if not hotfix_id:
+            continue
+        updates.append({
+            "hotfix_id": hotfix_id,
+            "installed_on": str(item.get("InstalledOn") or "")[:10],
+            "description": str(item.get("Description") or "")[:255],
+        })
+    return updates[:100]
+
+
+def _linux_logged_in_users():
+    """Залогиненные пользователи Linux: ``who``, резерв — ``users``."""
+    users = []
+    out = _run_command(["who"], timeout=5)
+    if out:
+        for line in out.splitlines():
+            parts = line.split()
+            if parts and parts[0] not in users:
+                users.append(parts[0])
+    else:
+        out = _run_command(["users"], timeout=5)
+        for name in out.split():
+            if name and name not in users:
+                users.append(name)
+    return users[:64]
+
+
+def _windows_logged_in_users():
+    """Залогиненные пользователи Windows: разбор вывода ``qwinsta``."""
+    out = _run_command(["qwinsta"], timeout=5)
+    users = []
+    for line in out.splitlines()[1:]:  # первая строка — заголовок
+        parts = line.split()
+        # Строка с пользователем: ">console имя 2 Active"; у служебных
+        # строк («services») имя пользователя пусто, а на месте имени
+        # стоит ID сессии — такую строку отсеивает isdigit() по 3-й позиции.
+        if (len(parts) >= 4 and parts[2].isdigit() and parts[1] not in users):
+            users.append(parts[1])
+    return users[:64]
 def collect_inventory():
     """Собирает неинтрузивный инвентарь текущего компьютера."""
     started = time.monotonic()
@@ -452,8 +678,14 @@ def collect_inventory():
             memory_total = _linux_memory_total()
         uptime = _timed_step("windows-uptime", _windows_uptime)
         disks = _timed_step("windows-disks", _windows_disks)
+        listening_ports = _timed_step("windows-listening-ports",
+                                      _windows_listening_ports)
+        windows_updates = _timed_step("windows-updates", _windows_updates)
+        logged_in_users = _timed_step("windows-logged-in-users",
+                                      _windows_logged_in_users)
         architecture = platform.machine()
         kernel = platform.version()
+        cpuinfo = ""
     else:
         release = _timed_step("linux-os-release", _linux_os_release)
         domain, part_of_domain = _timed_step("linux-domain", _linux_domain,
@@ -479,9 +711,19 @@ def collect_inventory():
             logger.warning("источники интерфейсов пусты, "
                            "используем запасной")
             interfaces = _fallback_interfaces(hostname)
+        listening_ports = _timed_step("linux-listening-ports",
+                                      _linux_listening_ports)
+        windows_updates = []
+        logged_in_users = _timed_step("linux-logged-in-users",
+                                      _linux_logged_in_users)
+        cpuinfo = _read_text("/proc/cpuinfo")
 
     primary_ip = _timed_step("primary-ip", _choose_primary_ip, interfaces)
     network_interfaces, macs = _finalize_network(interfaces, primary_ip)
+    virtualization = _timed_step(
+        "virtualization", _detect_virtualization,
+        manufacturer, model, macs, cpuinfo,
+    )
 
     logger.info(
         "инвентарь собран за %.2f с: хост=%s, ОС=%s %s, интерфейсов=%d, "
@@ -510,6 +752,10 @@ def collect_inventory():
         "macs": macs,
         "network_interfaces": network_interfaces,
         "disks": disks,
+        "listening_ports": listening_ports,
+        "windows_updates": windows_updates,
+        "virtualization": virtualization,
+        "logged_in_users": logged_in_users,
     }
 
 
