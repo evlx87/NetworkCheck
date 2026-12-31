@@ -44,6 +44,11 @@ for module in classifier state reports db utils discovery enrichment inspect dia
 done
 ```
 
+Мутационное тестирование критичных модулей (`server/store.py`,
+`server/auth.py`, `freeips.py`) — отдельный контур проверок поверх
+покрытия: запускается вручную и перед релизами через
+`scripts/run_mutmut.sh`. Подробнее: [mutation-testing.md](mutation-testing.md).
+
 ### Конфигурация: единый источник дефолтов
 
 Дефолты конфигурации живут только в `settings.DEFAULT_CONFIG`. Файл

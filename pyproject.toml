@@ -35,6 +35,8 @@ dev = [
     "pytest-cov==7.1.0",
     # аудит безопасности зависимостей в CI (пункт 3.6);
     "pip-audit==2.10.1",
+    # мутационное тестирование критичных модулей (пункт 5.5);
+    "mutmut==3.10.0",
 ]
 
 [project.scripts]
@@ -52,6 +54,30 @@ include = ["ncheck*"]
 
 [tool.setuptools.package-data]
 ncheck = ["web/*.html", "fonts/*.ttf", "fonts/*.txt"]
+
+[tool.mutmut]
+# Мутационное тестирование критичных модулей (план развития, п. 5.5).
+# Синтаксис mutmut 3.x (в 2.x были пути paths_to_mutate и ключ tests_dir):
+# - source_paths — каталог пакета: mutmut копирует его в mutants_dir целиком,
+#   иначе импорты ncheck.* из тестов не разрешатся (файловый уровень ломает
+#   пакет в namespace); only_mutate ограничивает мутацию тремя критичными
+#   файлами (fnmatch-шаблоны от корня репозитория);
+# - выбор тестов — pytest-аргументы (tests_dir устарел); runner не настраивается:
+#   mutmut 3.x сам вызывает pytest.main();
+# - mutants_dir — каталог мутантов, кэша и отчётов прогона (в .gitignore).
+source_paths = ["ncheck"]
+only_mutate = [
+    "ncheck/server/store.py",
+    "ncheck/server/auth.py",
+    "ncheck/freeips.py",
+]
+pytest_add_cli_args_test_selection = ["tests/"]
+pytest_add_cli_args = ["-q", "-p", "no:cacheprovider", "--no-header"]
+# Файлы репозитория вне пакета ncheck/, которые читают тесты
+# (test_config_sync: config.toml.example/README/scripts;
+#  test_agent_service_files: deploy/windows/).
+also_copy = ["config.toml.example", "README.md", "scripts", "deploy", "web-src"]
+mutants_dir = "mutmut-results"
 
 [tool.ruff]
 target-version = "py311"
