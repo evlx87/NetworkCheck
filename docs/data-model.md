@@ -93,6 +93,22 @@
 направление 2, п. 2.2): процент сканов «в сети» за окно считается по
 `sd.status` и `sr.started_at` без новых таблиц.
 
+### monthly_stats — месячные агрегаты
+
+Клиентская миграция v8 (направление 3, п. 3.4 «Retention/rollup»). Месячная история сети — позволяет сохранять тренды (online%, число устройств, события) после сжатия старых строк `scan_devices`: перед удалением строк агрегаты за соответствующие месяцы пересчитываются и сохраняются (`ncheck/retention.py`).
+
+| Колонка | Назначение |
+|---|---|
+| `month` | PK — месяц в формате `YYYY-MM` (UTC) |
+| `scans_total` | Число сканов, начатых в месяце (`scan_runs.started_at`) |
+| `observations_total` / `observations_online` | Число наблюдений `scan_devices` сканов месяца и из них «в сети» (статусы `occupied`/`conflict`) |
+| `online_pct` | online% — доля наблюдений «в сети» (NULL, если наблюдений не было) |
+| `devices_seen` | Число различных устройств, замеченных в сканах месяца |
+| `events_total` | Число событий `events` месяца (`created_at`) |
+| `computed_at` | Метка UTC последнего пересчёта агрегата |
+
+Заполняется роллапом `rollup_monthly()` (идемпотентный пересчёт/добор месяцев); чтение — `GET /api/monthly-stats` и `ncheck db retention --list`. Месяц определяется по дню метки времени (UTC); записи с неразобранной/пустой меткой в агрегаты не попадают, а при сжатии консервативно не удаляются. Политика — секция `[retention]` (см. «Retention» ниже).
+
 ### device_changes — история изменений полей устройств
 
 Клиентская миграция v3 (направление 2, п. 2.1). Каждый скан сравнивается
@@ -204,7 +220,7 @@ issuer, срок действия и SAN — чтобы карточка отв�
 
 ### Клиент: PRAGMA user_version
 
-- `MIGRATIONS = ((1, BASE_SCHEMA), (2, NOTIFICATION_SCHEMA), (3, DEVICE_CHANGES_SCHEMA))`; `SCHEMA_VERSION` = версия последней миграции (**3**).
+- `MIGRATIONS = ((1, BASE_SCHEMA), (2, NOTIFICATION_SCHEMA), (3, DEVICE_CHANGES_SCHEMA), (4, TLS_CERTIFICATES_SCHEMA), (5, DEVICE_PORTS_SCHEMA), (6, SSH_KEYS_SCHEMA), (7, ASSET_LIFECYCLE_SCHEMA), (8, MONTHLY_STATS_SCHEMA))`; `SCHEMA_VERSION` = версия последней миграции (**8**).
 - Версия читается `PRAGMA user_version` (`current_schema_version`); `pending_migrations()` возвращает недостающие пары (версия, SQL). Операторы миграций идемпотентны (`IF NOT EXISTS`), поэтому база, созданная до появления `user_version`, обновляется без потери данных.
 - Каждая миграция применяется в своей транзакции `BEGIN IMMEDIATE; <SQL>; PRAGMA user_version = N; COMMIT` — прерванное обновление не оставляет базу в промежуточном состоянии.
 - Перед первой миграцией существующей базы создается резервная копия через SQLite backup API: `<имя>.v<текущая версия>.bak` рядом с файлом (`backup_database`).
@@ -251,6 +267,7 @@ ncheck db status    # версии клиентской и серверной с
 - Отсев происходит **при чтении реестра**: `state.cleanup_known_devices()` удаляет записи, чей `last_seen` старше cutoff; naive-метки трактуются как локальное время (`parse_time(last, naive="local")`), нечитаемые — консервативно не трогаются; удалённые записи перечисляются в логе (INFO).
 - Вызывается CLI-сканером (если не задан `--no-save`) и серверным `run_network_scan()` перед сканом.
 - Аналог для серверного журнала аудита — `server.audit_retention_days` (0 — не удалять), очистки `auth.prune_audit()` при старте приложения.
+- `retention.scan_devices_keep_months` (по умолчанию **0** — не удалять) — сжатие `scan_devices` (п. 3.4): строки сканов, начатых раньше месяца отсечения (`now − keep_months` месяцев), удаляются; перед удалением агрегаты `monthly_stats` за удаляемые месяцы гарантированно пересчитаны и сохранены, поэтому тренды не теряются. Лента `scan_runs` сохраняется (дёшева и нужна UI). Управляется `retention.enabled` (по умолчанию `false`): фоновая задача сервера `RetentionScheduler` (аренда `db-retention` исключает дубли между процессами); ручной запуск — `ncheck db retention` (`--list`, `--rollup`, `--keep-months`, `--dry-run`).
 
 ## Быстрая карта связей
 

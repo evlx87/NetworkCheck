@@ -13,6 +13,7 @@ import logging
 import threading
 
 from ncheck import backup as backup_mod
+from ncheck import retention as retention_mod
 from ncheck.server import lease
 
 
@@ -205,3 +206,107 @@ class BackupScheduler(threading.Thread):
         self._stop_event.set()
         if self.is_alive() and threading.current_thread() is not self:
             self.join(timeout=timeout)
+
+
+class RetentionScheduler(threading.Thread):
+    """Периодическая задача ретенции (секция [retention], п. 3.4).
+
+    В рамках задачи пересчитываются и дополняются месячные агрегаты
+    (``monthly_stats``) и сжимаются старые строки ``scan_devices`` по
+    политике (``ncheck/retention.py``): перед удалением агрегаты за
+    удаляемые периоды гарантированно пересчитаны и сохранены, поэтому
+    исторические тренды остаются корректными. При ``db_path`` перед
+    выполнением захватывается аренда ``db-retention``: при нескольких
+    процессах сервера над одной базой ретенцию выполняет только один
+    из них (дубли исключены). Ошибки копируются в лог и не роняют поток.
+    """
+
+    LEASE_NAME_RETENTION = "db-retention"
+
+    # Аренда не должна истекать между тиками при малых интервалах.
+    _LEASE_MIN_TTL_SECONDS = 60.0
+
+    def __init__(self, interval_seconds, retention_func=None,
+                 run_immediately=False, name="networkcheck-retention",
+                 db_path=None, lease_owner=None, lease_ttl_seconds=None):
+        if interval_seconds <= 0:
+            raise ValueError("interval_seconds должен быть больше нуля")
+        super().__init__(name=name, daemon=True)
+        self.interval_seconds = float(interval_seconds)
+        self.db_path = db_path
+        if retention_func is None:
+            self.retention_func = lambda: retention_mod.apply_retention(
+                db_path=db_path)
+        else:
+            self.retention_func = retention_func
+        self.run_immediately = run_immediately
+        self.lease_owner = lease_owner or lease.default_owner()
+        if lease_ttl_seconds is None:
+            self.lease_ttl_seconds = max(
+                3.0 * self.interval_seconds, self._LEASE_MIN_TTL_SECONDS)
+        else:
+            self.lease_ttl_seconds = float(lease_ttl_seconds)
+        self._stop_event = threading.Event()
+        self._retention_lock = threading.Lock()
+
+    def _acquire_lease(self):
+        """Захватывает/продлевает аренду. True, если db_path не задан."""
+        if self.db_path is None:
+            return True
+        return lease.acquire(
+            self.db_path, self.lease_owner, name=self.LEASE_NAME_RETENTION,
+            ttl_seconds=self.lease_ttl_seconds,
+        )
+
+    def run_once(self):
+        """Один цикл ретенции. True при успехе, False при ошибке/занятости."""
+        if not self._retention_lock.acquire(blocking=False):
+            logger.warning(
+                "Предыдущая ретенция ещё выполняется — пропуск")
+            return False
+        try:
+            if not self._acquire_lease():
+                logger.warning(
+                    "Аренду ретенции держит другой процесс — тик "
+                    "пропускается (дубли исключены)")
+                return False
+            logger.info("Ретенция начата (планировщик %s)", self.name)
+            try:
+                summary = self.retention_func()
+            except Exception:
+                logger.exception(
+                    "Фоновая задача ретенции завершилась ошибкой")
+                return False
+            if isinstance(summary, dict):
+                logger.info(
+                    "Ретенция завершена: месяцев пересчитано %d, "
+                    "строк scan_devices удалено %d",
+                    summary.get("rollup_months", 0),
+                    summary.get("deleted", 0),
+                )
+            else:
+                logger.info("Ретенция завершена: %s", summary)
+            return True
+        finally:
+            self._retention_lock.release()
+
+    def run(self):
+        logger.info(
+            "Планировщик ретенции запущен: интервал %s с",
+            self.interval_seconds)
+        if self.run_immediately and not self._stop_event.is_set():
+            self.run_once()
+        while not self._stop_event.wait(self.interval_seconds):
+            logger.debug("Планировщик %s: тик ретенции", self.name)
+            self.run_once()
+
+    def stop(self, timeout=5.0):
+        logger.info("Планировщик ретенции останавливается: %s", self.name)
+        self._stop_event.set()
+        if self.is_alive() and threading.current_thread() is not self:
+            self.join(timeout=timeout)
+        if self.db_path is not None:
+            # Best effort: снять аренду, чтобы другой экземпляр мог
+            # принять ретенцию без ожидания истечения срока.
+            lease.release(self.db_path, self.lease_owner,
+                          name=self.LEASE_NAME_RETENTION)

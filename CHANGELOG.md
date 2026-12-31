@@ -90,6 +90,24 @@
   дублей); повторный отчёт по завершённому назначению отклоняется
   (409). Функция выключена по умолчанию (`[scan_dispatch]`
   `enabled = false`). Покрытие: `tests/test_scan_dispatch.py`.
+- **Retention/rollup — месячные агрегаты и сжатие `scan_devices`
+  (направление 3, п. 3.4)**: новая таблица `monthly_stats`
+  (клиентская миграция v8) — месячные агрегаты истории сети:
+  online% (доля устройств «в сети» по месяцам), число сканов,
+  число замеченных устройств и число событий. Роллап идемпотентен
+  (пересчёт/добор месяцев). Сжатие удаляет старые строки
+  `scan_devices` по политике `retention.scan_devices_keep_months`
+  (по умолчанию 0 — не удалять; `retention.enabled = false` —
+  периодическая задача выключена): перед удалением агрегаты за
+  удаляемые месяцы пересчитываются и сохраняются, поэтому тренды не
+  теряются, а лента `scan_runs` остаётся нетронутой. Секция
+  `[retention]` (`enabled`, `rollup`, `scan_devices_keep_months`,
+  `interval_hours`); фоновая задача сервера `RetentionScheduler`
+  (аренда `db-retention` исключает дубли между процессами);
+  CLI `ncheck db retention` (`--list`, `--rollup [--from-month]`,
+  `--keep-months`, `--dry-run`); API `GET /api/monthly-stats`
+  (роль viewer, пагинация `{items, total, limit, offset}`, фильтры
+  `from_month`/`to_month`). Покрытие: `tests/test_retention.py`.
 - **Серверная сессия дашборда (направление 4, п. 4.8)**: вход по
   API-ключу (`POST /api/login`) — сервер проверяет ключ RBAC-механикой
   и создаёт внутрипроцессную сессию; браузер получает только httpOnly

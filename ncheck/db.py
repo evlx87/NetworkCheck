@@ -261,6 +261,25 @@ ALTER TABLE assets ADD COLUMN warranty_until TEXT DEFAULT '';
 ALTER TABLE assets ADD COLUMN decommission_reason TEXT DEFAULT '';
 """
 
+# Направление 3, п. 3.4 «Retention/rollup»: месячные агрегаты истории
+# сканов (online%, число устройств, события). Таблица заполняется
+# роллапом (ncheck/retention.py) и позволяет сжимать тяжёлые строки
+# scan_devices без потери исторических трендов: перед удалением
+# старых строк агрегаты за соответствующие месяцы пересчитаны
+# и сохранены.
+MONTHLY_STATS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS monthly_stats (
+    month TEXT PRIMARY KEY,
+    scans_total INTEGER NOT NULL DEFAULT 0,
+    observations_total INTEGER NOT NULL DEFAULT 0,
+    observations_online INTEGER NOT NULL DEFAULT 0,
+    online_pct REAL,
+    devices_seen INTEGER NOT NULL DEFAULT 0,
+    events_total INTEGER NOT NULL DEFAULT 0,
+    computed_at TEXT NOT NULL
+);
+"""
+
 MIGRATIONS = (
     (1, BASE_SCHEMA),
     (2, NOTIFICATION_SCHEMA),
@@ -269,6 +288,7 @@ MIGRATIONS = (
     (5, DEVICE_PORTS_SCHEMA),
     (6, SSH_KEYS_SCHEMA),
     (7, ASSET_LIFECYCLE_SCHEMA),
+    (8, MONTHLY_STATS_SCHEMA),
 )
 
 # Актуальная версия схемы. Хранится в PRAGMA user_version и равна версии
