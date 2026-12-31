@@ -26,7 +26,7 @@ from ncheck import (
 )
 from ncheck.agent_schema import ReportValidationError
 from ncheck import settings
-from ncheck.server import auth, notifications, store
+from ncheck.server import auth, build_sync, notifications, store
 from ncheck.server.ratelimit import SlidingWindowLimiter
 from ncheck.server.session import (
     SESSION_COOKIE_NAME,
@@ -2315,6 +2315,53 @@ def create_app(db_path=None, stale_after_seconds=None,
             details=f"build_id={build_id}",
         )
         return jsonify({"ok": True, "build_id": build_id}), 200
+
+    @app.post("/api/admin/v1/builds/sync")
+    def admin_builds_sync():
+        """Синхронизация сборок агентов из репозитория (план 4.5).
+
+        Источник — GitHub Releases репозитория из конфига
+        ``agent-updates.source_repo`` (переопределяется телом
+        ``{"repo": "owner/name"}``). Asset-ы агентов
+        ``ncheck-agent-win64-*.zip`` скачиваются, получают SHA256 и
+        регистрируются в ``agent_builds`` (дедупликация по версии;
+        ``is_target=0`` — promote остаётся ручной операцией). 400 —
+        репозиторий не задан/некорректен; 502 — ошибка GitHub
+        (токен/сеть). Операция пишется в журнал аудита.
+        """
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            data = {}
+        repo = str(data.get("repo") or "").strip() or str(
+            settings.get("agent-updates.source_repo") or "").strip()
+        if not repo:
+            return _error(
+                "Репозиторий-источник не настроен: заполните "
+                "agent-updates.source_repo в config.toml или передайте "
+                "{\"repo\": \"owner/name\"} в теле запроса", 400
+            )
+        token = build_sync.get_token(
+            settings.get("agent-updates.token_env"))
+        conn = connect()
+        try:
+            try:
+                result = build_sync.sync_builds(conn, store_path, repo,
+                                                token=token)
+            except build_sync.GitHubSyncError as exc:
+                logger.warning(
+                    "Синхронизация сборок из %s не выполнена: %s", repo, exc)
+                return _error(f"Ошибка синхронизации: {exc}", 502)
+            except ValueError as exc:
+                return _error(str(exc), 400)
+        finally:
+            conn.close()
+        _audit(
+            actor=_actor_name(), action="agent_build_sync",
+            details=(f"repo={repo} found={result['found']} "
+                     f"registered={result['registered']} "
+                     f"skipped={result['skipped']}"),
+        )
+        return jsonify({"ok": True, "sync": result}), 200
 
     @app.post("/api/admin/v1/scan-dispatch/assignments")
     def admin_scan_dispatch_assign():
