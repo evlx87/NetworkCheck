@@ -325,13 +325,97 @@ def _token_hash(token):
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
+# Пункт 4.5 плана развития: безопасные права на файлы БД.
+# Платформенная ветка — через flag модуля: глобальный os.name патчить
+# нельзя (pathlib выбирает класс пути по нему, и monkeypatch os.name
+# ломает pathlib/machinery pytest во всём процессе). В тестах flag
+# подменяется точечно: monkeypatch.setattr(store, "_IS_POSIX", ...).
+_IS_POSIX = os.name != "nt"
+_DB_FILE_MODE = 0o600   # файл БД — чтение/запись только владельцем
+_DB_DIR_MODE = 0o700    # каталог БД — доступ только владельцу
+
+
+def _db_file_targets(path):
+    """Файл БД и существующие спутники WAL-режима (-wal/-shm)."""
+    targets = [path]
+    for suffix in ("-wal", "-shm"):
+        sidecar = path.with_name(path.name + suffix)
+        if sidecar.exists():
+            targets.append(sidecar)
+    return targets
+
+
+def _chmod_db_file_best_effort(path):
+    """Выставляет 0600 на один файл БД; ошибка — только предупреждение."""
+    try:
+        mode = path.stat().st_mode & 0o777
+        if mode & 0o077:
+            logger.warning(
+                "Чрезмерно широкие права на файл БД %s: %04o \u2192 %04o",
+                path, mode, _DB_FILE_MODE,
+            )
+        if mode != _DB_FILE_MODE:
+            os.chmod(path, _DB_FILE_MODE)
+    except OSError as exc:
+        logger.warning(
+            "Не удалось выставить права на файл БД %s: %s", path, exc)
+
+
+def ensure_db_file_permissions(db_path=None):
+    """Безопасные права на файл БД при старте сервера (пункт 4.5).
+
+    POSIX (os.name != "nt"): 0600 на файл ncheck.db и его WAL-спутники
+    (-wal/-shm); при чрезмерно широких правах (биты группы/остальных)
+    логируется предупреждение. Отсутствие файла или ошибка chmod не
+    фатальны — только предупреждение в журнал, без исключения.
+
+    Windows: POSIX-права не выставляются автоматически — логируется
+    информационное сообщение с рекомендацией ограничить доступ ACL.
+
+    Возвращает True, если файл найден и права обрабатывались.
+    """
+    path = db.get_db_path(db_path)
+    if not _IS_POSIX:
+        logger.info(
+            "Права файла БД на Windows не выставляются автоматически: "
+            "ограничьте доступ к %s (ACL только для текущего "
+            "пользователя).", path,
+        )
+        return False
+    if not path.exists():
+        return False
+    for target in _db_file_targets(path):
+        _chmod_db_file_best_effort(target)
+    return True
+
+
+def _chmod_db_dir_best_effort(directory):
+    """0700 на каталог БД, только если он создан этим запуском."""
+    if not _IS_POSIX:
+        return
+    try:
+        os.chmod(directory, _DB_DIR_MODE)
+        logger.debug(
+            "Права каталога БД %s: %04o", directory, _DB_DIR_MODE)
+    except OSError as exc:
+        logger.warning(
+            "Не удалось выставить права на каталог БД %s: %s",
+            directory, exc)
+
+
 def init_server_db(db_path=None):
     """Создаёт базовую схему и обновляет серверные таблицы.
 
     Сначала применяются клиентские миграции (PRAGMA user_version),
     затем серверные (schema_meta). Возвращает словарь с применёнными
     версиями: {"client": [...], "server": [...]}.
+
+    После инициализации выставляет безопасные права на файлы БД
+    (пункт 4.5): 0600 на файл (POSIX), 0700 на каталог, если он
+    создан этим запуском.
     """
+    path = db.get_db_path(db_path)
+    dir_created = not path.parent.exists()
     client_applied = db.init_db(db_path)
     conn = db.get_connection(db_path)
     try:
@@ -340,6 +424,9 @@ def init_server_db(db_path=None):
         conn.commit()
     finally:
         conn.close()
+    ensure_db_file_permissions(db_path)
+    if dir_created:
+        _chmod_db_dir_best_effort(path.parent)
     logger.info(
         "Серверная схема готова: клиентские миграции %s, серверные %s",
         client_applied or "без изменений",
