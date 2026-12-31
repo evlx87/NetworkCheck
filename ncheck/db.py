@@ -221,12 +221,39 @@ CREATE TABLE IF NOT EXISTS device_ports (
 );
 """
 
+# SSH host keys (направление 2, п. 2.4): наблюдения host-key на SSH
+# портах устройств. Ключ строки — (device_id, port); смена
+# отпечатка фиксируется событием SSH_KEY_CHANGED в
+# save_snapshot_to_db.
+SSH_KEYS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS device_ssh_keys (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    ip TEXT DEFAULT '',
+    port INTEGER NOT NULL,
+    key_type TEXT DEFAULT '',
+    fingerprint TEXT DEFAULT '',
+    key_bits INTEGER,
+    server_banner TEXT DEFAULT '',
+    first_seen TEXT,
+    last_seen TEXT,
+    UNIQUE(device_id, port)
+);
+
+CREATE INDEX IF NOT EXISTS idx_device_ssh_keys_device
+    ON device_ssh_keys(device_id);
+
+CREATE INDEX IF NOT EXISTS idx_device_ssh_keys_fingerprint
+    ON device_ssh_keys(fingerprint);
+"""
+
 MIGRATIONS = (
     (1, BASE_SCHEMA),
     (2, NOTIFICATION_SCHEMA),
     (3, DEVICE_CHANGES_SCHEMA),
     (4, TLS_CERTIFICATES_SCHEMA),
     (5, DEVICE_PORTS_SCHEMA),
+    (6, SSH_KEYS_SCHEMA),
 )
 
 # Актуальная версия схемы. Хранится в PRAGMA user_version и равна версии
@@ -1183,6 +1210,78 @@ def query_device_certificates(conn, device_id=None, limit=100):
     return result
 
 
+def get_device_ssh_key(conn, device_id, port):
+    """Прежнее наблюдение host-key устройства на порту или None (п. 2.4)."""
+    row = conn.execute(
+        "SELECT fingerprint, key_type FROM device_ssh_keys"
+        " WHERE device_id = ? AND port = ?",
+        (int(device_id), int(port)),
+    ).fetchone()
+    return dict(row) if row is not None else None
+
+
+def upsert_device_ssh_key(conn, device_id, ip, port, info,
+                          timestamp=None):
+    """Сохраняет/обновляет наблюдение SSH host-key (направление 2, п. 2.4).
+
+    ``info`` — словарь grab_ssh_host_key (fingerprint/key_type/key_bits/
+    server_banner). Ключ строки — (device_id, port): при смене IP
+    устройства строка обновляется, ``first_seen`` сохраняется,
+    ``last_seen`` — обновляется. Возвращает id строки.
+    """
+    ts = timestamp or now_iso()
+    info = info or {}
+    key_bits = info.get("key_bits")
+    cur = conn.execute(
+        """
+        INSERT INTO device_ssh_keys (
+            device_id, ip, port, key_type, fingerprint, key_bits,
+            server_banner, first_seen, last_seen
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(device_id, port) DO UPDATE SET
+            ip = excluded.ip,
+            key_type = excluded.key_type,
+            fingerprint = excluded.fingerprint,
+            key_bits = excluded.key_bits,
+            server_banner = excluded.server_banner,
+            last_seen = excluded.last_seen
+        """,
+        (
+            int(device_id),
+            str(ip or ""),
+            int(port),
+            str(info.get("key_type") or "")[:40],
+            str(info.get("fingerprint") or "")[:100],
+            int(key_bits) if key_bits else None,
+            str(info.get("server_banner") or "")[:120],
+            ts,
+            ts,
+        ),
+    )
+    return cur.lastrowid
+
+
+def query_device_ssh_keys(conn, device_id=None, limit=100):
+    """Host-key для карточки устройства (направление 2, п. 2.4).
+
+    С ``device_id`` — ключи устройства (сортировка по порту); без него —
+    все строки таблицы (для отчётов/отладки).
+    """
+    if device_id is not None:
+        rows = conn.execute(
+            "SELECT * FROM device_ssh_keys WHERE device_id = ?"
+            " ORDER BY port LIMIT ?",
+            (int(device_id), int(limit)),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT * FROM device_ssh_keys ORDER BY last_seen DESC LIMIT ?",
+            (int(limit),),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+
 
 def save_snapshot_to_db(snapshot, db_path=None, mode="scan"):
     """Сохраняет снимок сети в базу данных.
@@ -1193,7 +1292,8 @@ def save_snapshot_to_db(snapshot, db_path=None, mode="scan"):
     • привязку устройств к скану в scan_devices;
     • события в events: конфликты IP (с окном дедупликации), новые
       устройства, уход в offline и возврат в сеть (этап 3.3, R24),
-      истечение TLS-сертификатов (CERT_EXPIRING, направление 2, п. 2.3).
+      истечение TLS-сертификатов (CERT_EXPIRING, направление 2, п. 2.3),
+      смена SSH host-key (SSH_KEY_CHANGED, направление 2, п. 2.4).
     """
     started = time.monotonic()
     init_db(db_path)
@@ -1410,6 +1510,46 @@ def save_snapshot_to_db(snapshot, db_path=None, mode="scan"):
                                         "not_after", ""
                                     ),
                                     "days_left": days_left,
+                                },
+                                ensure_ascii=False,
+                            ),
+                            created_at=ts,
+                            dedup_hours=dedup_hours,
+                        )
+
+                # SSH host keys (направление 2, п. 2.4): сохраняем
+                # наблюдения host-key на SSH-портах устройства; смена
+                # отпечатка — событие SSH_KEY_CHANGED (возможна замена
+                # хоста или перехват).
+                ssh_banners = (dev.get("banners") or {}).get("ssh") or {}
+                for port_key, ssh_info in ssh_banners.items():
+                    if not isinstance(ssh_info, dict):
+                        continue
+                    try:
+                        port = int(port_key)
+                    except (TypeError, ValueError):
+                        continue
+                    fingerprint = str(ssh_info.get("fingerprint") or "")
+                    if not fingerprint:
+                        continue
+                    prev = get_device_ssh_key(conn, device_id, port)
+                    upsert_device_ssh_key(
+                        conn, device_id, ip, port, ssh_info,
+                        timestamp=device_timestamp,
+                    )
+                    if (prev is not None
+                            and prev.get("fingerprint") != fingerprint):
+                        record_event(
+                            conn, "SSH_KEY_CHANGED",
+                            device_id=device_id, ip=ip,
+                            details=json.dumps(
+                                {
+                                    "port": port,
+                                    "old_fingerprint": prev.get(
+                                        "fingerprint", ""),
+                                    "new_fingerprint": fingerprint,
+                                    "key_type": ssh_info.get(
+                                        "key_type", ""),
                                 },
                                 ensure_ascii=False,
                             ),

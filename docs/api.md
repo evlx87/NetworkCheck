@@ -96,7 +96,7 @@ ncheck-server serve --cert server.pem --key server.key  # встроенный H
 | GET | `/api/stats` | ключ, **viewer** | Аналитика: динамика сканов, распределения активов, активность событий |
 | GET | `/api/agents` | ключ, **viewer** | Агенты: статусы и последний инвентарь |
 | GET | `/api/devices` | ключ, **viewer** | Устройства и активы |
-| GET | `/api/devices/<id>` | ключ, **viewer** | Карточка устройства: данные, история сканов, изменения с прошлого скана, журнал изменений полей (`change_log`), метрики доступности (`availability`), TLS-сертификаты (`certificates`), события |
+| GET | `/api/devices/<id>` | ключ, **viewer** | Карточка устройства: данные, история сканов, изменения с прошлого скана, журнал изменений полей (`change_log`), метрики доступности (`availability`), TLS-сертификаты (`certificates`), SSH host keys (`ssh_keys`), события |
 | GET | `/api/device-changes` | ключ, **viewer** | История изменений полей устройств: материализованные сравнения сканов (фильтры `device_id`, `field`) |
 | GET | `/api/scans` | ключ, **viewer** | История сканирований |
 | GET | `/api/scans/compare` | ключ, **viewer** | Сравнение двух сканов (`?a=<id>&b=<id>`): новые, исчезнувшие и изменившиеся устройства |
@@ -167,7 +167,7 @@ ncheck-server serve --cert server.pem --key server.key  # встроенный H
 | `/api/devices` | `availability_days` | окно доступности в днях (1–365, по умолчанию 30); некорректное значение → **400** |
 | `/api/agents` | `status` | `online`, `offline`, `pending`, `revoked` (вычисляется; `online` — отчёт свежее `server.agent_stale_after_seconds`, по умолчанию 900 с) |
 | `/api/scans` | — | только `limit`/`offset` |
-| `/api/events` | `event_type` | точное совпадение: `IP_CONFLICT`, `DEVICE_NEW`, `DEVICE_OFFLINE`, `DEVICE_ONLINE`, `SUBNET_BUSY`, `CERT_EXPIRING` |
+| `/api/events` | `event_type` | точное совпадение: `IP_CONFLICT`, `DEVICE_NEW`, `DEVICE_OFFLINE`, `DEVICE_ONLINE`, `SUBNET_BUSY`, `CERT_EXPIRING`, `SSH_KEY_CHANGED` |
 | `/api/events` | `state` | `open` (включая события без записи в `event_states`), `ack`, `resolved` |
 | `/api/device-changes` | `device_id` | точное совпадение с id устройства реестра; нецелое значение → **400** |
 | `/api/device-changes` | `field` | точное совпадение: `ip`, `hostname`, `friendly_name`, `macs`, `status`, `os`, `ports` |
@@ -231,6 +231,31 @@ ncheck-server serve --cert server.pem --key server.key  # встроенный H
   `notifications.events`;
 - offline-записи реестра при обработке снимка пропускаются (их баннеры
   устарели): ни сохранения, ни оповещения.
+
+### SSH host keys устройств (направление 2, п. 2.4)
+
+Каждый скан получает отпечаток SSH host-key устройств с открытым
+SSH-портом (22/2222) и сохраняет наблюдения в таблицу
+`device_ssh_keys`. Отпечаток — устойчивый идентификатор устройства
+(переживает смену MAC, сетевой карты и DHCP), в формате
+`ssh-keygen -lf` (`SHA256:` + base64 без выравнивания).
+
+- зонд `grab_ssh_host_key` выполняет минимальное рукопожатие SSH-2.0
+  (IDENT + KEXINIT + обмен ключами) без аутентификации сервера и без
+  проверки подписи: для инвентаризации нужен сам host-key. Алгоритмы
+  обмена: `curve25519-sha256` (через `cryptography`) и fallback
+  `diffie-hellman-group14-sha256` (чистая арифметика Python, RFC 3526
+  группа 14); при любой ошибке зонд тихо возвращает пустой результат;
+- карточка `/api/devices/<id>` содержит массив `ssh_keys`:
+  `port`, `key_type` (`ssh-ed25519`/`ssh-rsa`/…), `fingerprint`,
+  `key_bits`, `server_banner`, `ip`, `first_seen`, `last_seen`;
+- если отпечаток сменился, пишется событие `SSH_KEY_CHANGED`
+  (`details`: `port`, `old_fingerprint`, `new_fingerprint`,
+  `key_type`) с дедупликацией по окну
+  `notifications.dedup_window_hours`; тип входит в дефолтный список
+  `notifications.events`;
+- offline-записи реестра при обработке снимка пропускаются (их
+  баннеры устарели): ни сохранения, ни оповещения.
 
 ### Поля элементов (контракт `store.py`)
 

@@ -1100,14 +1100,14 @@ def test_gather_banners_survives_source_failures(monkeypatch):
 
     banners = enrichment.gather_banners("192.0.2.40", [{"port": 80}])
 
-    assert banners == {"http": {}, "tls": {}, "simple": {},
+    assert banners == {"http": {}, "tls": {}, "ssh": {}, "simple": {},
                        "ssdp": None, "ttl": None, "os_guess": ""}
 
 
 # ---------- форматтеры Excel ----------
 def test_format_banners_empty_contract():
     assert enrichment.format_banners_for_excel({}) == {
-        "http": "", "tls": "", "simple": "",
+        "http": "", "tls": "", "ssh": "", "simple": "",
         "ssdp": "", "ttl": "", "os_guess": ""}
 
 
