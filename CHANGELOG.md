@@ -44,6 +44,18 @@
   проект `ncheck`, версия — из имени собранного колеса) и прикрепляет
   `ncheck-<версия>-sbom.cdx.json` к GitHub Release наряду с колесом,
   sdist и автономным агентом Windows.
+- **Nightly smoke e2e (направление 3, п. 3.1)**: сквозная цепочка на
+  реальном окружении — `scripts/e2e_nightly.py`: изолированный
+  временный каталог/БД, `init-db` → API-ключ → `serve` (waitress,
+  loopback) → `enroll` агента с одобрением заявки через admin-API →
+  разовый отчёт агента (`run --once`) → проверки через API с ключом
+  (`/api/agents`, `/api/devices`, `/api/scans`) → реальный скан
+  `ncheck --no-save` по безопасному сегменту 127.0.0.0/30 →
+  `scan-once` с записью снимка в БД → graceful stop; при сбое —
+  ненулевой код возврата, дамп логов и сохранение рабочего каталога.
+  Workflow `.github/workflows/nightly.yml` (cron 03:17 UTC +
+  workflow_dispatch, ubuntu-latest, артефакт логов при failure);
+  юнит-тесты хелперов — `tests/test_e2e_nightly.py`.
 - **Индикатор полноты карточки устройств (направление 2, п. 2.7)**:
   модуль `ncheck/completeness.py` — 12 полей карточки с источником
   заполнения (сканер/агент/вручную); `completeness` (X из 12, пробелы
