@@ -131,7 +131,7 @@ def test_migration_v8_creates_monthly_stats(tmp_path):
     path = str(tmp_path / "mig.db")
     applied = db.init_db(path)
     assert applied == list(range(1, db.SCHEMA_VERSION + 1))
-    assert db.SCHEMA_VERSION == 9
+    assert db.SCHEMA_VERSION == 10
     conn = db.get_connection(path)
     try:
         row = conn.execute(

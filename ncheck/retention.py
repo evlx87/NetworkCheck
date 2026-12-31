@@ -58,6 +58,18 @@ MONTHLY_STATS_COLUMNS = (
     "computed_at",
 )
 
+# Колонки месячного агрегата занятости подсетей (пункт 1.1) в порядке
+# выдачи (API/отчёты/дашборд).
+SUBNET_TREND_COLUMNS = (
+    "month",
+    "subnet",
+    "scans_total",
+    "observations_total",
+    "observations_online",
+    "busy_pct",
+    "computed_at",
+)
+
 
 def ensure_table(conn):
     """Создаёт ``monthly_stats``, если её ещё нет (старая база без миграции).
@@ -297,6 +309,15 @@ def rollup_monthly(conn, now=None, from_month=None, to_month=None):
         _upsert_month(conn, _compute_month(conn, month), computed_at)
     conn.commit()
 
+    # Месячная занятость подсетей (пункт 1.1): считаем из тех же сырых
+    # строк до усреднения — агрегат переживает сжатие scan_devices.
+    conn.execute(db.SUBNET_TREND_SCHEMA)
+    for month in months:
+        _upsert_subnet_month(
+            conn, month, _compute_subnet_month(conn, month), computed_at
+        )
+    conn.commit()
+
     logger.info(
         "Роллап monthly_stats: пересчитано месяцев %d%s",
         len(months),
@@ -350,6 +371,134 @@ def list_monthly_stats(conn, limit=None, offset=0, from_month=None,
         return [], 0
 
     return [dict(row) for row in rows], int(total)
+
+
+def ensure_subnet_trend_table(conn):
+    """Гарантирует таблицу subnet_monthly_stats (идемпотентно)."""
+    conn.execute(db.SUBNET_TREND_SCHEMA)
+
+
+def _compute_subnet_month(conn, month):
+    """Агрегат занятости подсетей за месяц: сканы, наблюдения, busy%.
+
+    busy_pct — доля онлайн-наблюдений (статусы из db.ONLINE_STATUSES) от
+    всех обнаруженных устройств подсети за месяц; None, если наблюдений
+    не было. Строки сортируются по подсети.
+    """
+    start, end = _month_bounds(month)
+    placeholders = ",".join("?" for _ in db.ONLINE_STATUSES)
+    rows = conn.execute(
+        f"""
+        SELECT sr.subnet AS subnet,
+               COUNT(DISTINCT sr.id) AS scans_total,
+               COUNT(sd.id) AS observations_total,
+               SUM(CASE WHEN sd.status IN ({placeholders}) THEN 1 ELSE 0 END)
+                   AS observations_online
+        FROM scan_runs sr
+        LEFT JOIN scan_devices sd ON sd.run_id = sr.id
+        WHERE sr.started_at >= ? AND sr.started_at < ?
+        GROUP BY sr.subnet
+        """,
+        (*db.ONLINE_STATUSES, start, end),
+    ).fetchall()
+    result = []
+    for row in rows:
+        total = int(row["observations_total"] or 0)
+        online = int(row["observations_online"] or 0)
+        result.append({
+            "month": month,
+            "subnet": str(row["subnet"] or ""),
+            "scans_total": int(row["scans_total"] or 0),
+            "observations_total": total,
+            "observations_online": online,
+            "busy_pct": (round(100.0 * online / total, 1) if total else None),
+        })
+    result.sort(key=lambda item: item["subnet"])
+    return result
+
+
+def _upsert_subnet_month(conn, month, rows, computed_at):
+    """Полная перезапись строк месяца (идемпотентный пересчёт)."""
+    conn.execute(
+        "DELETE FROM subnet_monthly_stats WHERE month = ?", (month,)
+    )
+    for row in rows:
+        conn.execute(
+            """
+            INSERT INTO subnet_monthly_stats (
+                month, subnet, scans_total, observations_total,
+                observations_online, busy_pct, computed_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (month, row["subnet"], row["scans_total"],
+             row["observations_total"], row["observations_online"],
+             row["busy_pct"], computed_at),
+        )
+
+
+def list_subnet_trend(conn, months=None, subnet=None, from_month=None,
+                      to_month=None):
+    """Тренд занятости подсетей по месяцам (пункт 1.1), старые прежде.
+
+    ``months`` — окно последних N месяцев; ``subnet`` — точный фильтр
+    подсети; ``from_month``/``to_month`` — «YYYY-MM». Пустой список, если
+    таблицы нет (база без миграции v10) или под фильтр ничего не попало.
+    """
+    if from_month is not None and not MONTH_RE.match(str(from_month)):
+        raise ValueError(f"from_month должен быть в формате YYYY-MM: {from_month!r}")
+    if to_month is not None and not MONTH_RE.match(str(to_month)):
+        raise ValueError(f"to_month должен быть в формате YYYY-MM: {to_month!r}")
+    if months is not None:
+        try:
+            months = int(months)
+        except (TypeError, ValueError):
+            raise ValueError(f"months должен быть целым числом > 0: {months!r}") from None
+        if months <= 0:
+            raise ValueError(f"months должен быть целым числом > 0: {months!r}")
+
+    where = []
+    params = []
+    if months is not None:
+        try:
+            recent = conn.execute(
+                "SELECT DISTINCT month FROM subnet_monthly_stats"
+                " ORDER BY month DESC LIMIT ?",
+                (months,),
+            ).fetchall()
+        except Exception:
+            logger.debug(
+                "Таблица subnet_monthly_stats недоступна", exc_info=True
+            )
+            return []
+        window = sorted(str(row["month"]) for row in recent)
+        if not window:
+            return []
+        where.append("month IN (" + ",".join("?" for _ in window) + ")")
+        params.extend(window)
+    if from_month is not None:
+        where.append("month >= ?")
+        params.append(str(from_month))
+    if to_month is not None:
+        where.append("month <= ?")
+        params.append(str(to_month))
+    if subnet:
+        where.append("subnet = ?")
+        params.append(str(subnet))
+    clause = f" WHERE {' AND '.join(where)}" if where else ""
+
+    try:
+        rows = conn.execute(
+            "SELECT " + ", ".join(SUBNET_TREND_COLUMNS)
+            + f" FROM subnet_monthly_stats{clause}"
+            " ORDER BY month ASC, subnet ASC",
+            params,
+        ).fetchall()
+    except Exception:
+        logger.debug(
+            "Таблица subnet_monthly_stats недоступна", exc_info=True
+        )
+        return []
+    return [dict(row) for row in rows]
 
 
 def _last_computed_month(conn):

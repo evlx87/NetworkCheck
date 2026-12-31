@@ -713,6 +713,34 @@ def create_app(db_path=None, stale_after_seconds=None,
         finally:
             conn.close()
 
+    @app.get("/api/subnet-trend")
+    def subnet_trend():
+        """Тренд занятости подсетей по месяцам (направление 1, п. 1.1).
+
+        Плоский список ``{items: [{month, subnet, scans_total,
+        observations_total, observations_online, busy_pct, computed_at}]}``
+        от старых месяцев к новым. Параметры: ``months`` — окно последних
+        N месяцев (по умолчанию 12), ``subnet`` — точный фильтр,
+        ``from_month``/``to_month`` (``YYYY-MM``). Агрегат переживает
+        сжатие scan_devices (retention).
+        """
+        conn = connect()
+        try:
+            try:
+                months = int(request.args.get("months") or 12)
+                from_month = _month_arg("from_month")
+                to_month = _month_arg("to_month")
+                items = retention.list_subnet_trend(
+                    conn, months=months,
+                    subnet=request.args.get("subnet") or None,
+                    from_month=from_month, to_month=to_month,
+                )
+            except ValueError as exc:
+                return _error(str(exc), 400)
+            return jsonify({"items": items, "count": len(items)})
+        finally:
+            conn.close()
+
     @app.get("/api/devices/<int:device_id>")
     def device_detail(device_id):
         """Карточка устройства: данные, история сканов, изменения, события."""
@@ -1464,6 +1492,18 @@ def create_app(db_path=None, stale_after_seconds=None,
             if snapshot is None:
                 return _error(f"Скан {scan_id} не найден", 404)
             previous = store.previous_scan_snapshot(conn, scan_id)
+            # Тренд занятости подсетей (пункт 1.1) — в Excel и PDF.
+            subnet_trend = None
+            if fmt in ("xlsx", "pdf"):
+                try:
+                    subnet_trend = retention.list_subnet_trend(
+                        conn, months=12
+                    ) or None
+                except Exception:
+                    logger.warning(
+                        "Не удалось получить тренд подсетей для отчёта",
+                        exc_info=True,
+                    )
             if fmt == "html":
                 history = store.list_scan_snapshots_upto(conn, scan_id)
                 body = reports.build_html_report_bytes(
@@ -1472,14 +1512,18 @@ def create_app(db_path=None, stale_after_seconds=None,
                 mimetype = "text/html; charset=utf-8"
                 suffix = "html"
             elif fmt == "xlsx":
-                body = reports.build_excel_report_bytes(snapshot, previous)
+                body = reports.build_excel_report_bytes(
+                    snapshot, previous, subnet_trend=subnet_trend
+                )
                 mimetype = (
                     "application/vnd.openxmlformats-officedocument."
                     "spreadsheetml.sheet"
                 )
                 suffix = "xlsx"
             elif fmt == "pdf":
-                body = reports.build_pdf_report_bytes(snapshot, previous)
+                body = reports.build_pdf_report_bytes(
+                    snapshot, previous, subnet_trend=subnet_trend
+                )
                 mimetype = "application/pdf"
                 suffix = "pdf"
             else:

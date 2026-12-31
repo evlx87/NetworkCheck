@@ -355,6 +355,7 @@ const I18N = {
     "panel.stats.title": "Аналитика",
     "panel.stats.desc": "Динамика сканирований, распределение активов и активность событий. Данные обновляются вместе с дашбордом.",
     "chart.timeline": "Динамика сканов",
+    "chart.subnet_trend": "Занятость подсетей по месяцам",
     "chart.by_status": "Активы по статусу",
     "chart.by_os": "Активы по ОС",
     "chart.by_vendor": "Производители",
@@ -773,6 +774,7 @@ const I18N = {
     "panel.stats.title": "Analytics",
     "panel.stats.desc": "Scan trends, asset distribution and event activity. Data refreshes with the dashboard.",
     "chart.timeline": "Scan trends",
+    "chart.subnet_trend": "Subnet occupancy by month",
     "chart.by_status": "Assets by status",
     "chart.by_os": "Assets by OS",
     "chart.by_vendor": "Vendors",
@@ -962,6 +964,7 @@ const state = {
   events: { items: [], total: 0, limit: 50, offset: 0, type: '', state: '' },
   agents: { items: [], total: 0, limit: 100, offset: 0, status: '' },
   stats: null,
+  subnetTrend: null,
   audit: { items: [], total: 0, limit: 50, offset: 0, error: '' },
   compare: { result: null, error: '' },
   notifications: { data: null, error: '' },
@@ -1331,6 +1334,14 @@ async function loadTab(tabKey) {
   }
   if (tabKey === 'stats') {
     state.stats = STATIC_MODE ? (EMBEDDED.stats || null) : await getJSON('/api/stats');
+    state.subnetTrend = null;
+    if (!STATIC_MODE) {
+      try {
+        state.subnetTrend = await getJSON('/api/subnet-trend?months=12');
+      } catch (_) {
+        /* Тренд подсетей не обязателен для вкладки «Аналитика». */
+      }
+    }
     renderStats(state.stats || {});
     return;
   }
@@ -2406,6 +2417,72 @@ function renderLineChart(container, timeline) {
   svg.appendChild(last);
   container.appendChild(svg);
 }
+const SUBNET_CHART_COLORS = [
+  CHART_COLORS.accent, CHART_COLORS.info, CHART_COLORS.online,
+  CHART_COLORS.offline, CHART_COLORS.conflict, '#a78bfa', '#f472b6',
+];
+function renderSubnetTrendChart(container, legendEl, data) {
+  clear(container);
+  if (legendEl) clear(legendEl);
+  const items = (data && data.items) || [];
+  if (!items.length) { chartEmpty(container); return; }
+  const months = Array.from(new Set(items.map((row) => String(row.month || '')))).sort();
+  const subnets = Array.from(new Set(items.map((row) => String(row.subnet || '')))).sort();
+  if (!months.length || !subnets.length) { chartEmpty(container); return; }
+  const lookup = {};
+  items.forEach((row) => {
+    lookup[String(row.month) + '|' + String(row.subnet)] = row.busy_pct;
+  });
+  const width = 640, height = 210, padL = 36, padR = 10, padT = 12, padB = 26;
+  let maxValue = 1;
+  items.forEach((row) => { maxValue = Math.max(maxValue, Number(row.busy_pct || 0)); });
+  const plotW = width - padL - padR, plotH = height - padT - padB;
+  const xFor = (index) => months.length === 1
+    ? padL + plotW / 2
+    : padL + (plotW * index) / (months.length - 1);
+  const yFor = (value) => padT + plotH - (plotH * Math.min(Number(value || 0), maxValue)) / maxValue;
+  const svg = svgEl('svg', { viewBox: '0 0 ' + width + ' ' + height, role: 'img' });
+  for (let i = 0; i <= 3; i++) {
+    const y = padT + (plotH * i) / 3;
+    svg.appendChild(svgEl('line', { x1: padL, y1: y, x2: width - padR, y2: y, style: 'stroke:var(--chart-grid)', 'stroke-width': 1 }));
+    const label = svgEl('text', { x: padL - 6, y: y + 4, style: 'fill:var(--chart-label)', 'font-size': 10, 'text-anchor': 'end' });
+    label.textContent = Math.round(maxValue * (1 - i / 3)) + '%';
+    svg.appendChild(label);
+  }
+  subnets.forEach((subnet, sIndex) => {
+    const color = SUBNET_CHART_COLORS[sIndex % SUBNET_CHART_COLORS.length];
+    const points = [];
+    months.forEach((month, index) => {
+      const value = lookup[month + '|' + subnet];
+      if (value == null) return;
+      const x = xFor(index), y = yFor(value);
+      points.push(x + ',' + y);
+      const dot = svgEl('circle', { cx: x, cy: y, r: 2.5, style: 'fill:' + color });
+      const title = svgEl('title');
+      title.textContent = subnet + ': ' + month + ' — ' + Number(value).toFixed(1) + '%';
+      dot.appendChild(title);
+      svg.appendChild(dot);
+    });
+    if (points.length > 1) {
+      svg.appendChild(svgEl('polyline', { points: points.join(' '), style: 'fill:none;stroke:' + color, 'stroke-width': 2 }));
+    }
+    if (legendEl) {
+      const item = el('span', 'legend-item');
+      const swatch = el('span', 'legend-swatch');
+      swatch.style.background = color;
+      item.appendChild(swatch);
+      item.appendChild(el('span', '', subnet));
+      legendEl.appendChild(item);
+    }
+  });
+  const first = svgEl('text', { x: padL, y: height - 8, style: 'fill:var(--chart-label)', 'font-size': 10 });
+  first.textContent = months[0];
+  svg.appendChild(first);
+  const last = svgEl('text', { x: width - padR, y: height - 8, style: 'fill:var(--chart-label)', 'font-size': 10, 'text-anchor': 'end' });
+  last.textContent = months[months.length - 1];
+  svg.appendChild(last);
+  container.appendChild(svg);
+}
 function renderHBars(container, items, labelKey, countKey) {
   clear(container);
   const rows = (items || []).filter(Boolean);
@@ -2485,6 +2562,9 @@ function renderStats(data) {
     'name', 'count',
   );
   renderHBars($('chart-agents-os'), (data.agents || {}).by_os, 'name', 'count');
+  renderSubnetTrendChart(
+    $('chart-subnet-trend'), $('chart-subnet-trend-legend'), state.subnetTrend,
+  );
 }
 
 // --- Карточка устройства -----------------------------------------------------

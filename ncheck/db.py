@@ -330,6 +330,22 @@ ALTER TABLE assets ADD COLUMN building TEXT DEFAULT '';
 ALTER TABLE assets ADD COLUMN rack TEXT DEFAULT '';
 """
 
+# Пункт 1.1 «Тренд занятости подсетей»: месячные агрегаты с разбивкой по
+# подсетям (busy% из истории сканирований). Заполняется роллапом
+# (ncheck/retention.py); переживает сжатие scan_devices, как monthly_stats.
+SUBNET_TREND_SCHEMA = """
+CREATE TABLE IF NOT EXISTS subnet_monthly_stats (
+    month TEXT NOT NULL,
+    subnet TEXT NOT NULL,
+    scans_total INTEGER NOT NULL DEFAULT 0,
+    observations_total INTEGER NOT NULL DEFAULT 0,
+    observations_online INTEGER NOT NULL DEFAULT 0,
+    busy_pct REAL,
+    computed_at TEXT NOT NULL,
+    PRIMARY KEY (month, subnet)
+);
+"""
+
 MIGRATIONS = (
     (1, BASE_SCHEMA),
     (2, NOTIFICATION_SCHEMA),
@@ -340,6 +356,7 @@ MIGRATIONS = (
     (7, ASSET_LIFECYCLE_SCHEMA),
     (8, MONTHLY_STATS_SCHEMA),
     (9, TOPOLOGY_SCHEMA),
+    (10, SUBNET_TREND_SCHEMA),
 )
 
 # Актуальная версия схемы. Хранится в PRAGMA user_version и равна версии

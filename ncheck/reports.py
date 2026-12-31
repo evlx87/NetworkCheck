@@ -381,8 +381,37 @@ def write_stats_sheet(wb, snapshot):
                  len(type_counts), len(mfr_counts), len(status_counts))
 
 
-def build_excel_report_bytes(snapshot, previous=None, known_count=0):
-    """Excel-отчёт как bytes: Сводка + Все IP + [Сравнение] + Статистика."""
+def write_subnet_trend_sheet(wb, subnet_trend):
+    """Лист «Тренд подсетей» (пункт 1.1): матрица busy% подсетей × месяцы."""
+    rows = [r for r in subnet_trend if isinstance(r, dict)]
+    ws = wb.create_sheet("Тренд подсетей")
+    months = sorted({str(r.get("month")) for r in rows if r.get("month")})
+    subnets = sorted({str(r.get("subnet")) for r in rows if r.get("subnet")})
+    if not months or not subnets:
+        ws.append(["Нет данных трендов занятости подсетей."])
+        return
+    lookup = {}
+    for row in rows:
+        month = str(row.get("month") or "")
+        subnet = str(row.get("subnet") or "")
+        if month and subnet:
+            lookup[(month, subnet)] = row.get("busy_pct")
+    ws.append(["Месяц"] + subnets)
+    for month in months:
+        row = [month]
+        for subnet in subnets:
+            value = lookup.get((month, subnet))
+            row.append(
+                f"{value:.1f}%" if isinstance(value, (int, float)) else "—"
+            )
+        ws.append(row)
+    autosize(ws)
+
+
+def build_excel_report_bytes(snapshot, previous=None, known_count=0,
+                            subnet_trend=None):
+    """Excel-отчёт как bytes: Сводка + Все IP + [Сравнение] + Статистика +
+    [Тренд подсетей] (пункт 1.1)."""
     wb = Workbook()
     wb.remove(wb.active)
     write_summary_sheet(wb, snapshot, known_count)
@@ -390,6 +419,8 @@ def build_excel_report_bytes(snapshot, previous=None, known_count=0):
     if previous:
         write_comparison_sheet(wb, previous, snapshot)
     write_stats_sheet(wb, snapshot)
+    if subnet_trend:
+        write_subnet_trend_sheet(wb, subnet_trend)
     buffer = io.BytesIO()
     wb.save(buffer)
     return buffer.getvalue()
@@ -477,8 +508,60 @@ def _pdf_trunc(text, limit=64):
     return text if len(text) <= limit else text[:limit - 1] + "…"
 
 
-def build_pdf_report_bytes(snapshot, previous=None, known_count=0):
-    """PDF-отчёт как bytes: сводка, [сравнение], таблица устройств.
+def _pdf_subnet_trend_section(pdf, rows, max_subnets=6):
+    """Секция «Тренд занятости подсетей» (пункт 1.1): таблица busy% × месяцы."""
+    rows = [r for r in rows if isinstance(r, dict)]
+    months = sorted({str(r.get("month")) for r in rows if r.get("month")})
+    subnets = sorted({str(r.get("subnet")) for r in rows if r.get("subnet")})
+    pdf.ln(3)
+    pdf.set_text_color(15, 30, 55)
+    pdf.set_font(_PDF_FONT_FAMILY, "B", 12)
+    pdf.cell(0, 8, "Тренд занятости подсетей (по месяцам)",
+             new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    pdf.set_font(_PDF_FONT_FAMILY, "", 10)
+    pdf.set_text_color(30, 41, 59)
+    if not months or not subnets:
+        pdf.set_text_color(95, 105, 125)
+        pdf.cell(0, 6, "Нет данных.", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+        return
+    shown = subnets[:max_subnets]
+    lookup = {}
+    for row in rows:
+        month = str(row.get("month") or "")
+        subnet = str(row.get("subnet") or "")
+        if month and subnet:
+            lookup[(month, subnet)] = row.get("busy_pct")
+    with pdf.table(col_widths=(1.0,) * (len(shown) + 1), line_height=5,
+                   padding=1.2,
+                   headings_style=FontFace(emphasis="BOLD",
+                                           fill_color=(226, 232, 240))) as table:
+        head = table.row()
+        head.cell("Месяц")
+        for subnet in shown:
+            head.cell(_pdf_trunc(subnet, 22))
+        for month in months[-12:]:
+            row = table.row()
+            row.cell(month)
+            for subnet in shown:
+                value = lookup.get((month, subnet))
+                row.cell(
+                    f"{value:.1f}%"
+                    if isinstance(value, (int, float)) else "—"
+                )
+    if len(subnets) > max_subnets:
+        pdf.set_font(_PDF_FONT_FAMILY, "", 9)
+        pdf.set_text_color(95, 105, 125)
+        pdf.cell(
+            0, 6,
+            f"…показаны первые {max_subnets} подсетей из {len(subnets)}.",
+            new_x=XPos.LMARGIN, new_y=YPos.NEXT,
+        )
+
+
+def build_pdf_report_bytes(snapshot, previous=None, known_count=0,
+                          subnet_trend=None):
+    """PDF-отчёт как bytes: сводка, [сравнение], таблица устройств, тренд
+    занятости подсетей (пункт 1.1).
 
     Кириллица — встроенным DejaVu Sans (ncheck/fonts/, лицензия приложена;
     стандартные шрифты PDF кириллицу не поддерживают). Используют API
@@ -627,6 +710,10 @@ def build_pdf_report_bytes(snapshot, previous=None, known_count=0):
                 row.cell(_pdf_trunc(", ".join(dev.get("macs") or []), 48))
                 row.cell(_pdf_trunc(name, 40))
                 row.cell(_pdf_trunc(dev.get("os"), 36))
+    # --- Тренд занятости подсетей (пункт 1.1) ---
+    if subnet_trend:
+        _pdf_subnet_trend_section(pdf, subnet_trend)
+
     logger.debug("PDF-отчёт сформирован: устройств %d", len(devices))
     return bytes(pdf.output())
 
