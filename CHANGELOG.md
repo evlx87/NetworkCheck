@@ -24,6 +24,12 @@
 
 ### Added
 
+- **SBOM (CycloneDX) в релизе (направление 4, п. 4.6)**:
+  release-workflow генерирует CycloneDX JSON (`cyclonedx-bom==9.0.2`,
+  `cyclonedx-py environment` по `pyproject.toml`; корневой компонент —
+  проект `ncheck`, версия — из имени собранного колеса) и прикрепляет
+  `ncheck-<версия>-sbom.cdx.json` к GitHub Release наряду с колесом,
+  sdist и автономным агентом Windows.
 - **Индикатор полноты карточки устройств (направление 2, п. 2.7)**:
   модуль `ncheck/completeness.py` — 12 полей карточки с источником
   заполнения (сканер/агент/вручную); `completeness` (X из 12, пробелы

@@ -97,8 +97,9 @@ PR мержится только после зелёного CI. Изменен�
 ## Релизы
 
 Workflow `.github/workflows/release.yml` срабатывает по тегу `v*`: прогон
-тестов, сборка wheel + sdist, smoke-установка wheel в чистый venv и
-GitHub Release с артефактами. Версия задаётся в `ncheck/__init__.py`
+тестов, сборка wheel + sdist, smoke-установка wheel в чистый venv,
+генерация SBOM (CycloneDX JSON) и GitHub Release с артефактами (включая
+`ncheck-<версия>-sbom.cdx.json`). Версия задаётся в `ncheck/__init__.py`
 (`__version__`) и `pyproject.toml`; история версий — [CHANGELOG.md](../CHANGELOG.md).
 Текущий релиз — `v2.2.1`.
 

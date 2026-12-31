@@ -922,8 +922,9 @@ docker compose exec ncheck-server ncheck-server key create --role admin
 ### Релизы
 
 Workflow `.github/workflows/release.yml` по тегу `v*`: тесты, сборка
-wheel + sdist, smoke-установка wheel в чистый venv и GitHub Release
-с артефактами. Текущий релиз — `v2.2.1`.
+wheel + sdist, smoke-установка wheel в чистый venv, генерация SBOM
+(CycloneDX JSON) и GitHub Release с артефактами (включая
+`ncheck-<версия>-sbom.cdx.json`). Текущий релиз — `v2.2.1`.
 
 ## Разработка и тесты
 

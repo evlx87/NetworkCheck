@@ -339,7 +339,10 @@ Workflow `.github/workflows/release.yml` срабатывает на теги `v
 4. smoke-тест колеса в чистом venv: `ncheck --version`, затем
    `pip install "<wheel>[server,agent]"` и `--version` у `ncheck-server`
    и `ncheck-agent`;
-5. GitHub Release с артефактами из `dist/` и автогенерируемыми заметками.
+5. генерация SBOM: `cyclonedx-py environment` (CycloneDX JSON из
+   `pyproject.toml`) → `dist/ncheck-<версия>-sbom.cdx.json`;
+6. GitHub Release с артефактами из `dist/` (включая SBOM) и
+   автогенерируемыми заметками.
 
 Текущий релиз — `v2.2.1`.
 
