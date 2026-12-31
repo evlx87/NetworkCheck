@@ -247,6 +247,20 @@ CREATE INDEX IF NOT EXISTS idx_device_ssh_keys_fingerprint
     ON device_ssh_keys(fingerprint);
 """
 
+# Пункт 5.4 плана развития: жизненный цикл активов. Дата закупки
+# (purchase_date) и дата списания (writeoff_date) уже были в базовой
+# схеме; миграция добавляет цену закупки, окончание гарантии и
+# причину списания. Дату списания не дублируем новой колонкой:
+# writeoff_date — единственный источник для отчёта «списано за
+# период». Колонки добавляются ALTER'ом (по образцу серверных
+# миграций): каждая версия применяется один раз, для новой базы —
+# вся цепочка по порядку.
+ASSET_LIFECYCLE_SCHEMA = """
+ALTER TABLE assets ADD COLUMN purchase_price REAL;
+ALTER TABLE assets ADD COLUMN warranty_until TEXT DEFAULT '';
+ALTER TABLE assets ADD COLUMN decommission_reason TEXT DEFAULT '';
+"""
+
 MIGRATIONS = (
     (1, BASE_SCHEMA),
     (2, NOTIFICATION_SCHEMA),
@@ -254,6 +268,7 @@ MIGRATIONS = (
     (4, TLS_CERTIFICATES_SCHEMA),
     (5, DEVICE_PORTS_SCHEMA),
     (6, SSH_KEYS_SCHEMA),
+    (7, ASSET_LIFECYCLE_SCHEMA),
 )
 
 # Актуальная версия схемы. Хранится в PRAGMA user_version и равна версии
@@ -465,10 +480,30 @@ def migrate_schema(conn, db_path=None, backup=True):
         )
         try:
             conn.executescript(script)
-        except Exception:
+        except Exception as exc:
+            # Идемпотентный повтор ALTER ADD COLUMN: SQLite не
+            # поддерживает IF NOT EXISTS для колонок, поэтому при
+            # повторном применении (user_version снят, колонки уже
+            # есть) ALTER падает с "duplicate column name". Конечное
+            # состояние схемы при этом уже достигнуто — отмечаем
+            # версию применённой и продолжаем (инвариант идемпотентности
+            # миграций из шапки модуля).
+            duplicate_column = (
+                isinstance(exc, sqlite3.OperationalError)
+                and "duplicate column name" in str(exc)
+            )
             if conn.in_transaction:
                 conn.rollback()
-            raise
+            if not duplicate_column:
+                raise
+            conn.execute(f"PRAGMA user_version = {int(version)}")
+            conn.commit()
+            applied.append(version)
+            logger.warning(
+                "Миграция схемы v%d: колонки уже существуют — "
+                "пропущено (идемпотентный повтор)", version,
+            )
+            continue
         applied.append(version)
         logger.info("Применена миграция схемы: v%d", version)
 

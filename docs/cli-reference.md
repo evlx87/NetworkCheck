@@ -84,6 +84,7 @@ ncheck migrate ...        # сокращение до `ncheck db migrate ...`
 | `assets show <target>` | `target` — ID, IP или MAC устройства | Показать актив устройства (JSON) |
 | `assets edit <target>` | см. таблицу полей ниже | Редактировать актив |
 | `assets export` | фильтры; `--format {csv,json}`, по умолчанию `csv`; `--output` (по умолчанию `assets.csv`/`assets.json`) | Экспорт активов |
+| `assets inventory` | `--kind {purchased,decommissioned}` (по умолчанию `purchased`); `--from`/`--to` — ISO-даты, границы периода включительно; `--format {table,json}` | Инвентаризационный отчёт: активы, купленные/списанные за период (пункт 5.4) |
 
 Поля `assets edit` (не переданный флаг поле не изменяет; переданный пустой строкой — очищает поле):
 
@@ -97,8 +98,13 @@ ncheck migrate ...        # сокращение до `ncheck db migrate ...`
 | `--category` | `device_category` |
 | `--usage-status` | `usage_status` |
 | `--purchase-date` | `purchase_date` |
+| `--purchase-price` | `purchase_price` |
+| `--warranty-until` | `warranty_until` |
 | `--writeoff-date` | `writeoff_date` |
+| `--decommission-reason` | `decommission_reason` |
 | `--notes` | `notes` |
+
+Поля жизненного цикла (пункт 5.4) валидируются при редактировании: даты — ISO `YYYY-MM-DD`, цена закупки — конечное неотрицательное число; пустое значение очищает поле. При ошибке команда завершается с кодом 1.
 
 ---
 

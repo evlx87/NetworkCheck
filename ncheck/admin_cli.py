@@ -15,6 +15,7 @@ NetworkCheck — административные команды.
     ncheck assets show <target>
     ncheck assets edit <target>
     ncheck assets export
+    ncheck assets inventory
 
 Административные операции (изменение схемы БД, правка активов, экспорт)
 логируются: действие и цель — на INFO, сбои — на ERROR/WARNING. Значения
@@ -356,7 +357,12 @@ def cmd_assets_edit(args):
             print("Используйте --help для списка доступных параметров.")
             return 1
 
-        assets_mod.set_asset(conn, device["id"], fields)
+        try:
+            assets_mod.set_asset(conn, device["id"], fields)
+        except ValueError as exc:
+            logger.warning("assets edit: отклонены значения: %s", exc)
+            print(f"[!] {exc}")
+            return 1
         # Логируем только имена полей — значения могут содержать
         # персональные данные и секреты.
         logger.info("assets edit: актив обновлён, устройство %s (id %s), "
@@ -425,6 +431,45 @@ def cmd_assets_export(args):
                     len(rows), output_path, args.format)
 
         print(f"[+] Экспорт завершён: {output_path}")
+
+    finally:
+        conn.close()
+
+    return 0
+
+
+# Колонки табличного вывода инвентаризационного отчёта (пункт 5.4).
+INVENTORY_TABLE_COLUMNS = [
+    "id", "ip", "hostname", "inventory_number", "department",
+    "responsible_person", "purchase_date", "purchase_price",
+    "warranty_until", "writeoff_date", "decommission_reason",
+]
+
+
+def cmd_assets_inventory(args):
+    """Инвентаризационный отчёт: купленные/списанные за период."""
+    db.ensure_db()
+    conn = db.get_connection()
+
+    try:
+        try:
+            items, total = assets_mod.inventory_report(
+                conn,
+                kind=args.kind,
+                date_from=args.date_from,
+                date_to=args.date_to,
+            )
+        except ValueError as exc:
+            logger.warning("assets inventory: %s", exc)
+            print(f"[!] {exc}")
+            return 1
+
+        if args.format == "json":
+            print(json.dumps({"items": items, "total": total},
+                             ensure_ascii=False, indent=2))
+        else:
+            _print_table(items, INVENTORY_TABLE_COLUMNS)
+            print(f"Всего за период: {total}")
 
     finally:
         conn.close()
@@ -538,7 +583,11 @@ def build_parser():
     assets_edit.add_argument("--category", dest="device_category")
     assets_edit.add_argument("--usage-status", dest="usage_status")
     assets_edit.add_argument("--purchase-date", dest="purchase_date")
+    assets_edit.add_argument("--purchase-price", dest="purchase_price")
+    assets_edit.add_argument("--warranty-until", dest="warranty_until")
     assets_edit.add_argument("--writeoff-date", dest="writeoff_date")
+    assets_edit.add_argument("--decommission-reason",
+                             dest="decommission_reason")
     assets_edit.add_argument("--notes", dest="notes")
 
     # assets export
@@ -553,6 +602,35 @@ def build_parser():
     assets_export.add_argument(
         "--output",
         help="Имя выходного файла",
+    )
+
+    # assets inventory
+    assets_inventory = assets_sub.add_parser(
+        "inventory",
+        help="Инвентаризационный отчёт: купленные/списанные за период",
+    )
+    assets_inventory.add_argument(
+        "--kind",
+        choices=["purchased", "decommissioned"],
+        default="purchased",
+        help="purchased — по дате закупки; decommissioned — по дате"
+             " списания",
+    )
+    assets_inventory.add_argument(
+        "--from",
+        dest="date_from",
+        help="Начало периода включительно (ISO-дата YYYY-MM-DD)",
+    )
+    assets_inventory.add_argument(
+        "--to",
+        dest="date_to",
+        help="Конец периода включительно (ISO-дата YYYY-MM-DD)",
+    )
+    assets_inventory.add_argument(
+        "--format",
+        choices=["table", "json"],
+        default="table",
+        help="Формат вывода",
     )
 
     return parser
@@ -594,6 +672,9 @@ def main(argv=None):
 
         if args.assets_command == "export":
             return cmd_assets_export(args)
+
+        if args.assets_command == "inventory":
+            return cmd_assets_inventory(args)
 
     parser.print_help()
     return 1
