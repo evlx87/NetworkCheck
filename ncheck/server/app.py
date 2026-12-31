@@ -846,6 +846,32 @@ def create_app(db_path=None, stale_after_seconds=None,
         finally:
             conn.close()
 
+    @app.get("/api/dedup-suggestions")
+    def dedup_suggestions():
+        """Предложения дедупликации (план развития, п. 2.8).
+
+        Группы записей реестра, которые «возможно, одно устройство»:
+        общий hostname, пересечение открытых портов, совпадение SSH
+        host key. DHCP учтён: IP сигналом не является. Пагинация в
+        общем контракте ``{items,total,limit,offset}``.
+        """
+        conn = connect()
+        try:
+            try:
+                limit, offset = store.clamp_page_limit(
+                    request.args.get("limit") or store.DEFAULT_PAGE_LIMIT,
+                    request.args.get("offset") or 0,
+                )
+            except ValueError as exc:
+                return _error(str(exc), 400)
+            items, total = store.query_dedup_suggestions(
+                conn, limit=limit, offset=offset
+            )
+            return jsonify({"items": items, "total": total,
+                            "limit": limit, "offset": offset})
+        finally:
+            conn.close()
+
     @app.get("/api/events")
     def events():
         """События (IP_CONFLICT, DEVICE_NEW, DEVICE_OFFLINE, ...) с

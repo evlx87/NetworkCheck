@@ -38,6 +38,20 @@
   более 10 неудач на IP за 15 мин — 429 с `Retry-After`; действия
   аудита `login`/`login_failed`/`logout`. Покрытие:
   `tests/test_dashboard_session.py`.
+- **Предложения дедупликации записей реестра (направление 2,
+  п. 2.8)**: подсказка «возможно, это одно устройство» при пересечении
+  портов/hostname/ssh-key у нескольких записей реестра:
+  - модуль `ncheck/dedup.py`: чистая функция
+    `find_dedup_suggestions(devices)` — группы записей реестра
+    (hostname, MAC, IP, открытые порты, SSH host keys), похожие на одно
+    устройство; сигналы `ssh_key_match`/`mac_match`/`hostname_match`/
+    `port_overlap`, уверенность high/medium, человекочитаемые причины;
+    DHCP учтён (IP сигналом не является), один общий порт — не сигнал
+    (ложных срабатываний не даём);
+  - эндпоинт `GET /api/dedup-suggestions` (роль viewer и выше) с
+    пагинацией в контракте `{items,total,limit,offset}`;
+  - тесты: `tests/test_dedup.py` (юнит-тесты модуля + интеграционный
+    тест эндпоинта).
 - **SBOM (CycloneDX) в релизе (направление 4, п. 4.6)**:
   release-workflow генерирует CycloneDX JSON (`cyclonedx-bom==9.0.2`,
   `cyclonedx-py environment` по `pyproject.toml`; корневой компонент —
