@@ -8,6 +8,26 @@
 
 ### Added
 
+- **Расширения агентского инвентаря (направление 2, п. 2.6)**:
+  - `listening_ports` — порты прослушивания на хосте агента
+    (`{port, protocol}`; Linux: `/proc/net/{tcp,tcp6,udp,udp6}` без
+    субпроцессов, Windows: `Get-NetTCPConnection`/`Get-NetUDPEndpoint`
+    с резервом на `netstat -ano`; до 256 записей, дедупликация);
+  - `windows_updates` — установленные обновления Windows
+    (`Get-HotFix`: `{hotfix_id, installed_on, description}`, до 100);
+  - `virtualization` — детект виртуализации `{is_vm, platform,
+    evidence}`: строки DMI/CIM (VMware, VirtualBox, QEMU, Xen,
+    Hyper-V, KVM), флаг `hypervisor` в `/proc/cpuinfo`, MAC-OUI
+    известных платформ; при отсутствии признаков — честное
+    «не определено» (`is_vm=false`);
+  - `logged_in_users` — залогиненные пользователи (Linux: `who`
+    с резервом `users`; Windows: разбор `qwinsta`; до 64 имён);
+  - валидация схемы: новые поля необязательны (совместимость со
+    старыми агентами), но проверяются при наличии
+    (`agent_schema.py`); расширение инвентаря доступно через API
+    агентов (`latest_inventory_json`);
+  - тесты: `tests/test_agent_inventory_ext.py` (49 тестов: все
+    OS-вызовы изолированы моками; покрытие `collector.py` — 100%).
 - **SSH host keys как отпечаток устройств (направление 2, п. 2.4)**:
   - зонд `grab_ssh_host_key`: минимальное рукопожатие SSH-2.0 (IDENT +
     KEXINIT + обмен ключами; curve25519-sha256 через cryptography или
