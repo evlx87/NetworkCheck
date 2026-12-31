@@ -84,7 +84,10 @@ class TestMigrationV8:
         conn.row_factory = sqlite3.Row
         try:
             store.migrate_server_schema(conn, db_path=db_file)
-            assert store.server_schema_version(conn) == 8
+            assert (
+                store.server_schema_version(conn)
+                == store.SERVER_SCHEMA_VERSION
+            )
             assert store.pending_server_migrations(conn) == []
             # Данные агента сохранены.
             row = conn.execute(
@@ -108,7 +111,10 @@ class TestMigrationV8:
             assert "agent_builds" in tables
             # Повторный прогон ничего не применяет (идемпотентность).
             store.migrate_server_schema(conn, db_path=db_file)
-            assert store.server_schema_version(conn) == 8
+            assert (
+                store.server_schema_version(conn)
+                == store.SERVER_SCHEMA_VERSION
+            )
         finally:
             conn.close()
 
