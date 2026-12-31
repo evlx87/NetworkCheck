@@ -350,9 +350,38 @@ class BuildsTab(ListTab):
         return self.controller.builds()
 
     def build(self):
+        self.add_button("Синхронизировать из репозитория…",
+                        self.sync_from_repo)
         self.add_button("Загрузить сборку…", self.upload_build)
         self.add_button("Назначить целевой", self.promote_selected)
         self.add_button("Удалить", self.delete_selected)
+
+    def sync_from_repo(self):
+        """Синхронизация сборок из GitHub Releases (план v2.4.x, п. 4.5)."""
+        answer = QMessageBox.question(
+            self, "Синхронизация из репозитория",
+            "Скачать сборки агентов из GitHub Releases?\n"
+            "Источник — конфиг сервера [agent-updates]. Найденные "
+            "версии будут зарегистрированы; целевая сборка не изменится.",
+        )
+        if answer != QMessageBox.Yes:
+            return
+        result = self.controller.sync_builds()
+        lines = [
+            "Найдено: {found}".format(found=result.get("found", "—")),
+            "Зарегистрировано: {registered}".format(
+                registered=result.get("registered", "—")),
+            "Пропущено (уже есть): {skipped}".format(
+                skipped=result.get("skipped", "—")),
+        ]
+        errors = result.get("errors") or []
+        if errors:
+            lines.append("")
+            lines.append("Ошибки:")
+            lines.extend(str(err) for err in errors[:10])
+        QMessageBox.information(self, "Результат синхронизации",
+                                "\n".join(lines))
+        self.refresh()
 
     def upload_build(self):
         path, _filter = QFileDialog.getOpenFileName(

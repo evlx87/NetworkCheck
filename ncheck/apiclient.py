@@ -255,6 +255,14 @@ class ApiClient:
             "DELETE", f"/api/admin/v1/builds/{int(build_id)}"
         )
 
+    def sync_builds(self, repo=None):
+        """Синхронизация сборок из репозитория (POST
+        /api/admin/v1/builds/sync; план v2.4.x, п. 4.5). ``repo`` —
+        переопределение конфига ``agent-updates.source_repo``."""
+        body = {"repo": repo} if repo else None
+        return self._request("POST", "/api/admin/v1/builds/sync",
+                             json_body=body)
+
     def upload_build(self, source_path, version, notes="", promote=False):
         """Загрузка сборки агента по HTTP (multipart/form-data).
 

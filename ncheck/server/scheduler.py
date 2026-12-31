@@ -310,3 +310,109 @@ class RetentionScheduler(threading.Thread):
             # принять ретенцию без ожидания истечения срока.
             lease.release(self.db_path, self.lease_owner,
                           name=self.LEASE_NAME_RETENTION)
+
+
+class BuildSyncScheduler(threading.Thread):
+    """Фоновая синхронизация сборок агентов из репозитория
+    (секция [agent-updates], план v2.4.x, п. 4.5).
+
+    Запускает ``sync_func`` с заданным интервалом, не перекрывая
+    запуски. При ``db_path`` перед выполнением захватывается аренда
+    ``db-build-sync``: при нескольких процессах сервера над одной базой
+    синхронизирует только один из них (дубли исключены). Ошибки
+    копируются в лог и не роняют поток.
+    """
+
+    LEASE_NAME_BUILD_SYNC = "db-build-sync"
+
+    # Аренда не должна истекать между тиками при малых интервалах.
+    _LEASE_MIN_TTL_SECONDS = 60.0
+
+    def __init__(self, interval_seconds, sync_func,
+                 run_immediately=False, name="networkcheck-build-sync",
+                 db_path=None, lease_owner=None, lease_ttl_seconds=None):
+        if interval_seconds <= 0:
+            raise ValueError("interval_seconds должен быть больше нуля")
+        if sync_func is None:
+            raise ValueError(
+                "sync_func обязателен: синхронизация собирает "
+                "подключение, репозиторий и токен на месте вызова"
+            )
+        super().__init__(name=name, daemon=True)
+        self.interval_seconds = float(interval_seconds)
+        self.db_path = db_path
+        self.sync_func = sync_func
+        self.run_immediately = run_immediately
+        self.lease_owner = lease_owner or lease.default_owner()
+        if lease_ttl_seconds is None:
+            self.lease_ttl_seconds = max(
+                3.0 * self.interval_seconds, self._LEASE_MIN_TTL_SECONDS)
+        else:
+            self.lease_ttl_seconds = float(lease_ttl_seconds)
+        self._stop_event = threading.Event()
+        self._sync_lock = threading.Lock()
+
+    def _acquire_lease(self):
+        """Захватывает/продлевает аренду. True, если db_path не задан."""
+        if self.db_path is None:
+            return True
+        return lease.acquire(
+            self.db_path, self.lease_owner, name=self.LEASE_NAME_BUILD_SYNC,
+            ttl_seconds=self.lease_ttl_seconds,
+        )
+
+    def run_once(self):
+        """Одна синхронизация. True при успехе, False при ошибке/занятости."""
+        if not self._sync_lock.acquire(blocking=False):
+            logger.warning(
+                "Предыдущая синхронизация сборок ещё выполняется — пропуск")
+            return False
+        try:
+            if not self._acquire_lease():
+                logger.warning(
+                    "Аренду синхронизации сборок держит другой процесс — "
+                    "синхронизация пропускается (дубли исключены)")
+                return False
+            logger.info("Синхронизация сборок из репозитория начата "
+                        "(планировщик %s)", self.name)
+            try:
+                result = self.sync_func()
+            except Exception:
+                logger.exception(
+                    "Фоновая синхронизация сборок из репозитория "
+                    "завершилась ошибкой")
+                return False
+            if isinstance(result, dict):
+                logger.info(
+                    "Синхронизация сборок: найдено=%s, зарегистрировано=%s, "
+                    "пропущено=%s, ошибки=%s",
+                    result.get("found"), result.get("registered"),
+                    result.get("skipped"), result.get("errors"),
+                )
+            return True
+        finally:
+            self._sync_lock.release()
+
+    def run(self):
+        logger.info(
+            "Планировщик синхронизации сборок запущен: интервал %s с",
+            self.interval_seconds)
+        if self.run_immediately and not self._stop_event.is_set():
+            self.run_once()
+        while not self._stop_event.wait(self.interval_seconds):
+            logger.debug("Планировщик %s: тик синхронизации сборок",
+                         self.name)
+            self.run_once()
+
+    def stop(self, timeout=5.0):
+        logger.info(
+            "Планировщик синхронизации сборок останавливается: %s",
+            self.name)
+        self._stop_event.set()
+        if self.is_alive() and threading.current_thread() is not self:
+            self.join(timeout=timeout)
+        if self.db_path is not None:
+            # Best effort: снять аренду, чтобы другой экземпляр мог
+            # принять синхронизацию без ожидания истечения срока.
+            lease.release(self.db_path, self.lease_owner,
+                          name=self.LEASE_NAME_BUILD_SYNC)

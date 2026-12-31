@@ -22,6 +22,7 @@ from ncheck.server.app import (
 )
 from ncheck.server.scheduler import (
     BackupScheduler,
+    BuildSyncScheduler,
     NetworkScanScheduler,
     RetentionScheduler,
 )
@@ -241,6 +242,16 @@ def build_parser():
     agent_build_sub.add_parser(
         "current", help="Текущая целевая сборка или «не назначена»"
     )
+    agent_build_sync = agent_build_sub.add_parser(
+        "sync",
+        help="Синхронизировать сборки из репозитория (GitHub Releases, "
+             "секция [agent-updates]; п. 4.5 плана)"
+    )
+    agent_build_sync.add_argument(
+        "--repo", default=None,
+        help="Репозиторий owner/name (переопределяет "
+             "agent-updates.source_repo)",
+    )
 
     scan_dispatch = sub.add_parser(
         "scan-dispatch",
@@ -436,6 +447,29 @@ def _run_build_command(args, conn, parser):
         print(f"[i] Целевая сборка: id={row['id']}, версия={row['version']}, "
               f"sha256={row['sha256']}")
         return 0
+    if sub_cmd == "sync":
+        from ncheck.server import build_sync
+        repo = str(args.repo or "").strip() or str(
+            settings.get("agent-updates.source_repo") or "").strip()
+        if not repo:
+            print("[!] Репозиторий не настроен: заполните "
+                  "agent-updates.source_repo в config.toml или передайте "
+                  "--repo owner/name", file=sys.stderr)
+            return 1
+        token = build_sync.get_token(
+            settings.get("agent-updates.token_env"))
+        try:
+            result = build_sync.sync_builds(conn, db_path, repo,
+                                            token=token)
+        except build_sync.GitHubSyncError as exc:
+            print(f"[!] Ошибка синхронизации: {exc}", file=sys.stderr)
+            return 1
+        print(f"[i] Найдено: {result['found']}; зарегистрировано: "
+              f"{result['registered']}; пропущено (уже есть): "
+              f"{result['skipped']}")
+        for err in result["errors"]:
+            print(f"[!] {err}", file=sys.stderr)
+        return 1 if result["errors"] else 0
     parser.error(f"Неизвестная команда: {sub_cmd}")
 
 
@@ -1002,6 +1036,38 @@ def main(argv=None):
             )
             retention_scheduler.start()
 
+        # План v2.4.x, п. 4.5: фоновая синхронизация сборок агентов из
+        # репозитория (секция [agent-updates]); аренда db-build-sync
+        # исключает дубли между процессами сервера.
+        build_sync_scheduler = None
+        if settings.get("agent-updates.auto_sync") and str(
+                settings.get("agent-updates.source_repo") or "").strip():
+            from ncheck.server import build_sync as build_sync_mod
+
+            def _build_sync_once():
+                db = settings.get("storage.database")
+                sync_conn = store.get_server_connection(db)
+                try:
+                    return build_sync_mod.sync_builds(
+                        sync_conn, db,
+                        str(settings.get("agent-updates.source_repo")
+                            or "").strip(),
+                        token=build_sync_mod.get_token(
+                            settings.get("agent-updates.token_env")),
+                    )
+                finally:
+                    sync_conn.close()
+
+            build_sync_scheduler = BuildSyncScheduler(
+                interval_seconds=(
+                    float(settings.get("agent-updates.interval_hours"))
+                    * 3600.0),
+                sync_func=_build_sync_once,
+                run_immediately=False,
+                db_path=settings.get("storage.database"),
+            )
+            build_sync_scheduler.start()
+
         scheme = "https" if args.cert else "http"
         print(f"[*] NetworkCheck {__version__}")
         if include_dashboard:
@@ -1031,6 +1097,10 @@ def main(argv=None):
                   f"{settings.get('retention.scan_devices_keep_months')} мес., "
                   f"задача каждые "
                   f"{settings.get('retention.interval_hours')} ч")
+        if build_sync_scheduler is not None:
+            print("[*] Синхронизация сборок агентов из репозитория "
+                  f"({settings.get('agent-updates.source_repo')}) каждые "
+                  f"{settings.get('agent-updates.interval_hours')} ч")
         scan_state = (
             f"каждые {settings.get('server.scan_interval_seconds')} с"
             if scheduler is not None else "отключён"
@@ -1133,6 +1203,9 @@ def main(argv=None):
         if retention_scheduler is not None:
             retention_scheduler.stop()
             logger.info("Планировщик ретенции остановлен")
+        if build_sync_scheduler is not None:
+            build_sync_scheduler.stop()
+            logger.info("Планировщик синхронизации сборок остановлен")
         return 0
 
     parser.print_help()

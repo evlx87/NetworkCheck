@@ -241,6 +241,25 @@ class AdminController:
         logger.info("Сборка %s загружена через API", ver)
         return result
 
+    def sync_builds(self, repo=None):
+        """Синхронизация сборок агентов из репозитория (план 4.5).
+
+        Источник — конфиг сервера ``agent-updates.source_repo`` (или
+        переопределение ``repo``). Возвращает результат сервера
+        ``{found, registered, skipped, errors}``.
+        """
+        override = str(repo or "").strip() or None
+        result = self.api.sync_builds(override)
+        if not isinstance(result, dict):
+            raise ValueError(
+                f"сервер вернул неожиданный формат sync: {result!r}"
+            )
+        logger.info("Синхронизация сборок: найдено=%s зарегистрировано=%s "
+                    "пропущено=%s ошибки=%s", result.get("found"),
+                    result.get("registered"), result.get("skipped"),
+                    result.get("errors"))
+        return result
+
     def trigger_agent_update(self, agent_id):
         """Push-триггер: срочное обновление до целевой сборки.
 
