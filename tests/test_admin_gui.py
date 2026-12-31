@@ -21,6 +21,9 @@ from ncheck.admin_gui.core import ROLES, AdminController, rows_for_table
 from ncheck.apiclient import ApiClientError
 
 GUI_DIR = Path(__file__).resolve().parents[1] / "ncheck" / "admin_gui"
+DEPLOY_DIR = (
+    Path(__file__).resolve().parents[1] / "deploy" / "windows"
+)
 
 
 class FakeApi:
@@ -427,6 +430,33 @@ def test_package_import_does_not_require_pyside6():
 
     assert hasattr(pkg, "AdminController")
     assert SimpleNamespace(url="").url == ""
+
+
+def test_main_version_exits_zero(capsys):
+    with pytest.raises(SystemExit) as excinfo:
+        ui_qt.main(["--version"])
+    assert excinfo.value.code == 0
+    from ncheck import __version__
+
+    assert __version__ in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "filename",
+    ["build_admin_gui.py", "admin_gui_entry.py"],
+)
+def test_deploy_scripts_compile(filename):
+    # Синтаксис скриптов Windows-сборки проверяется в CI (сами exe
+    # собираются только в release-workflow на windows-ранере).
+    py_compile.compile(str(DEPLOY_DIR / filename), doraise=True)
+
+
+def test_installer_template_placeholders():
+    text = (
+        DEPLOY_DIR / "installer" / "networkcheck-admin-gui.iss"
+    ).read_text(encoding="utf-8")
+    assert "@@VERSION@@" in text
+    assert r'#define AdminGuiDir "..\admin-gui-dist\ncheck-admin-gui"' in text
 
 
 def test_main_without_pyside6_prints_install_hint(capsys, monkeypatch):

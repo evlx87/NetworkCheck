@@ -22,6 +22,8 @@ import argparse
 import os
 import sys
 
+from ncheck import __version__
+
 __all__ = ["main", "resolve_connection"]
 
 
@@ -41,6 +43,10 @@ def build_parser():
     parser.add_argument(
         "--key", default=None,
         help="API-ключ роли admin (иначе запросит в диалоге подключения)",
+    )
+    parser.add_argument(
+        "--version", action="version",
+        version=f"{parser.prog} {__version__}",
     )
     return parser
 
