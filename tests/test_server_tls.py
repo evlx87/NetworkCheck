@@ -33,7 +33,7 @@ from ncheck.server.tls import build_server_ssl_context
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.x509.oid import NameOID
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 # ---------- генерация сертификатов (cryptography, без openssl CLI) ----------
 
@@ -42,7 +42,13 @@ def _ec_key():
     return ec.generate_private_key(ec.SECP256R1())
 
 
-def _issue(ca_key, ca_cert, common_name, san=False):
+def _issue(ca_key, ca_cert, ca_ski, common_name, eku=(), san=False):
+    """Листовой сертификат с расширениями по RFC 5280.
+
+    Строгий OpenSSL (ранние версии на CI-раннерах) требует корректной
+    цепочки: у ЦС — subjectKeyIdentifier, у листтовых —
+    subjectKeyIdentifier + authorityKeyIdentifier (keyid по ЦС).
+    """
     key = _ec_key()
     now = datetime.datetime.now(datetime.timezone.utc)
     subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME,
@@ -57,7 +63,22 @@ def _issue(ca_key, ca_cert, common_name, san=False):
         .not_valid_after(now + datetime.timedelta(days=825))
         .add_extension(x509.BasicConstraints(ca=False, path_length=None),
                        critical=True)
+        .add_extension(x509.KeyUsage(
+            digital_signature=True, content_commitment=False,
+            key_encipherment=False, data_encipherment=False,
+            key_agreement=False, key_cert_sign=False, crl_sign=False,
+            encipher_only=False, decipher_only=False), critical=True)
+        .add_extension(
+            x509.SubjectKeyIdentifier.from_public_key(key.public_key()),
+            critical=False)
+        .add_extension(
+            x509.AuthorityKeyIdentifier.from_issuer_subject_key_identifier(
+                ca_ski),
+            critical=False)
     )
+    if eku:
+        builder = builder.add_extension(
+            x509.ExtendedKeyUsage(list(eku)), critical=False)
     if san:
         builder = builder.add_extension(
             x509.SubjectAlternativeName([
@@ -77,6 +98,7 @@ def certs(tmp_path_factory):
     now = datetime.datetime.now(datetime.timezone.utc)
     ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME,
                                             "NetworkCheck Test CA")])
+    ca_ski = x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key())
     ca_cert = (
         x509.CertificateBuilder()
         .subject_name(ca_name)
@@ -87,11 +109,20 @@ def certs(tmp_path_factory):
         .not_valid_after(now + datetime.timedelta(days=3650))
         .add_extension(x509.BasicConstraints(ca=True, path_length=None),
                        critical=True)
+        .add_extension(x509.KeyUsage(
+            digital_signature=False, content_commitment=False,
+            key_encipherment=False, data_encipherment=False,
+            key_agreement=False, key_cert_sign=True, crl_sign=True,
+            encipher_only=False, decipher_only=False), critical=True)
+        .add_extension(ca_ski, critical=False)
         .sign(ca_key, hashes.SHA256())
     )
-    server_key, server_cert = _issue(ca_key, ca_cert, "ncheck-server",
-                                     san=True)
-    client_key, client_cert = _issue(ca_key, ca_cert, "agent-pc-01")
+    server_key, server_cert = _issue(
+        ca_key, ca_cert, ca_ski, "ncheck-server",
+        eku=[ExtendedKeyUsageOID.SERVER_AUTH], san=True)
+    client_key, client_cert = _issue(
+        ca_key, ca_cert, ca_ski, "agent-pc-01",
+        eku=[ExtendedKeyUsageOID.CLIENT_AUTH])
 
     paths = {}
     for name, key, cert in (
