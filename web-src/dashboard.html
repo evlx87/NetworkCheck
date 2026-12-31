@@ -28,35 +28,46 @@ try {
       <div class="logo" aria-hidden="true">N</div>
       <div>
         <h1>NetworkCheck</h1>
-        <div class="sub">Центр мониторинга сети и инвентаризации компьютеров</div>
+        <div class="sub" data-i18n="header.subtitle">Центр мониторинга сети и инвентаризации компьютеров</div>
       </div>
     </div>
     <div class="top-actions">
-      <span class="updated"><span id="status-dot" class="dot"></span><span id="updated-at">Загрузка…</span></span>
+      <span class="updated"><span id="status-dot" class="dot"></span><span id="updated-at" data-i18n="status.loading">Загрузка…</span></span>
       <div id="login-controls" class="login-controls">
         <input id="login-key-input" class="api-key" type="password" placeholder="API-ключ"
                autocomplete="off" spellcheck="false" aria-label="API-ключ сервера"
-               title="API-ключ, выпущенный командой ncheck-server key create">
+               title="API-ключ, выпущенный командой ncheck-server key create"
+               data-i18n-placeholder="auth.api_key_placeholder" data-i18n-aria="auth.api_key_aria"
+               data-i18n-title="auth.api_key_title">
         <button id="login-btn" class="btn" type="button"
-                title="Войти по API-ключу: сервер создаст сессию (ключ в браузере не хранится)">Войти</button>
+                title="Войти по API-ключу: сервер создаст сессию (ключ в браузере не хранится)"
+                data-i18n="auth.login" data-i18n-title="auth.login_title">Войти</button>
       </div>
       <span id="session-info" class="session-info hidden"
-            title="Активная серверная сессия (httpOnly-cookie, TTL продлевается по активности)">
-        Вы вошли: <b id="session-actor">—</b>
+            title="Активная серверная сессия (httpOnly-cookie, TTL продлевается по активности)"
+            data-i18n-title="auth.session_title">
+        <span data-i18n="auth.signed_in">Вы вошли:</span> <b id="session-actor">—</b>
       </span>
       <button id="logout-btn" class="btn hidden" type="button"
-              title="Завершить серверную сессию">Выйти</button>
+              title="Завершить серверную сессию"
+              data-i18n="auth.logout" data-i18n-title="auth.logout_title">Выйти</button>
       <select id="refresh-interval" class="select" aria-label="Интервал автообновления"
-              title="Интервал автообновления дашборда">
-        <option value="0">Автообновление: выкл</option>
-        <option value="15000">Каждые 15 секунд</option>
-        <option value="30000">Каждые 30 секунд</option>
-        <option value="60000">Каждые 60 секунд</option>
-        <option value="300000">Каждые 5 минут</option>
+              title="Интервал автообновления дашборда"
+              data-i18n-aria="refresh.aria" data-i18n-title="refresh.title">
+        <option value="0" data-i18n="refresh.opt_off">Автообновление: выкл</option>
+        <option value="15000" data-i18n="refresh.opt_15s">Каждые 15 секунд</option>
+        <option value="30000" data-i18n="refresh.opt_30s">Каждые 30 секунд</option>
+        <option value="60000" data-i18n="refresh.opt_60s">Каждые 60 секунд</option>
+        <option value="300000" data-i18n="refresh.opt_5m">Каждые 5 минут</option>
       </select>
       <button id="theme-btn" class="btn" type="button" aria-pressed="false"
-              title="Переключить светлую/тёмную тему">Светлая тема</button>
-      <button id="refresh-btn" class="btn" type="button">Обновить</button>
+              title="Переключить светлую/тёмную тему"
+              data-i18n-title="theme.title">Светлая тема</button>
+      <button id="lang-btn" class="btn" type="button"
+              title="Переключить язык интерфейса" aria-label="Переключить язык интерфейса"
+              data-i18n-title="lang.title">EN</button>
+      <button id="refresh-btn" class="btn" type="button"
+              data-i18n="common.refresh">Обновить</button>
     </div>
   </header>
 
@@ -64,103 +75,106 @@ try {
   <div id="api-keys-banner" class="banner hidden" role="alert"></div>
   <div id="static-note" class="static-note hidden"></div>
 
-  <section class="kpi-grid" aria-label="Сводка">
+  <section class="kpi-grid" aria-label="Сводка" data-i18n-aria="kpi.group">
     <article class="kpi info">
-      <div class="kpi-label">Устройств в базе</div>
+      <div class="kpi-label" data-i18n="kpi.devices">Устройств в базе</div>
       <div class="kpi-value" id="kpi-devices">—</div>
-      <div class="kpi-sub" id="kpi-devices-sub">нет данных</div>
+      <div class="kpi-sub" id="kpi-devices-sub" data-i18n="common.no_data">нет данных</div>
     </article>
     <article class="kpi ok">
-      <div class="kpi-label">В сети сейчас</div>
+      <div class="kpi-label" data-i18n="kpi.online">В сети сейчас</div>
       <div class="kpi-value" id="kpi-online">—</div>
-      <div class="kpi-sub" id="kpi-online-sub">по последнему скану и агентам</div>
+      <div class="kpi-sub" id="kpi-online-sub" data-i18n="kpi.online_sub">по последнему скану и агентам</div>
     </article>
     <article class="kpi info">
-      <div class="kpi-label">Агенты</div>
+      <div class="kpi-label" data-i18n="kpi.agents">Агенты</div>
       <div class="kpi-value" id="kpi-agents">—</div>
-      <div class="kpi-sub" id="kpi-agents-sub">нет данных</div>
+      <div class="kpi-sub" id="kpi-agents-sub" data-i18n="common.no_data">нет данных</div>
     </article>
     <article class="kpi danger">
-      <div class="kpi-label">Конфликты IP</div>
+      <div class="kpi-label" data-i18n="kpi.conflicts">Конфликты IP</div>
       <div class="kpi-value" id="kpi-conflicts">—</div>
-      <div class="kpi-sub">несколько MAC на один адрес</div>
+      <div class="kpi-sub" data-i18n="kpi.conflicts_sub">несколько MAC на один адрес</div>
     </article>
     <article class="kpi warn">
-      <div class="kpi-label">Последнее сканирование</div>
+      <div class="kpi-label" data-i18n="kpi.last_scan">Последнее сканирование</div>
       <div class="kpi-value small" id="kpi-last-scan">—</div>
-      <div class="kpi-sub" id="kpi-last-scan-sub">нет данных</div>
+      <div class="kpi-sub" id="kpi-last-scan-sub" data-i18n="common.no_data">нет данных</div>
     </article>
     <article class="kpi ok">
-      <div class="kpi-label">Здоровье сервера</div>
+      <div class="kpi-label" data-i18n="kpi.health">Здоровье сервера</div>
       <div class="kpi-value small" id="kpi-health">—</div>
-      <div class="kpi-sub" id="kpi-health-sub">нет данных</div>
+      <div class="kpi-sub" id="kpi-health-sub" data-i18n="common.no_data">нет данных</div>
     </article>
   </section>
 
-  <nav class="tabs" aria-label="Разделы">
-    <button class="tab-btn active" type="button" data-tab="devices">Активы<span class="count" id="tab-count-devices"></span></button>
-    <button class="tab-btn" type="button" data-tab="scans">История сканов<span class="count" id="tab-count-scans"></span></button>
-    <button class="tab-btn" type="button" data-tab="events">События / алерты<span class="count" id="tab-count-events"></span></button>
-    <button class="tab-btn" type="button" data-tab="agents">Агенты<span class="count" id="tab-count-agents"></span></button>
-    <button class="tab-btn" type="button" data-tab="notifications">Уведомления</button>
-    <button class="tab-btn" type="button" data-tab="reports">Отчёты</button>
-    <button class="tab-btn" type="button" data-tab="freeips">Свободные IP</button>
-    <button class="tab-btn" type="button" data-tab="enrichment">Обогащение</button>
-    <button class="tab-btn" type="button" data-tab="stats">Аналитика</button>
-    <button class="tab-btn" type="button" data-tab="audit">Аудит</button>
+  <nav class="tabs" aria-label="Разделы" data-i18n-aria="tabs.aria">
+    <button class="tab-btn active" type="button" data-tab="devices"><span data-i18n="tab.devices">Активы</span><span class="count" id="tab-count-devices"></span></button>
+    <button class="tab-btn" type="button" data-tab="scans"><span data-i18n="tab.scans">История сканов</span><span class="count" id="tab-count-scans"></span></button>
+    <button class="tab-btn" type="button" data-tab="events"><span data-i18n="tab.events">События / алерты</span><span class="count" id="tab-count-events"></span></button>
+    <button class="tab-btn" type="button" data-tab="agents"><span data-i18n="tab.agents">Агенты</span><span class="count" id="tab-count-agents"></span></button>
+    <button class="tab-btn" type="button" data-tab="notifications" data-i18n="tab.notifications">Уведомления</button>
+    <button class="tab-btn" type="button" data-tab="reports" data-i18n="tab.reports">Отчёты</button>
+    <button class="tab-btn" type="button" data-tab="freeips" data-i18n="tab.freeips">Свободные IP</button>
+    <button class="tab-btn" type="button" data-tab="enrichment" data-i18n="tab.enrichment">Обогащение</button>
+    <button class="tab-btn" type="button" data-tab="stats" data-i18n="tab.stats">Аналитика</button>
+    <button class="tab-btn" type="button" data-tab="audit" data-i18n="tab.audit">Аудит</button>
   </nav>
 
   <section class="panel" id="tab-devices">
     <div class="panel-head">
       <div>
-        <h2>Активы <span id="devices-count" class="pill">0</span></h2>
-        <p>Общая база из ARP/nmap-сканов сервера и отчётов агентов. Фильтры и поиск выполняются на сервере.</p>
+        <h2><span data-i18n="panel.devices.title">Активы</span> <span id="devices-count" class="pill">0</span></h2>
+        <p data-i18n="panel.devices.desc">Общая база из ARP/nmap-сканов сервера и отчётов агентов. Фильтры и поиск выполняются на сервере.</p>
       </div>
     </div>
     <div class="toolbar">
-      <input id="device-search" class="search" type="search" placeholder="Поиск: IP, имя, MAC, производитель, ОС…" aria-label="Поиск по устройствам">
-      <select id="device-status" class="select" aria-label="Фильтр по статусу">
-        <option value="">Все статусы</option>
-        <option value="occupied">Занят</option>
-        <option value="conflict">Конфликт</option>
-        <option value="offline">Не в сети</option>
+      <input id="device-search" class="search" type="search" placeholder="Поиск: IP, имя, MAC, производитель, ОС…" aria-label="Поиск по устройствам"
+             data-i18n-placeholder="devices.search_placeholder" data-i18n-aria="devices.search_aria">
+      <select id="device-status" class="select" aria-label="Фильтр по статусу" data-i18n-aria="devices.status_aria">
+        <option value="" data-i18n="devices.status_all">Все статусы</option>
+        <option value="occupied" data-i18n="devices.status_occupied">Занят</option>
+        <option value="conflict" data-i18n="devices.status_conflict">Конфликт</option>
+        <option value="offline" data-i18n="devices.status_offline">Не в сети</option>
       </select>
-      <select id="device-sort" class="select" aria-label="Сортировка">
-        <option value="">По умолчанию</option>
-        <option value="ip">IP ↑</option>
-        <option value="-ip">IP ↓</option>
-        <option value="hostname">Имя хоста ↑</option>
-        <option value="manufacturer">Производитель ↑</option>
-        <option value="-last_seen">Последний раз ↓</option>
-        <option value="availability">Доступность ↑</option>
-        <option value="-availability">Доступность ↓</option>
+      <select id="device-sort" class="select" aria-label="Сортировка" data-i18n-aria="devices.sort_aria">
+        <option value="" data-i18n="devices.sort_default">По умолчанию</option>
+        <option value="ip" data-i18n="devices.sort_ip_asc">IP ↑</option>
+        <option value="-ip" data-i18n="devices.sort_ip_desc">IP ↓</option>
+        <option value="hostname" data-i18n="devices.sort_hostname_asc">Имя хоста ↑</option>
+        <option value="manufacturer" data-i18n="devices.sort_manufacturer_asc">Производитель ↑</option>
+        <option value="-last_seen" data-i18n="devices.sort_last_seen_desc">Последний раз ↓</option>
+        <option value="availability" data-i18n="devices.sort_availability_asc">Доступность ↑</option>
+        <option value="-availability" data-i18n="devices.sort_availability_desc">Доступность ↓</option>
       </select>
-      <select id="device-group" class="select" aria-label="Группировка">
-        <option value="">Без группировки</option>
-        <option value="status">По статусу</option>
-        <option value="subnet">По подсети</option>
-        <option value="manufacturer">По производителю</option>
-        <option value="os">По ОС</option>
+      <select id="device-group" class="select" aria-label="Группировка" data-i18n-aria="devices.group_aria">
+        <option value="" data-i18n="devices.group_none">Без группировки</option>
+        <option value="status" data-i18n="devices.group_status">По статусу</option>
+        <option value="subnet" data-i18n="devices.group_subnet">По подсети</option>
+        <option value="manufacturer" data-i18n="devices.group_manufacturer">По производителю</option>
+        <option value="os" data-i18n="devices.group_os">По ОС</option>
       </select>
       <button class="btn" id="device-problem-btn" type="button"
               aria-pressed="false"
-              title="Показать устройства с доступностью ниже 90% за 30 дней">Проблемные</button>
+              title="Показать устройства с доступностью ниже 90% за 30 дней"
+              data-i18n="devices.problem" data-i18n-title="devices.problem_title">Проблемные</button>
       <button class="btn" id="device-ports-btn" type="button"
               aria-pressed="false"
-              title="Показать только устройства с открытыми портами">С портами</button>
-      <span class="export-group" role="group" aria-label="Экспорт активов">
-        <button class="btn btn-export" type="button" data-export="devices" data-format="csv" title="Выгрузить активы с текущими фильтрами (CSV)">CSV</button>
-        <button class="btn btn-export" type="button" data-export="devices" data-format="xlsx" title="Выгрузить активы с текущими фильтрами (XLSX)">XLSX</button>
-        <button class="btn btn-export" type="button" data-export="devices" data-format="json" title="Выгрузить активы с текущими фильтрами (JSON)">JSON</button>
+              title="Показать только устройства с открытыми портами"
+              data-i18n="devices.with_ports" data-i18n-title="devices.with_ports_title">С портами</button>
+      <span class="export-group" role="group" aria-label="Экспорт активов" data-i18n-aria="devices.export_aria">
+        <button class="btn btn-export" type="button" data-export="devices" data-format="csv" title="Выгрузить активы с текущими фильтрами (CSV)" data-i18n-title="devices.export_csv">CSV</button>
+        <button class="btn btn-export" type="button" data-export="devices" data-format="xlsx" title="Выгрузить активы с текущими фильтрами (XLSX)" data-i18n-title="devices.export_xlsx">XLSX</button>
+        <button class="btn btn-export" type="button" data-export="devices" data-format="json" title="Выгрузить активы с текущими фильтрами (JSON)" data-i18n-title="devices.export_json">JSON</button>
       </span>
       <div class="pager" id="devices-pager"></div>
     </div>
     <div class="table-wrap">
       <table>
         <thead><tr>
-          <th>IP-адрес</th><th>Статус</th><th>Имя</th><th>Тип</th><th>Производитель / модель</th><th>ОС</th><th>Порты</th><th>MAC</th><th>Последний раз</th><th>Доступность</th><th>Актив</th><th></th>
+          <th data-i18n="th.ip">IP-адрес</th><th data-i18n="th.status">Статус</th><th data-i18n="th.name">Имя</th><th data-i18n="th.type">Тип</th><th data-i18n="th.vendor_model">Производитель / модель</th><th data-i18n="th.os">ОС</th><th data-i18n="th.ports">Порты</th><th data-i18n="th.mac">MAC</th><th data-i18n="th.last_seen">Последний раз</th><th data-i18n="th.availability">Доступность</th><th data-i18n="th.asset">Актив</th><th></th>
         </tr></thead>
-        <tbody id="devices-body"><tr><td class="empty" colspan="12">Загрузка…</td></tr></tbody>
+        <tbody id="devices-body"><tr><td class="empty" colspan="12" data-i18n="status.loading">Загрузка…</td></tr></tbody>
       </table>
     </div>
   </section>
@@ -168,26 +182,26 @@ try {
   <section class="panel hidden" id="tab-scans">
     <div class="panel-head">
       <div>
-        <h2>История сканов <span id="scans-count" class="pill">0</span></h2>
-        <p>Запуски фонового сканера сервера: охват подсети, найденные хосты и конфликты.</p>
+        <h2><span data-i18n="panel.scans.title">История сканов</span> <span id="scans-count" class="pill">0</span></h2>
+        <p data-i18n="panel.scans.desc">Запуски фонового сканера сервера: охват подсети, найденные хосты и конфликты.</p>
       </div>
     </div>
     <div class="toolbar">
-      <span class="export-group" id="compare-controls" role="group" aria-label="Сравнение сканов">
-        <select id="compare-a" class="select" aria-label="Старший скан (A)"></select>
+      <span class="export-group" id="compare-controls" role="group" aria-label="Сравнение сканов" data-i18n-aria="scans.compare_aria">
+        <select id="compare-a" class="select" aria-label="Старший скан (A)" data-i18n-aria="scans.compare_a_aria"></select>
         <span aria-hidden="true">→</span>
-        <select id="compare-b" class="select" aria-label="Младший скан (B)"></select>
-        <button class="btn btn-export" id="compare-btn" type="button" title="Показать изменения между выбранными сканами">Сравнить</button>
+        <select id="compare-b" class="select" aria-label="Младший скан (B)" data-i18n-aria="scans.compare_b_aria"></select>
+        <button class="btn btn-export" id="compare-btn" type="button" title="Показать изменения между выбранными сканами" data-i18n="scans.compare_btn" data-i18n-title="scans.compare_btn_title">Сравнить</button>
       </span>
       <div class="pager" id="scans-pager"></div>
     </div>
     <div id="compare-box" class="hidden compare-box">
       <div class="compare-head">
         <div id="compare-summary" class="small"></div>
-        <span class="export-group" id="compare-export-group" role="group" aria-label="Экспорт сравнения">
-          <button class="btn btn-export" type="button" data-compare-export="csv" title="Сравнение сканов: плоская таблица всех изменений (CSV)">CSV</button>
-          <button class="btn btn-export" type="button" data-compare-export="xlsx" title="Сравнение сканов: сводка и листы групп изменений (XLSX)">XLSX</button>
-          <button class="btn btn-export" type="button" data-compare-export="json" title="Сравнение сканов: полная структура в JSON">JSON</button>
+        <span class="export-group" id="compare-export-group" role="group" aria-label="Экспорт сравнения" data-i18n-aria="scans.compare_export_aria">
+          <button class="btn btn-export" type="button" data-compare-export="csv" title="Сравнение сканов: плоская таблица всех изменений (CSV)" data-i18n-title="scans.compare_export_csv">CSV</button>
+          <button class="btn btn-export" type="button" data-compare-export="xlsx" title="Сравнение сканов: сводка и листы групп изменений (XLSX)" data-i18n-title="scans.compare_export_xlsx">XLSX</button>
+          <button class="btn btn-export" type="button" data-compare-export="json" title="Сравнение сканов: полная структура в JSON" data-i18n-title="scans.compare_export_json">JSON</button>
         </span>
       </div>
       <div id="compare-added"></div>
@@ -197,9 +211,9 @@ try {
     <div class="table-wrap">
       <table>
         <thead><tr>
-          <th>Время</th><th>Подсеть</th><th>Режим</th><th>Всего адресов</th><th>Онлайн</th><th>Не в сети</th><th>Конфликты</th><th>Длительность</th>
+          <th data-i18n="th.time">Время</th><th data-i18n="th.subnet">Подсеть</th><th data-i18n="th.mode">Режим</th><th data-i18n="th.total_hosts">Всего адресов</th><th data-i18n="th.online">Онлайн</th><th data-i18n="th.offline">Не в сети</th><th data-i18n="th.conflicts">Конфликты</th><th data-i18n="th.duration">Длительность</th>
         </tr></thead>
-        <tbody id="scans-body"><tr><td class="empty" colspan="8">Загрузка…</td></tr></tbody>
+        <tbody id="scans-body"><tr><td class="empty" colspan="8" data-i18n="status.loading">Загрузка…</td></tr></tbody>
       </table>
     </div>
   </section>
@@ -207,39 +221,39 @@ try {
   <section class="panel hidden" id="tab-events">
     <div class="panel-head">
       <div>
-        <h2>События / алерты <span id="events-count" class="pill">0</span></h2>
-        <p>Конфликты IP, новые устройства, уход в offline и истечение TLS-сертификатов из таблицы events. По этим событиям отправляются уведомления (настройки — [notifications] в config.toml).</p>
+        <h2><span data-i18n="panel.events.title">События / алерты</span> <span id="events-count" class="pill">0</span></h2>
+        <p data-i18n="panel.events.desc">Конфликты IP, новые устройства, уход в offline и истечение TLS-сертификатов из таблицы events. По этим событиям отправляются уведомления (настройки — [notifications] в config.toml).</p>
       </div>
     </div>
     <div class="toolbar">
-      <select id="event-type" class="select" aria-label="Фильтр по типу события">
-        <option value="">Все типы</option>
-        <option value="IP_CONFLICT">Конфликт IP</option>
-        <option value="DEVICE_NEW">Новое устройство</option>
-        <option value="DEVICE_OFFLINE">Ушло из сети</option>
-        <option value="DEVICE_ONLINE">Вернулось в сеть</option>
-        <option value="CERT_EXPIRING">Истекает сертификат</option>
-        <option value="CHANGE">Изменение</option>
+      <select id="event-type" class="select" aria-label="Фильтр по типу события" data-i18n-aria="events.type_aria">
+        <option value="" data-i18n="events.type_all">Все типы</option>
+        <option value="IP_CONFLICT" data-i18n="event_type.IP_CONFLICT">Конфликт IP</option>
+        <option value="DEVICE_NEW" data-i18n="event_type.DEVICE_NEW">Новое устройство</option>
+        <option value="DEVICE_OFFLINE" data-i18n="event_type.DEVICE_OFFLINE">Ушло из сети</option>
+        <option value="DEVICE_ONLINE" data-i18n="event_type.DEVICE_ONLINE">Вернулось в сеть</option>
+        <option value="CERT_EXPIRING" data-i18n="event_type.CERT_EXPIRING">Истекает сертификат</option>
+        <option value="CHANGE" data-i18n="event_type.CHANGE">Изменение</option>
       </select>
-      <select id="event-state" class="select" aria-label="Фильтр по состоянию">
-        <option value="">Все состояния</option>
-        <option value="open">Открытые</option>
-        <option value="ack">Принятые</option>
-        <option value="resolved">Восстановленные</option>
+      <select id="event-state" class="select" aria-label="Фильтр по состоянию" data-i18n-aria="events.state_aria">
+        <option value="" data-i18n="events.state_all">Все состояния</option>
+        <option value="open" data-i18n="events.state_open">Открытые</option>
+        <option value="ack" data-i18n="events.state_ack">Принятые</option>
+        <option value="resolved" data-i18n="events.state_resolved">Восстановленные</option>
       </select>
-      <span class="export-group" role="group" aria-label="Экспорт событий">
-        <button class="btn btn-export" type="button" data-export="events" data-format="csv" title="Выгрузить события с текущим фильтром (CSV)">CSV</button>
-        <button class="btn btn-export" type="button" data-export="events" data-format="xlsx" title="Выгрузить события с текущим фильтром (XLSX)">XLSX</button>
-        <button class="btn btn-export" type="button" data-export="events" data-format="json" title="Выгрузить события с текущим фильтром (JSON)">JSON</button>
+      <span class="export-group" role="group" aria-label="Экспорт событий" data-i18n-aria="events.export_aria">
+        <button class="btn btn-export" type="button" data-export="events" data-format="csv" title="Выгрузить события с текущим фильтром (CSV)" data-i18n-title="events.export_csv">CSV</button>
+        <button class="btn btn-export" type="button" data-export="events" data-format="xlsx" title="Выгрузить события с текущим фильтром (XLSX)" data-i18n-title="events.export_xlsx">XLSX</button>
+        <button class="btn btn-export" type="button" data-export="events" data-format="json" title="Выгрузить события с текущим фильтром (JSON)" data-i18n-title="events.export_json">JSON</button>
       </span>
       <div class="pager" id="events-pager"></div>
     </div>
     <div class="table-wrap">
       <table>
         <thead><tr>
-          <th>Время</th><th>Тип</th><th>IP</th><th>Устройство</th><th>Детали</th><th>Состояние</th><th></th>
+          <th data-i18n="th.time">Время</th><th data-i18n="th.type">Тип</th><th>IP</th><th data-i18n="th.device">Устройство</th><th data-i18n="th.details">Детали</th><th data-i18n="th.state">Состояние</th><th></th>
         </tr></thead>
-        <tbody id="events-body"><tr><td class="empty" colspan="7">Загрузка…</td></tr></tbody>
+        <tbody id="events-body"><tr><td class="empty" colspan="7" data-i18n="status.loading">Загрузка…</td></tr></tbody>
       </table>
     </div>
   </section>
@@ -247,26 +261,27 @@ try {
   <section class="panel hidden" id="tab-agents">
     <div class="panel-head">
       <div>
-        <h2>Агенты <span id="agents-count" class="pill">0</span></h2>
-        <p>Инвентарь, присланный Linux/Windows-агентами. Отображается последний полученный отчёт; статус «онлайн» зависит от давности связи.</p>
+        <h2><span data-i18n="panel.agents.title">Агенты</span> <span id="agents-count" class="pill">0</span></h2>
+        <p data-i18n="panel.agents.desc">Инвентарь, присланный Linux/Windows-агентами. Отображается последний полученный отчёт; статус «онлайн» зависит от давности связи.</p>
       </div>
     </div>
     <div class="toolbar">
-      <input id="agent-search" class="search" type="search" placeholder="Поиск: имя, домен, ОС, IP, MAC…" aria-label="Поиск по агентам">
-      <select id="agent-status" class="select" aria-label="Фильтр по статусу агента">
-        <option value="">Все статусы</option>
-        <option value="online">Онлайн</option>
-        <option value="offline">Нет связи</option>
-        <option value="pending">Ожидают отчёт</option>
+      <input id="agent-search" class="search" type="search" placeholder="Поиск: имя, домен, ОС, IP, MAC…" aria-label="Поиск по агентам"
+             data-i18n-placeholder="agents.search_placeholder" data-i18n-aria="agents.search_aria">
+      <select id="agent-status" class="select" aria-label="Фильтр по статусу агента" data-i18n-aria="agents.status_aria">
+        <option value="" data-i18n="agents.status_all">Все статусы</option>
+        <option value="online" data-i18n="agents.status_online">Онлайн</option>
+        <option value="offline" data-i18n="agents.status_offline">Нет связи</option>
+        <option value="pending" data-i18n="agents.status_pending">Ожидают отчёт</option>
       </select>
       <div class="pager" id="agents-pager"></div>
     </div>
     <div class="table-wrap">
       <table>
         <thead><tr>
-          <th>Компьютер</th><th>Домен</th><th>ОС</th><th>Сеть</th><th>CPU / RAM</th><th>Последний отчёт</th><th>Статус</th><th></th>
+          <th data-i18n="th.computer">Компьютер</th><th data-i18n="th.domain">Домен</th><th data-i18n="th.os">ОС</th><th data-i18n="th.network">Сеть</th><th data-i18n="th.cpu_ram">CPU / RAM</th><th data-i18n="th.last_report">Последний отчёт</th><th data-i18n="th.status">Статус</th><th></th>
         </tr></thead>
-        <tbody id="agents-body"><tr><td class="empty" colspan="8">Загрузка…</td></tr></tbody>
+        <tbody id="agents-body"><tr><td class="empty" colspan="8" data-i18n="status.loading">Загрузка…</td></tr></tbody>
       </table>
     </div>
   </section>
@@ -274,17 +289,17 @@ try {
   <section class="panel hidden" id="tab-notifications">
     <div class="panel-head">
       <div>
-        <h2>Уведомления о событиях</h2>
-        <p>Каналы доставки событий (webhook, e-mail, Telegram) настраиваются в секции <span class="mono">[notifications]</span> файла config.toml. Здесь — состояние каналов, статистика доставки и проверка связного сообщения. Секреты не отображаются.</p>
+        <h2 data-i18n="panel.notifications.title">Уведомления о событиях</h2>
+        <p><span data-i18n="panel.notifications.desc_a">Каналы доставки событий (webhook, e-mail, Telegram) настраиваются в секции </span><span class="mono">[notifications]</span><span data-i18n="panel.notifications.desc_b"> файла config.toml. Здесь — состояние каналов, статистика доставки и проверка связного сообщения. Секреты не отображаются.</span></p>
       </div>
     </div>
     <div id="notif-summary" class="notif-summary"></div>
     <div class="table-wrap">
       <table>
         <thead><tr>
-          <th>Канал</th><th>Состояние</th><th>Детали</th><th>Доставлено</th><th>Последняя доставка</th><th></th>
+          <th data-i18n="th.channel">Канал</th><th data-i18n="th.state">Состояние</th><th data-i18n="th.details">Детали</th><th data-i18n="th.delivered">Доставлено</th><th data-i18n="th.last_sent">Последняя доставка</th><th></th>
         </tr></thead>
-        <tbody id="notifications-body"><tr><td class="empty" colspan="6">Загрузка…</td></tr></tbody>
+        <tbody id="notifications-body"><tr><td class="empty" colspan="6" data-i18n="status.loading">Загрузка…</td></tr></tbody>
       </table>
     </div>
   </section>
@@ -292,78 +307,78 @@ try {
   <section class="panel hidden" id="tab-reports">
     <div class="panel-head">
       <div>
-        <h2>Формирование отчётов</h2>
-        <p>Отчёты по сканированиям и выгрузки текущей базы. Файлы формируются сервером и скачиваются через браузер; каждая генерация пишется в журнал аудита.</p>
+        <h2 data-i18n="panel.reports.title">Формирование отчётов</h2>
+        <p data-i18n="panel.reports.desc">Отчёты по сканированиям и выгрузки текущей базы. Файлы формируются сервером и скачиваются через браузер; каждая генерация пишется в журнал аудита.</p>
       </div>
     </div>
     <div class="report-block">
-      <h3>Отчёт по сканированию</h3>
+      <h3 data-i18n="reports.scan_report">Отчёт по сканированию</h3>
       <div class="toolbar report-toolbar">
-        <label class="small" for="report-scan">Скан:&nbsp;<select id="report-scan" class="select" aria-label="Скан для отчёта"></select></label>
-        <span class="export-group" role="group" aria-label="Форматы отчёта по скану">
-          <button class="btn btn-export" type="button" data-report-format="html" title="Статический HTML-дашборд по скану — открывается в браузере">HTML</button>
-          <button class="btn btn-export" type="button" data-report-format="xlsx" title="Excel: сводка, устройства, сравнение с предыдущим сканом, статистика">XLSX</button>
-          <button class="btn btn-export" type="button" data-report-format="json" title="JSON: сводка, устройства, изменения">JSON</button>
-          <button class="btn btn-export" type="button" data-report-format="pdf" title="PDF: сводка, сравнение с предыдущим сканом и таблица устройств — для печати">PDF</button>
+        <label class="small" for="report-scan"><span data-i18n="reports.scan_label">Скан:</span>&nbsp;<select id="report-scan" class="select" aria-label="Скан для отчёта" data-i18n-aria="reports.scan_aria"></select></label>
+        <span class="export-group" role="group" aria-label="Форматы отчёта по скану" data-i18n-aria="reports.formats_aria">
+          <button class="btn btn-export" type="button" data-report-format="html" title="Статический HTML-дашборд по скану — открывается в браузере" data-i18n-title="reports.html_title">HTML</button>
+          <button class="btn btn-export" type="button" data-report-format="xlsx" title="Excel: сводка, устройства, сравнение с предыдущим сканом, статистика" data-i18n-title="reports.xlsx_title">XLSX</button>
+          <button class="btn btn-export" type="button" data-report-format="json" title="JSON: сводка, устройства, изменения" data-i18n-title="reports.json_title">JSON</button>
+          <button class="btn btn-export" type="button" data-report-format="pdf" title="PDF: сводка, сравнение с предыдущим сканом и таблица устройств — для печати" data-i18n-title="reports.pdf_title">PDF</button>
         </span>
       </div>
-      <p class="small report-hint">HTML повторяет живой дашборд (данные встроены в файл, работает офлайн). XLSX/JSON/PDF включают сравнение с предыдущим сканом, если он есть; PDF — компактный документ для печати.</p>
+      <p class="small report-hint" data-i18n="reports.hint">HTML повторяет живой дашборд (данные встроены в файл, работает офлайн). XLSX/JSON/PDF включают сравнение с предыдущим сканом, если он есть; PDF — компактный документ для печати.</p>
     </div>
     <div class="report-block">
-      <h3>Текущая база</h3>
+      <h3 data-i18n="reports.current_base">Текущая база</h3>
       <div class="toolbar report-toolbar">
-        <span class="export-group" role="group" aria-label="Выгрузка активов">
-          <button class="btn btn-export" type="button" data-export="devices" data-format="csv" title="Выгрузить активы с текущими фильтрами (CSV)">Активы CSV</button>
-          <button class="btn btn-export" type="button" data-export="devices" data-format="xlsx" title="Выгрузить активы с текущими фильтрами (XLSX)">Активы XLSX</button>
-          <button class="btn btn-export" type="button" data-export="devices" data-format="json" title="Выгрузить активы с текущими фильтрами (JSON)">Активы JSON</button>
+        <span class="export-group" role="group" aria-label="Выгрузка активов" data-i18n-aria="reports.assets_aria">
+          <button class="btn btn-export" type="button" data-export="devices" data-format="csv" title="Выгрузить активы с текущими фильтрами (CSV)" data-i18n="reports.assets_csv" data-i18n-title="devices.export_csv">Активы CSV</button>
+          <button class="btn btn-export" type="button" data-export="devices" data-format="xlsx" title="Выгрузить активы с текущими фильтрами (XLSX)" data-i18n="reports.assets_xlsx" data-i18n-title="devices.export_xlsx">Активы XLSX</button>
+          <button class="btn btn-export" type="button" data-export="devices" data-format="json" title="Выгрузить активы с текущими фильтрами (JSON)" data-i18n="reports.assets_json" data-i18n-title="devices.export_json">Активы JSON</button>
         </span>
-        <span class="export-group" role="group" aria-label="Выгрузка событий">
-          <button class="btn btn-export" type="button" data-export="events" data-format="csv" title="Выгрузить события с текущим фильтром (CSV)">События CSV</button>
-          <button class="btn btn-export" type="button" data-export="events" data-format="xlsx" title="Выгрузить события с текущим фильтром (XLSX)">События XLSX</button>
-          <button class="btn btn-export" type="button" data-export="events" data-format="json" title="Выгрузить события с текущим фильтром (JSON)">События JSON</button>
+        <span class="export-group" role="group" aria-label="Выгрузка событий" data-i18n-aria="reports.events_aria">
+          <button class="btn btn-export" type="button" data-export="events" data-format="csv" title="Выгрузить события с текущим фильтром (CSV)" data-i18n="reports.events_csv" data-i18n-title="events.export_csv">События CSV</button>
+          <button class="btn btn-export" type="button" data-export="events" data-format="xlsx" title="Выгрузить события с текущим фильтром (XLSX)" data-i18n="reports.events_xlsx" data-i18n-title="events.export_xlsx">События XLSX</button>
+          <button class="btn btn-export" type="button" data-export="events" data-format="json" title="Выгрузить события с текущим фильтром (JSON)" data-i18n="reports.events_json" data-i18n-title="events.export_json">События JSON</button>
         </span>
       </div>
-      <p class="small report-hint">Выгрузки используют те же эндпоинты /api/export/*, что и кнопки на вкладках «Активы» и «События», — с учётом их текущих фильтров.</p>
+      <p class="small report-hint" data-i18n="reports.hint_exports">Выгрузки используют те же эндпоинты /api/export/*, что и кнопки на вкладках «Активы» и «События», — с учётом их текущих фильтров.</p>
     </div>
   </section>
 
   <section class="panel hidden" id="tab-freeips">
     <div class="panel-head">
       <div>
-        <h2>Свободные IP-адреса</h2>
-        <p>Занятость подсетей: последний скан, реестр устройств и reserved-диапазоны из конфигурации. «Свободно» — кандидат на назначение, а не гарантия: адрес может быть статикой без скана.</p>
+        <h2 data-i18n="panel.freeips.title">Свободные IP-адреса</h2>
+        <p data-i18n="panel.freeips.desc">Занятость подсетей: последний скан, реестр устройств и reserved-диапазоны из конфигурации. «Свободно» — кандидат на назначение, а не гарантия: адрес может быть статикой без скана.</p>
       </div>
     </div>
     <div class="toolbar">
       <div class="small" id="freeips-generated"></div>
-      <span class="export-group" role="group" aria-label="Выгрузка отчёта о свободных IP">
-        <button class="btn btn-export" type="button" data-export="free-ips" data-format="csv" title="Сводка занятости по подсетям (CSV)">CSV</button>
-        <button class="btn btn-export" type="button" data-export="free-ips" data-format="xlsx" title="Сводка, свободные блоки и подозрительные адреса (XLSX)">XLSX</button>
-        <button class="btn btn-export" type="button" data-export="free-ips" data-format="json" title="Полная структура отчёта (JSON)">JSON</button>
+      <span class="export-group" role="group" aria-label="Выгрузка отчёта о свободных IP" data-i18n-aria="freeips.export_aria">
+        <button class="btn btn-export" type="button" data-export="free-ips" data-format="csv" title="Сводка занятости по подсетям (CSV)" data-i18n-title="freeips.csv_title">CSV</button>
+        <button class="btn btn-export" type="button" data-export="free-ips" data-format="xlsx" title="Сводка, свободные блоки и подозрительные адреса (XLSX)" data-i18n-title="freeips.xlsx_title">XLSX</button>
+        <button class="btn btn-export" type="button" data-export="free-ips" data-format="json" title="Полная структура отчёта (JSON)" data-i18n-title="freeips.json_title">JSON</button>
       </span>
     </div>
     <div class="small freeips-note hidden" id="freeips-note"></div>
     <div class="table-wrap">
       <table>
         <thead><tr>
-          <th>Подсеть</th><th>Всего</th><th>Занято</th><th>Подозрительных</th><th>Зарезервировано</th><th>Свободно</th><th>Занятость</th><th>Последний скан</th>
+          <th data-i18n="th.subnet">Подсеть</th><th data-i18n="th.total">Всего</th><th data-i18n="th.occupied">Занято</th><th data-i18n="th.suspect">Подозрительных</th><th data-i18n="th.reserved">Зарезервировано</th><th data-i18n="th.free">Свободно</th><th data-i18n="th.busy">Занятость</th><th data-i18n="th.last_scan">Последний скан</th>
         </tr></thead>
-        <tbody id="freeips-body"><tr><td class="empty" colspan="8">Загрузка…</td></tr></tbody>
+        <tbody id="freeips-body"><tr><td class="empty" colspan="8" data-i18n="status.loading">Загрузка…</td></tr></tbody>
       </table>
     </div>
     <div class="freeips-blocks">
-      <h3>Свободные блоки</h3>
+      <h3 data-i18n="freeips.blocks_title">Свободные блоки</h3>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>Подсеть</th><th>Начало</th><th>Конец</th><th>Адресов</th></tr></thead>
+          <thead><tr><th data-i18n="th.subnet">Подсеть</th><th data-i18n="th.start">Начало</th><th data-i18n="th.end">Конец</th><th data-i18n="th.count">Адресов</th></tr></thead>
           <tbody id="freeips-blocks-body"><tr><td class="empty" colspan="4">—</td></tr></tbody>
         </table>
       </div>
-      <h3>Подозрительные адреса</h3>
-      <p class="small">В реестре устройств, но не подтверждены последним сканом: возможна статическая настройка или выключенное устройство.</p>
+      <h3 data-i18n="freeips.suspects_title">Подозрительные адреса</h3>
+      <p class="small" data-i18n="freeips.suspects_desc">В реестре устройств, но не подтверждены последним сканом: возможна статическая настройка или выключенное устройство.</p>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>Подсеть</th><th>IP-адрес</th><th>Устройство</th></tr></thead>
+          <thead><tr><th data-i18n="th.subnet">Подсеть</th><th data-i18n="th.ip">IP-адрес</th><th data-i18n="th.device">Устройство</th></tr></thead>
           <tbody id="freeips-suspects-body"><tr><td class="empty" colspan="3">—</td></tr></tbody>
         </table>
       </div>
@@ -373,8 +388,8 @@ try {
   <section class="panel hidden" id="tab-enrichment">
     <div class="panel-head">
       <div>
-        <h2>Обогащение карточек устройств</h2>
-        <p>Индикатор полноты: сколько из 12 полей карточки заполнено и чем — сканером, агентом или вручную. Честный отчёт «пробелы обогащения»: что дал сканер, а что нужно дополнить.</p>
+        <h2 data-i18n="panel.enrichment.title">Обогащение карточек устройств</h2>
+        <p data-i18n="panel.enrichment.desc">Индикатор полноты: сколько из 12 полей карточки заполнено и чем — сканером, агентом или вручную. Честный отчёт «пробелы обогащения»: что дал сканер, а что нужно дополнить.</p>
       </div>
     </div>
     <div class="toolbar">
@@ -384,8 +399,8 @@ try {
     <div class="enrichment-fields" id="enrichment-fields"></div>
     <div class="table-wrap">
       <table>
-        <thead><tr><th>Устройство</th><th>IP</th><th>Заполнено</th><th>Пробелы</th></tr></thead>
-        <tbody id="enrichment-worst-body"><tr><td class="empty" colspan="4">Загрузка…</td></tr></tbody>
+        <thead><tr><th data-i18n="th.device">Устройство</th><th>IP</th><th data-i18n="th.filled">Заполнено</th><th data-i18n="th.gaps">Пробелы</th></tr></thead>
+        <tbody id="enrichment-worst-body"><tr><td class="empty" colspan="4" data-i18n="status.loading">Загрузка…</td></tr></tbody>
       </table>
     </div>
   </section>
@@ -393,42 +408,42 @@ try {
   <section class="panel hidden" id="tab-stats">
     <div class="panel-head">
       <div>
-        <h2>Аналитика</h2>
-        <p>Динамика сканирований, распределение активов и активность событий. Данные обновляются вместе с дашбордом.</p>
+        <h2 data-i18n="panel.stats.title">Аналитика</h2>
+        <p data-i18n="panel.stats.desc">Динамика сканирований, распределение активов и активность событий. Данные обновляются вместе с дашбордом.</p>
       </div>
     </div>
     <div class="charts-grid">
       <div class="chart-card span-2">
-        <h3>Динамика сканов</h3>
+        <h3 data-i18n="chart.timeline">Динамика сканов</h3>
         <div id="chart-timeline" class="chart-box"></div>
         <div class="chart-legend" id="chart-timeline-legend"></div>
       </div>
       <div class="chart-card">
-        <h3>Активы по статусу</h3>
+        <h3 data-i18n="chart.by_status">Активы по статусу</h3>
         <div id="chart-status" class="chart-box"></div>
       </div>
       <div class="chart-card">
-        <h3>Активы по ОС</h3>
+        <h3 data-i18n="chart.by_os">Активы по ОС</h3>
         <div id="chart-os" class="chart-box"></div>
       </div>
       <div class="chart-card">
-        <h3>Производители</h3>
+        <h3 data-i18n="chart.by_vendor">Производители</h3>
         <div id="chart-vendor" class="chart-box"></div>
       </div>
       <div class="chart-card">
-        <h3>Типы устройств</h3>
+        <h3 data-i18n="chart.by_type">Типы устройств</h3>
         <div id="chart-type" class="chart-box"></div>
       </div>
       <div class="chart-card span-2">
-        <h3>События по дням</h3>
+        <h3 data-i18n="chart.events_daily">События по дням</h3>
         <div id="chart-events-daily" class="chart-box"></div>
       </div>
       <div class="chart-card">
-        <h3>События по типам</h3>
+        <h3 data-i18n="chart.events_type">События по типам</h3>
         <div id="chart-events-type" class="chart-box"></div>
       </div>
       <div class="chart-card">
-        <h3>Агенты по ОС</h3>
+        <h3 data-i18n="chart.agents_os">Агенты по ОС</h3>
         <div id="chart-agents-os" class="chart-box"></div>
       </div>
     </div>
@@ -437,8 +452,8 @@ try {
   <section class="panel hidden" id="tab-audit">
     <div class="panel-head">
       <div>
-        <h2>Журнал аудита</h2>
-        <p>Действия с API: выгрузки, смена состояний событий, отказы доступа. Требует API-ключ с ролью admin.</p>
+        <h2 data-i18n="panel.audit.title">Журнал аудита</h2>
+        <p data-i18n="panel.audit.desc">Действия с API: выгрузки, смена состояний событий, отказы доступа. Требует API-ключ с ролью admin.</p>
       </div>
     </div>
     <div class="toolbar">
@@ -447,15 +462,15 @@ try {
     <div class="table-wrap">
       <table>
         <thead><tr>
-          <th>Время</th><th>Актор</th><th>Действие</th><th>Детали</th><th>IP</th>
+          <th data-i18n="th.time">Время</th><th data-i18n="th.actor">Актор</th><th data-i18n="th.action">Действие</th><th data-i18n="th.details">Детали</th><th>IP</th>
         </tr></thead>
-        <tbody id="audit-body"><tr><td class="empty" colspan="5">Загрузка…</td></tr></tbody>
+        <tbody id="audit-body"><tr><td class="empty" colspan="5" data-i18n="status.loading">Загрузка…</td></tr></tbody>
       </table>
     </div>
   </section>
 
   <footer>
-    <span>NetworkCheck <span id="app-version"></span> · локальный центр мониторинга</span>
+    <span>NetworkCheck <span id="app-version"></span><span data-i18n="footer.suffix"> · локальный центр мониторинга</span></span>
     <span id="footer-mode">Автообновление каждые 30 секунд</span>
   </footer>
 </div>
@@ -466,13 +481,13 @@ try {
       <h2 id="agent-dialog-title">Компьютер</h2>
       <div class="small mono" id="agent-dialog-id"></div>
     </div>
-    <button class="btn" id="agent-dialog-close" type="button">Закрыть</button>
+    <button class="btn" id="agent-dialog-close" type="button" data-i18n="common.close">Закрыть</button>
   </div>
   <div class="dialog-body">
     <div id="agent-details" class="details-grid"></div>
-    <h3>Диски</h3>
+    <h3 data-i18n="agent.disks_title">Диски</h3>
     <div id="agent-disks" class="dialog-list"></div>
-    <h3>Сетевые интерфейсы</h3>
+    <h3 data-i18n="agent.interfaces_title">Сетевые интерфейсы</h3>
     <div id="agent-interfaces" class="dialog-list"></div>
   </div>
 </dialog>
@@ -483,21 +498,21 @@ try {
       <h2 id="device-dialog-title">Устройство</h2>
       <div class="small mono" id="device-dialog-sub"></div>
     </div>
-    <button class="btn" id="device-dialog-close" type="button">Закрыть</button>
+    <button class="btn" id="device-dialog-close" type="button" data-i18n="common.close">Закрыть</button>
   </div>
   <div class="dialog-body">
     <div id="device-details" class="details-grid"></div>
-    <h3>Открытые порты</h3>
+    <h3 data-i18n="device.ports_title">Открытые порты</h3>
     <div id="device-ports" class="dialog-list"></div>
-    <h3>Изменения с прошлого скана</h3>
+    <h3 data-i18n="device.changes_title">Изменения с прошлого скана</h3>
     <div id="device-changes" class="dialog-list"></div>
-    <h3>Журнал изменений полей</h3>
+    <h3 data-i18n="device.change_log_title">Журнал изменений полей</h3>
     <div id="device-change-log" class="dialog-list"></div>
-    <h3>Доступность за 30 дней</h3>
+    <h3 data-i18n="device.availability_title_h">Доступность за 30 дней</h3>
     <div id="device-availability" class="dialog-list"></div>
-    <h3>История сканов</h3>
+    <h3 data-i18n="device.history_title">История сканов</h3>
     <div id="device-history" class="dialog-list"></div>
-    <h3>События устройства</h3>
+    <h3 data-i18n="device.events_title">События устройства</h3>
     <div id="device-events" class="dialog-list"></div>
   </div>
 </dialog>
