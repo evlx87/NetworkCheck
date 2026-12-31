@@ -280,6 +280,56 @@ CREATE TABLE IF NOT EXISTS monthly_stats (
 );
 """
 
+# Пункт 5.3 плана развития: топология и локация. Порты управляемых
+# коммутаторов (ifTable) и привязки устройств к портам (сопоставление
+# FDB-таблицы моста с реестром MAC) живут в отдельных таблицах —
+# аддитивно, поверх схемы v8 (месячные агрегаты, п. 3.4). Локация
+# активов (здание, стойка)
+# добавляется в assets колонками ALTER по тому же образцу, что и
+# жизненный цикл: room и location уже были в базовой схеме.
+TOPOLOGY_SCHEMA = """
+CREATE TABLE IF NOT EXISTS topology_switches (
+    switch_ip TEXT PRIMARY KEY,
+    sys_name TEXT DEFAULT '',
+    sys_descr TEXT DEFAULT '',
+    community TEXT DEFAULT '',
+    ports_count INTEGER NOT NULL DEFAULT 0,
+    last_polled_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS switch_ports (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    switch_ip TEXT NOT NULL,
+    if_index INTEGER NOT NULL,
+    if_descr TEXT DEFAULT '',
+    if_name TEXT DEFAULT '',
+    if_alias TEXT DEFAULT '',
+    first_seen TEXT,
+    last_seen TEXT,
+    UNIQUE(switch_ip, if_index)
+);
+
+CREATE INDEX IF NOT EXISTS idx_switch_ports_switch
+    ON switch_ports(switch_ip);
+
+CREATE TABLE IF NOT EXISTS device_uplinks (
+    device_id INTEGER PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE,
+    switch_ip TEXT NOT NULL,
+    if_index INTEGER,
+    port_name TEXT DEFAULT '',
+    mac TEXT DEFAULT '',
+    first_seen TEXT,
+    last_seen TEXT,
+    updated_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_device_uplinks_switch
+    ON device_uplinks(switch_ip);
+
+ALTER TABLE assets ADD COLUMN building TEXT DEFAULT '';
+ALTER TABLE assets ADD COLUMN rack TEXT DEFAULT '';
+"""
+
 MIGRATIONS = (
     (1, BASE_SCHEMA),
     (2, NOTIFICATION_SCHEMA),
@@ -289,6 +339,7 @@ MIGRATIONS = (
     (6, SSH_KEYS_SCHEMA),
     (7, ASSET_LIFECYCLE_SCHEMA),
     (8, MONTHLY_STATS_SCHEMA),
+    (9, TOPOLOGY_SCHEMA),
 )
 
 # Актуальная версия схемы. Хранится в PRAGMA user_version и равна версии

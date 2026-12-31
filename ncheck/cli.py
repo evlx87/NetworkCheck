@@ -191,7 +191,7 @@ def main(argv=None):
     if argv and argv[0] == "migrate":
         argv = ["db", "migrate"] + argv[1:]
 
-    if argv and argv[0] in {"db", "assets"}:
+    if argv and argv[0] in {"db", "assets", "topology"}:
         from ncheck.admin_cli import main as admin_main
         sys.exit(admin_main(argv))
 

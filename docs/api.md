@@ -133,8 +133,10 @@ ncheck-server serve --cert server.pem --key server.key  # встроенный H
 | GET | `/api/monthly-stats` | ключ, **viewer** | Месячные агрегаты (п. 3.4): online%, число устройств и событий по месяцам (фильтры `from_month`/`to_month`) |
 | GET | `/api/agents` | ключ, **viewer** | Агенты: статусы и последний инвентарь |
 | GET | `/api/devices` | ключ, **viewer** | Устройства и активы |
-| GET | `/api/devices/<id>` | ключ, **viewer** | Карточка устройства: данные, история сканов, изменения с прошлого скана, журнал изменений полей (`change_log`), метрики доступности (`availability`), TLS-сертификаты (`certificates`), SSH host keys (`ssh_keys`), индикатор полноты карточки (`completeness`), события |
+| GET | `/api/devices/<id>` | ключ, **viewer** | Карточка устройства: данные, история сканов, изменения с прошлого скана, журнал изменений полей (`change_log`), метрики доступности (`availability`), TLS-сертификаты (`certificates`), SSH host keys (`ssh_keys`), индикатор полноты карточки (`completeness`), события, привязка к порту коммутатора (`uplink`, п. 5.3) |
 | GET | `/api/assets/inventory` | ключ, **viewer** | Инвентаризационный отчёт (п. 5.4): активы, купленные (`kind=purchased`) или списанные (`kind=decommissioned`) за период; `from`/`to` — ISO-даты (границы включительно); `limit`/`offset`; контракт `{items,total,limit,offset}` |
+| GET | `/api/topology/switches` | ключ, **viewer** | Топология (п. 5.3): управляемые коммутаторы — `switch_ip`, `sys_name`, `sys_descr`, `community`, `ports_count`, `last_polled_at`; `limit`/`offset`; контракт `{items,total,limit,offset}` |
+| GET | `/api/topology/uplinks` | ключ, **viewer** | Топология (п. 5.3): привязки устройств к портам коммутаторов — устройство, `switch_ip`, `if_index`, `port_name`, `mac`, время привязки; `switch_ip` — фильтр по коммутатору; `limit`/`offset`; контракт `{items,total,limit,offset}` |
 | GET | `/api/device-changes` | ключ, **viewer** | История изменений полей устройств: материализованные сравнения сканов (фильтры `device_id`, `field`) |
 | GET | `/api/scans` | ключ, **viewer** | История сканирований |
 | GET | `/api/scan-dispatch` | ключ, **viewer** | Назначения сегментов агентов (п. 5.1): статусы/прогресс распределённого сканирования; фильтры `status`, `agent_id`, `subnet`; контракт `{enabled,items,total,limit,offset}` |
@@ -330,7 +332,7 @@ SSH-портом (22/2222) и сохраняет наблюдения в таб�
 
 ### Поля элементов (контракт `store.py`)
 
-- **device** (`/api/devices`): `id`, `ip`, `mac`, `hostname`, `friendly_name`, `manufacturer`, `device_type`, `model`, `os`, `confidence`, `status`, `first_seen`, `last_seen`, `inventory_number`, `location`, `responsible_person` (последние три — из JOIN с `assets`, могут быть `null`), `availability_pct` (процент сканов «в сети» за окно, точность 0.1; `null`, если сканов не было), `availability_scans` (число сканов в окне).
+- **device** (`/api/devices`): `id`, `ip`, `mac`, `hostname`, `friendly_name`, `manufacturer`, `device_type`, `model`, `os`, `confidence`, `status`, `first_seen`, `last_seen`, `inventory_number`, `location`, `building`, `rack`, `room`, `responsible_person` (поля из JOIN с `assets`, могут быть `null`), `uplink_switch`, `uplink_port` (привязка к порту коммутатора, п. 5.3; `null` без привязки), `availability_pct` (процент сканов «в сети» за окно, точность 0.1; `null`, если сканов не было), `availability_scans` (число сканов в окне).
 - **agent** (`/api/agents`): `agent_id`, `hostname`, `device_id`, `agent_version`, `created_at`, `last_seen`, `last_ip`, `latest_collected_at`, `status`, `token_expires_at`, `revoked_at`, `rotated_at`, `inventory` (объект последнего инвентаря).
 - **scan** (`/api/scans`): `id`, `started_at`, `finished_at`, `subnet`, `mode`, `total_hosts`, `online_count`, `offline_count`, `conflict_count`, `duration_sec`. Новые сканы сверху (`ORDER BY id DESC`).
 - **event** (`/api/events`): `id`, `created_at`, `event_type`, `device_id`, `ip`, `details`, `hostname`, `friendly_name` (имена подтягиваются из `devices`).

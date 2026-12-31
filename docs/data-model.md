@@ -46,9 +46,27 @@
 | `inventory_number`, `location`, `room`, `department`, `responsible_person` | Инвентарный номер, расположение, кабинет, отдел, ответственный |
 | `device_category`, `usage_status`, `purchase_date`, `writeoff_date` | Категория, статус эксплуатации, дата закупки, дата списания |
 | `purchase_price`, `warranty_until`, `decommission_reason` | Цена закупки (REAL), окончание гарантии, причина списания — жизненный цикл активов (миграция v7) |
+| `building`, `rack` | Здание и стойка — локация (миграция v9, пункт 5.3; `room`/`location` уже были в базовой схеме) |
 | `notes`, `updated_at` | Заметки и время изменения |
 
 При миграции из `known_devices.json` для каждого устройства создаётся пустая карточка актива (`INSERT ... ON CONFLICT(device_id) DO UPDATE SET updated_at`).
+
+### topology_switches, switch_ports, device_uplinks — топология сети (пункт 5.3)
+
+SNMP-опрос управляемых коммутаторов (модуль `ncheck/topology.py`,
+миграция v9, аддитивно поверх v8 — месячных агрегатов):
+
+| Таблица | Назначение |
+|---|---|
+| `topology_switches` | Сведения о коммутаторах: `switch_ip` (PK), `sys_name`, `sys_descr`, `community`, `ports_count`, `last_polled_at` |
+| `switch_ports` | Порты ifTable: `switch_ip` + `if_index` (UNIQUE), `if_descr`, `if_name`, `if_alias`, `first_seen`/`last_seen`; индекс по `switch_ip` |
+| `device_uplinks` | Привязка «устройство ↔ порт»: `device_id` (PK, FK → `devices(id)` CASCADE), `switch_ip`, `if_index`, `port_name`, `mac`, `first_seen`/`last_seen`/`updated_at`; индекс по `switch_ip` |
+
+Привязки получаются сопоставлением FDB-таблицы моста (BRIDGE-MIB:
+`dot1dTpFdbTable` MAC → порт моста, `dot1dBasePortIfIndex` порт моста
+→ ifIndex) с реестром MAC-адресов; смена привязки фиксируется событием
+`UPLINK_CHANGED` в `events` (дедупликация — стандартная). Конфигурация
+— секция `[topology]` (по умолчанию выключена).
 
 ### labels — метки key/value
 

@@ -50,7 +50,12 @@ def _add_device(conn, ip="10.0.0.5", hostname="pc-1"):
 # ---------- миграция v6 → v7 ----------
 
 def _build_v6_db(path):
-    """База уровня v6: схема до миграции активов (v7), живые данные."""
+    """База уровня v6: миграции v1–v6, живые данные.
+
+    Версия зафиксирована: последующие пункты плана развития добавляют
+    собственные миграции, и динамическое «SCHEMA_VERSION - 1»
+    перестало бы означать v6.
+    """
     connection = sqlite3.connect(path)
     try:
         for _version, sql in db.MIGRATIONS[:6]:
@@ -64,9 +69,7 @@ def _build_v6_db(path):
             " purchase_date, writeoff_date)"
             " VALUES (1, 'INV-1', '2020-01-15', '2026-06-01')"
         )
-        connection.execute(
-            "PRAGMA user_version = 6"
-        )
+        connection.execute("PRAGMA user_version = 6")
         connection.commit()
     finally:
         connection.close()
@@ -78,7 +81,11 @@ def test_migration_v6_to_v7_keeps_asset_data(tmp_path):
 
     applied = db.init_db(path)
 
-    assert applied == list(range(7, db.SCHEMA_VERSION + 1))
+    # Из v6 применяются все миграции выше v6 (v7 — жизненный цикл
+    # активов; далее — последующие пункты плана развития).
+    assert applied == [
+        version for version, _ in db.MIGRATIONS if version > 6
+    ]
     connection = db.get_connection(path)
     try:
         row = connection.execute(
@@ -100,6 +107,12 @@ def test_migration_v6_to_v7_keeps_asset_data(tmp_path):
 def test_failed_v7_migration_rolls_back(tmp_path, monkeypatch):
     path = str(tmp_path / "broken.db")
     _build_v6_db(path)
+    # Версия зафиксирована (v7 — жизненный цикл активов): последующие
+    # пункты плана развития добавляют собственные миграции, поэтому
+    # «последняя миграция» уже не обязана быть v7. Динамическое значение
+    # сломало бы симуляцию отката: реальная v7 в цепочке уже добавила
+    # purchase_price, и битый SQL упал бы на duplicate column, который
+    # глотает идемпотентный повтор ALTER.
     asset_version = 7
     broken_sql = (
         "ALTER TABLE assets ADD COLUMN purchase_price REAL;\n"

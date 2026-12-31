@@ -58,6 +58,36 @@
   `tests/test_dashboard_i18n.py` (парность ключей ru/en, плейсхолдеры,
   соответствие `STATUS_RU`, контракт фильтров-кодов, наличие
   переключателя).
+- **Топология и локация (направление 5, п. 5.3)**: SNMP-опрос
+  управляемых коммутаторов и привязка устройств к портам:
+  - модуль `ncheck/topology.py`: опрос через системные `snmpwalk`/
+    `snmpget` (без новых зависимостей): ifTable (ifDescr/ifName/
+    ifAlias) + FDB-таблица моста (BRIDGE-MIB `dot1dTpFdbTable` +
+    `dot1dBasePortIfIndex`); MAC-адреса коммутатора сопоставляются с
+    реестром (`mac_addresses`/`primary_mac`); смена привязки
+    фиксируется событием `UPLINK_CHANGED` (дедупликация —
+    стандартная);
+  - клиентская схема v9 (аддитивно, поверх v8 — месячных агрегатов
+    (retention)): таблицы `topology_switches`, `switch_ports`,
+    `device_uplinks` и колонки локации `building`/`rack` в `assets`;
+  - CLI: `ncheck topology poll [--switch IP]...`, `ncheck topology
+    list`, `ncheck topology show <target>`; `assets edit` дополнен
+    флагами `--building`/`--rack`;
+  - API (роль viewer, контракт `{items,total,limit,offset}`):
+    `GET /api/topology/switches`, `GET /api/topology/uplinks
+    ?switch_ip=`; карточка устройства (`GET /api/devices/<id>`)
+    дополнена блоком `uplink`, список устройств — полями
+    `building`/`rack`/`room` и `uplink_switch`/`uplink_port`;
+    дашборд: секция «Привязка к коммутатору» в карточке устройства
+    и здание/стойка в списке активов;
+  - конфигурация `[topology]` (`enabled` — по умолчанию `false`,
+    `switches`, `communities`, `timeout`): при `enabled = true`
+    серверный скан (serve/scheduler) опрашивает коммутаторы после
+    каждого запуска; ручной `ncheck topology poll` от флага не
+    зависит;
+  - покрытие: `tests/test_topology.py` (разбор SNMP-ответов на
+    моках, маппинг MAC → порт, миграция v8 → v9 с идемпотентным
+    повтором, CLI, API, интеграция с серверным сканом).
 - **Мутационное тестирование критичных модулей (направление 5,
   п. 5.5)**: `mutmut` 3.x в dev-зависимостях; конфигурация
   `[tool.mutmut]` в `pyproject.toml` (мутации ограничены

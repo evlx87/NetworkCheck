@@ -19,6 +19,10 @@ NetworkCheck — административные команды.
     ncheck assets export
     ncheck assets inventory
 
+    ncheck topology poll [--switch IP]...
+    ncheck topology list [--switch IP]
+    ncheck topology show <target>
+
 Административные операции (изменение схемы БД, правка активов, экспорт)
 логируются: действие и цель — на INFO, сбои — на ERROR/WARNING. Значения
 секретов (токены, пароли) в логи не пишутся; при необходимости они
@@ -36,6 +40,7 @@ from ncheck import backup as backup_mod
 from ncheck import db, settings
 from ncheck import assets as assets_mod
 from ncheck import retention as retention_mod
+from ncheck import topology as topology_mod
 from ncheck.server import store as server_store
 from ncheck.state import load_known_devices
 
@@ -190,6 +195,9 @@ def cmd_db_status(args):
             "events",
             "scan_runs",
             "scan_devices",
+            "topology_switches",
+            "switch_ports",
+            "device_uplinks",
         ]
 
         counts = db.table_counts(conn, tables)
@@ -544,6 +552,100 @@ def cmd_assets_inventory(args):
     return 0
 
 
+# ---------- topology ----------
+# Колонки табличного вывода привязок (пункт 5.3).
+UPLINK_TABLE_COLUMNS = [
+    "ip", "hostname", "friendly_name", "mac",
+    "switch_ip", "if_index", "port_name", "last_seen",
+]
+
+
+def _topology_switches(args):
+    """Коммутаторы для опроса: --switch или topology.switches."""
+    switches = [str(item).strip() for item in (args.switch or [])
+                if str(item).strip()]
+    if not switches:
+        switches = [
+            str(item).strip()
+            for item in (settings.get("topology.switches") or [])
+            if str(item).strip()
+        ]
+    return switches
+
+
+def cmd_topology_poll(args):
+    """SNMP-опрос коммутаторов: порты и привязки устройств (п. 5.3)."""
+    switches = _topology_switches(args)
+    if not switches:
+        logger.warning("topology poll: список коммутаторов пуст")
+        print("[!] Коммутаторы не заданы: укажите --switch IP или")
+        print("    секцию [topology] switches в конфигурации.")
+        return 1
+
+    db.ensure_db()
+    conn = db.get_connection()
+    try:
+        summary = topology_mod.poll_topology(conn, switches=switches)
+    finally:
+        conn.close()
+
+    if args.format == "json":
+        print(json.dumps(summary, ensure_ascii=False, indent=2))
+        return 0
+
+    for switch_ip, reason in summary["errors"].items():
+        print(f"[!] {switch_ip}: {reason}")
+    print(f"[+] Опрошено коммутаторов: {summary['switches_polled']}"
+          f"/{len(switches)}")
+    print(f"[+] Портов: {summary['ports_total']},"
+          f" привязок: {summary['bindings']},"
+          f" изменений привязок: {len(summary['changed'])}")
+    for change in summary["changed"]:
+        who = change["ip"] or f"device {change['device_id']}"
+        print(f"    {who} ({change['mac']}): {change['old'] or '—'}"
+              f" → {change['new']}")
+    return 0
+
+
+def cmd_topology_list(args):
+    """Список привязок устройств к портам коммутаторов."""
+    db.ensure_db()
+    conn = db.get_connection()
+    try:
+        items, total = topology_mod.list_uplinks(conn, switch_ip=args.switch)
+        if args.format == "json":
+            print(json.dumps({"items": items, "total": total},
+                             ensure_ascii=False, indent=2))
+        else:
+            _print_table(items, UPLINK_TABLE_COLUMNS)
+            print(f"Всего привязок: {total}")
+    finally:
+        conn.close()
+    return 0
+
+
+def cmd_topology_show(args):
+    """Привязка устройства к порту коммутатора."""
+    db.ensure_db()
+    conn = db.get_connection()
+    try:
+        device = assets_mod.find_device(conn, args.target)
+        if not device:
+            logger.warning("topology show: устройство не найдено: %s",
+                           args.target)
+            print(f"[!] Устройство не найдено: {args.target}")
+            return 1
+        uplink = topology_mod.get_uplink(conn, device["id"])
+        if not uplink:
+            print("[i] Привязка к коммутатору не найдена."
+                  " Выполните ncheck topology poll.")
+            return 0
+        print(json.dumps(uplink, ensure_ascii=False, indent=2))
+    finally:
+        conn.close()
+    return 0
+
+
 # ---------- parser ----------
 def add_asset_filters(parser):
     """Общие фильтры для list/export."""
@@ -680,6 +782,8 @@ def build_parser():
 
     assets_edit.add_argument("--inventory-number", dest="inventory_number")
     assets_edit.add_argument("--location", dest="location")
+    assets_edit.add_argument("--building", dest="building")
+    assets_edit.add_argument("--rack", dest="rack")
     assets_edit.add_argument("--room", dest="room")
     assets_edit.add_argument("--department", dest="department")
     assets_edit.add_argument("--responsible", dest="responsible_person")
@@ -736,6 +840,61 @@ def build_parser():
         help="Формат вывода",
     )
 
+    # ---------- topology ----------
+    topology_parser = sub.add_parser(
+        "topology",
+        help="Топология сети: порты коммутаторов и привязки устройств"
+             " (пункт 5.3)",
+    )
+    topology_sub = topology_parser.add_subparsers(
+        dest="topology_command", required=True,
+    )
+
+    topology_poll = topology_sub.add_parser(
+        "poll",
+        help="SNMP-опрос коммутаторов (ifTable + FDB-таблица)",
+    )
+    topology_poll.add_argument(
+        "--switch",
+        action="append",
+        default=None,
+        metavar="IP",
+        help="IP коммутатора (можно несколько); по умолчанию —"
+             " topology.switches из конфигурации",
+    )
+    topology_poll.add_argument(
+        "--format",
+        choices=["table", "json"],
+        default="table",
+        help="Формат вывода сводки",
+    )
+
+    topology_list = topology_sub.add_parser(
+        "list",
+        help="Привязки устройств к портам коммутаторов",
+    )
+    topology_list.add_argument(
+        "--switch",
+        default=None,
+        metavar="IP",
+        help="Фильтр по IP коммутатора",
+    )
+    topology_list.add_argument(
+        "--format",
+        choices=["table", "json"],
+        default="table",
+        help="Формат вывода",
+    )
+
+    topology_show = topology_sub.add_parser(
+        "show",
+        help="Привязка устройства к порту коммутатора",
+    )
+    topology_show.add_argument(
+        "target",
+        help="ID, IP, MAC или имя устройства",
+    )
+
     return parser
 
 
@@ -781,6 +940,16 @@ def main(argv=None):
 
         if args.assets_command == "inventory":
             return cmd_assets_inventory(args)
+
+    if args.command == "topology":
+        if args.topology_command == "poll":
+            return cmd_topology_poll(args)
+
+        if args.topology_command == "list":
+            return cmd_topology_list(args)
+
+        if args.topology_command == "show":
+            return cmd_topology_show(args)
 
     parser.print_help()
     return 1
