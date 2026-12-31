@@ -23,7 +23,7 @@ import os
 import socket
 from datetime import timedelta
 
-from ncheck import db
+from ncheck import db, metrics
 from ncheck.timeutil import iso_utc, parse_time, utc_now
 
 
@@ -78,11 +78,13 @@ def acquire(db_path, owner, name=LEASE_NAME_DEFAULT, ttl_seconds=600.0,
         if row is not None and row["owner"] != owner:
             if parse_time(row["expires_at"]) > now:
                 conn.rollback()
+                metrics.LEASE_EVENTS.inc(event="skipped")
                 logger.debug(
                     "Аренда %r держится %r до %s — не захвачена",
                     name, row["owner"], row["expires_at"])
                 return False
         if row is None:
+            lease_event = "acquired"
             conn.execute(
                 "INSERT INTO scheduler_leases"
                 " (name, owner, heartbeat_at, expires_at)"
@@ -90,6 +92,7 @@ def acquire(db_path, owner, name=LEASE_NAME_DEFAULT, ttl_seconds=600.0,
                 (name, owner, iso_utc(now), iso_utc(expires)),
             )
         else:
+            lease_event = "extended"
             conn.execute(
                 "UPDATE scheduler_leases"
                 " SET owner = ?, heartbeat_at = ?, expires_at = ?"
@@ -97,6 +100,7 @@ def acquire(db_path, owner, name=LEASE_NAME_DEFAULT, ttl_seconds=600.0,
                 (owner, iso_utc(now), iso_utc(expires), name),
             )
         conn.commit()
+        metrics.LEASE_EVENTS.inc(event=lease_event)
         logger.debug("Аренда %r захвачена %r до %s", name, owner,
                      iso_utc(expires))
         return True
@@ -113,11 +117,13 @@ def release(db_path, owner, name=LEASE_NAME_DEFAULT):
     try:
         conn = db.get_connection(db_path)
         try:
-            conn.execute(
+            cursor = conn.execute(
                 "DELETE FROM scheduler_leases WHERE name = ? AND owner = ?",
                 (name, owner),
             )
             conn.commit()
+            if cursor.rowcount:
+                metrics.LEASE_EVENTS.inc(event="released")
         finally:
             conn.close()
     except Exception:

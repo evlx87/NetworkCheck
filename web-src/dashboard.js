@@ -118,6 +118,7 @@ const EVENT_TYPES = {
   DEVICE_OFFLINE: { text: 'Ушло из сети', kind: 'warn' },
   DEVICE_ONLINE: { text: 'Вернулось в сеть', kind: 'ok' },
   CERT_EXPIRING: { text: 'Истекает сертификат', kind: 'warn' },
+  API_KEY_EXPIRING: { text: 'Истекает API-ключ', kind: 'warn' },
   CHANGE: { text: 'Изменение', kind: 'muted' },
 };
 function eventBadge(type) {
@@ -144,38 +145,43 @@ function hideError() {
   $('error-banner').classList.add('hidden');
   $('status-dot').classList.remove('error');
 }
-// --- API-ключ RBAC (этап 4.1) ----------------------------------------------
-// Ключ выдаётся администратором (ncheck-server key create) и хранится
-// в localStorage браузера этого компьютера. В статическом снимке API не
-// опрашивается, поэтому ключ не нужен.
-const API_KEY_STORAGE = 'ncheck_api_key';
-function getApiKey() {
-  try { return localStorage.getItem(API_KEY_STORAGE) || ''; } catch (_) { return ''; }
-}
-function saveApiKey(value) {
-  try { localStorage.setItem(API_KEY_STORAGE, String(value || '').trim()); } catch (_) {}
+// --- Аутентификация: серверная сессия (пункт 4.8) ---------------------------
+// Вход по API-ключу (POST /api/login): сервер проверяет ключ RBAC и
+// создаёт серверную сессию; браузеру отдаётся только httpOnly-cookie
+// ncheck_session (TTL с продлением по активности). API-ключ в браузере
+// НЕ хранится: localStorage для ключа больше не используется. Все
+// запросы дашборда идут с cookie-сессией. Обратная совместимость:
+// сервер по-прежнему принимает заголовок Authorization: Bearer <ключ>
+// (API-клиенты/скрипты); UI-путь дашборда — только сессия, fallback
+// заголовочного ключа выключен. В статическом снимке API не
+// опрашивается, поэтому сессия не нужна.
+const FALLBACK_API_KEY = '';
+let sessionInfo = null;
+
+function authHeaders() {
+  const headers = {};
+  if (FALLBACK_API_KEY) headers['Authorization'] = 'Bearer ' + FALLBACK_API_KEY;
+  return headers;
 }
 async function getJSON(url) {
-  const headers = { 'Accept': 'application/json' };
-  const apiKey = STATIC_MODE ? '' : getApiKey();
-  if (apiKey) headers['Authorization'] = 'Bearer ' + apiKey;
+  const headers = Object.assign({ 'Accept': 'application/json' }, authHeaders());
   const response = await fetch(url, { cache: 'no-store', headers });
   if (!response.ok) {
     let detail = 'HTTP ' + response.status;
     try { const data = await response.json(); detail = data.error || detail; } catch (_) {}
     if (response.status === 401 && !STATIC_MODE) {
-      const keyInput = $('api-key-input');
-      if (keyInput) keyInput.focus();
-      detail += '. Укажите API-ключ в поле сверху и нажмите «Обновить».';
+      showLoginForm();
+      detail += '. Войдите по API-ключу — сервер создаст сессию.';
     }
     throw new Error(detail);
   }
   return response.json();
 }
 async function postJSON(url, body) {
-  const headers = { 'Accept': 'application/json', 'Content-Type': 'application/json' };
-  const apiKey = STATIC_MODE ? '' : getApiKey();
-  if (apiKey) headers['Authorization'] = 'Bearer ' + apiKey;
+  const headers = Object.assign(
+    { 'Accept': 'application/json', 'Content-Type': 'application/json' },
+    authHeaders(),
+  );
   const response = await fetch(url, {
     method: 'POST', cache: 'no-store', headers, body: JSON.stringify(body || {}),
   });
@@ -185,6 +191,76 @@ async function postJSON(url, body) {
     throw new Error(detail);
   }
   return response.json();
+}
+// --- Состояние сессии: форма входа / индикатор «вошли как» -------------------
+function showLoginForm() {
+  sessionInfo = null;
+  const controls = $('login-controls');
+  if (controls) controls.classList.remove('hidden');
+  const info = $('session-info');
+  if (info) info.classList.add('hidden');
+  const logout = $('logout-btn');
+  if (logout) logout.classList.add('hidden');
+}
+function showSession(info) {
+  sessionInfo = info || {};
+  const controls = $('login-controls');
+  if (controls) controls.classList.add('hidden');
+  const actor = $('session-actor');
+  if (actor) actor.textContent = sessionInfo.label || sessionInfo.role || '—';
+  const box = $('session-info');
+  if (box) box.classList.remove('hidden');
+  const logout = $('logout-btn');
+  if (logout) logout.classList.remove('hidden');
+}
+function hideAuthControls() {
+  ['login-controls', 'session-info', 'logout-btn'].forEach((id) => {
+    const node = $(id);
+    if (node) node.classList.add('hidden');
+  });
+}
+async function checkSession() {
+  if (STATIC_MODE) return null;
+  try {
+    const data = await getJSON('/api/session');
+    if (data.auth_required === false) {
+      // Открытый режим (server.auth_required = false): вход не нужен.
+      hideAuthControls();
+      return data;
+    }
+    if (data.authenticated) showSession(data);
+    else showLoginForm();
+    return data;
+  } catch (_) {
+    showLoginForm();
+    return null;
+  }
+}
+async function submitLogin() {
+  const input = $('login-key-input');
+  if (!input) return;
+  const key = String(input.value || '').trim();
+  if (!key) { input.focus(); return; }
+  const button = $('login-btn');
+  if (button) button.disabled = true;
+  try {
+    const data = await postJSON('/api/login', { api_key: key });
+    input.value = '';
+    showSession(data);
+    hideError();
+    await loadAll(false);
+  } catch (error) {
+    const banner = $('error-banner');
+    banner.textContent = 'Вход не выполнен: ' + (error.message || String(error));
+    banner.classList.remove('hidden');
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+async function submitLogout() {
+  try { await postJSON('/api/logout', {}); } catch (_) {}
+  showLoginForm();
+  hideError();
 }
 // --- Пагинация -------------------------------------------------------------
 function renderPager(containerId, tabKey) {
@@ -407,6 +483,7 @@ async function loadOverview() {
   if (STATIC_MODE) {
     if (EMBEDDED.overview) renderOverview(EMBEDDED.overview);
     if (EMBEDDED.version) $('app-version').textContent = 'v' + EMBEDDED.version;
+    renderHealthStats(null);
     return;
   }
   renderOverview(await getJSON('/api/overview'));
@@ -429,6 +506,13 @@ async function loadAll(silent) {
     const [overview, health] = await Promise.all([getJSON('/api/overview'), getJSON('/api/health')]);
     renderOverview(overview);
     $('app-version').textContent = health.version ? 'v' + health.version : '';
+    try {
+      renderHealthStats(await getJSON('/api/health-stats'));
+    } catch (statsError) {
+      // Виджет опционален: старый сервер без /api/health-stats не должен
+      // ронять обновление дашборда.
+      renderHealthStats(null);
+    }
     await loadTab(state.tab);
     updateTabCounts();
     hideError();
@@ -449,6 +533,66 @@ function updateTabCounts() {
 }
 
 // --- Рендер вкладок --------------------------------------------------------
+function pluralKeys(n) {
+  const mod10 = n % 10;
+  const mod100 = n % 100;
+  if (mod10 === 1 && mod100 !== 11) return 'ключ';
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return 'ключа';
+  return 'ключей';
+}
+
+function renderApiKeysBanner(overview) {
+  const banner = $('api-keys-banner');
+  if (!banner) return;
+  const apiKeys = overview.api_keys || {};
+  const count = Number(apiKeys.expiring_soon) || 0;
+  if (count > 0) {
+    const warnDays = Number(apiKeys.warn_days) || 7;
+    banner.textContent = count + ' ' + pluralKeys(count) + ' истека' + (count === 1 ? 'ет' : 'ют') + ' в ближайшие ' + warnDays + ' дней. Перевыпустите ключ: ncheck-server key create.';
+    banner.classList.remove('hidden');
+  } else {
+    banner.classList.add('hidden');
+  }
+}
+
+function formatUptime(seconds) {
+  const total = Math.max(0, Math.floor(Number(seconds) || 0));
+  const days = Math.floor(total / 86400);
+  const hours = Math.floor((total % 86400) / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const secs = total % 60;
+  if (days) return days + 'д ' + hours + 'ч';
+  if (hours) return hours + 'ч ' + minutes + 'м';
+  if (minutes) return minutes + 'м ' + secs + 'с';
+  return secs + 'с';
+}
+
+// Виджет «Здоровье сервера» (пункт 3.2): аптайм процесса, число сканов и
+// доставок уведомлений из /api/health-stats (метрики Prometheus, публичный
+// /metrics — для скрейпинга; дашборду удобнее JSON). Статический снимок
+// и старый сервер метрик не имеют — виджет показывает «нет данных».
+function renderHealthStats(stats) {
+  const value = $('kpi-health');
+  const sub = $('kpi-health-sub');
+  if (!value || !sub) return;
+  if (!stats) {
+    value.textContent = '—';
+    sub.textContent = 'нет данных';
+    return;
+  }
+  value.textContent = formatUptime(stats.uptime_seconds);
+  const scans = stats.scans || {};
+  const notes = stats.notifications || {};
+  sub.textContent =
+    'Сканов: ' + formatNumber(scans.total || 0) +
+    ' (ошибок ' + formatNumber(scans.error || 0) + ')' +
+    ' · уведомлений: ' + formatNumber(notes.total || 0) +
+    ' (ошибок ' + formatNumber(notes.error || 0) + ')' +
+    (stats.devices_total == null
+      ? ''
+      : ' · устройств: ' + formatNumber(stats.devices_total));
+}
+
 function renderOverview(overview) {
   $('kpi-devices').textContent = formatNumber(overview.devices.total);
   $('kpi-devices-sub').textContent = 'В сети: ' + formatNumber(overview.devices.online) + ' · не в сети: ' + formatNumber(overview.devices.offline);
@@ -459,6 +603,7 @@ function renderOverview(overview) {
   const last = overview.scans.last;
   $('kpi-last-scan').textContent = last ? formatTime(last.finished_at || last.started_at) : 'Ещё не было';
   $('kpi-last-scan-sub').textContent = last ? ('Всего запусков: ' + formatNumber(overview.scans.total) + ' · онлайн: ' + formatNumber(last.online_count)) : 'Запустите скан или включите auto_scan';
+  renderApiKeysBanner(overview);
 }
 
 function renderDevices() {
@@ -853,9 +998,7 @@ async function exportCompare(format) {
   params.set('a', idA);
   params.set('b', idB);
   params.set('format', format);
-  const headers = { 'Accept': '*/*' };
-  const apiKey = getApiKey();
-  if (apiKey) headers['Authorization'] = 'Bearer ' + apiKey;
+  const headers = Object.assign({ 'Accept': '*/*' }, authHeaders());
   try {
     const response = await fetch('/api/scans/compare/export?' + params.toString(), { cache: 'no-store', headers });
     if (!response.ok) {
@@ -1001,9 +1144,7 @@ async function downloadReport(format) {
   const params = new URLSearchParams();
   params.set('scan_id', scanId);
   params.set('format', format);
-  const headers = { 'Accept': '*/*' };
-  const apiKey = getApiKey();
-  if (apiKey) headers['Authorization'] = 'Bearer ' + apiKey;
+  const headers = Object.assign({ 'Accept': '*/*' }, authHeaders());
   try {
     const response = await fetch('/api/reports/download?' + params.toString(), { cache: 'no-store', headers });
     if (!response.ok) {
@@ -1157,9 +1298,7 @@ async function exportData(kind, format) {
   } else if (kind === 'events') {
     if (state.events.type) params.set('event_type', state.events.type);
   }
-  const headers = { 'Accept': '*/*' };
-  const apiKey = getApiKey();
-  if (apiKey) headers['Authorization'] = 'Bearer ' + apiKey;
+  const headers = Object.assign({ 'Accept': '*/*' }, authHeaders());
   try {
     const response = await fetch('/api/export/' + kind + '?' + params.toString(), { cache: 'no-store', headers });
     if (!response.ok) {
@@ -1677,18 +1816,17 @@ function bindControls() {
       scheduleRefresh();
     });
   }
-  const apiKeyInput = $('api-key-input');
-  if (apiKeyInput) {
-    apiKeyInput.value = getApiKey();
-    // change срабатывает при потере фокуса и по Enter — сохраняем и перезагружаем.
-    apiKeyInput.addEventListener('change', () => {
-      saveApiKey(apiKeyInput.value);
-      loadAll(false);
-    });
-    apiKeyInput.addEventListener('keydown', (event) => {
-      if (event.key === 'Enter') apiKeyInput.blur();
+  // Пункт 4.8: форма входа по API-ключу (серверная сессия) и logout.
+  const loginButton = $('login-btn');
+  if (loginButton) loginButton.addEventListener('click', submitLogin);
+  const loginInput = $('login-key-input');
+  if (loginInput) {
+    loginInput.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') submitLogin();
     });
   }
+  const logoutButton = $('logout-btn');
+  if (logoutButton) logoutButton.addEventListener('click', submitLogout);
   $('device-search').addEventListener('input', onDeviceSearchInput);
   $('device-status').addEventListener('change', () => {
     state.devices.status = $('device-status').value;
@@ -1795,8 +1933,8 @@ function scheduleRefresh() {
 }
 
 function initStaticMode() {
-  const keyInput = $('api-key-input');
-  if (keyInput) keyInput.classList.add('hidden');
+  // Пункт 4.8: в снимке нет ни формы входа, ни индикатора сессии.
+  hideAuthControls();
   const auditTab = document.querySelector('[data-tab="audit"]');
   if (auditTab) auditTab.classList.add('hidden');
   const notifTab = document.querySelector('[data-tab="notifications"]');
@@ -1821,5 +1959,10 @@ function initStaticMode() {
 bindControls();
 if (STATIC_MODE) initStaticMode();
 applyTheme(getStoredTheme() || systemTheme());
-loadAll(false);
+if (STATIC_MODE) {
+  loadAll(false);
+} else {
+  // Пункт 4.8: сначала состояние серверной сессии, затем данные.
+  checkSession().then(() => loadAll(false), () => loadAll(false));
+}
 scheduleRefresh();

@@ -57,6 +57,19 @@ DEFAULT_CONFIG = {
     "reports": {
         "default_excel": "network_report.xlsx",
     },
+    # Резервное копирование базы данных (направление 3, п. 3.3).
+    "backup": {
+        # Периодическое копирование БД в фоне сервера (serve).
+        "enabled": False,
+        # Периодичность копий, часы.
+        "interval_hours": 24,
+        # Сколько последних копий хранить (ротация старых).
+        "keep": 7,
+        # Каталог копий; пусто — <каталог БД>/backups.
+        "dir": "",
+        # Проверять PRAGMA integrity_check до и после копии.
+        "integrity_check": True,
+    },
     "server": {
         "host": "127.0.0.1",
         "port": 8080,
@@ -102,6 +115,10 @@ DEFAULT_CONFIG = {
         "enroll_request_ttl_hours": 24,
         # Срок жизни постоянного токена агента в днях; 0 — бессрочно.
         "agent_token_ttl_days": 0,
+        # Срок жизни серверной сессии дашборда в часах (пункт 4.8):
+        # вход по API-ключу (POST /api/login) создаёт сессию с
+        # httpOnly-cookie; срок продлевается по активности.
+        "session_ttl_hours": 12,
     },
     "retention": {
         "known_retention_days": 90,
@@ -130,10 +147,11 @@ DEFAULT_CONFIG = {
         # Типы событий для уведомления (таблица events); SUBNET_BUSY —
         # заполнение подсети выше free_ips.notify_threshold,
         # CERT_EXPIRING — истекающие TLS-сертификаты (п. 2.3),
-        # SSH_KEY_CHANGED — сменился SSH host-key устройства (п. 2.4).
+        # SSH_KEY_CHANGED — сменился SSH host-key устройства (п. 2.4),
+        # API_KEY_EXPIRING — истекающие API-ключи (п. 4.4).
         "events": ["IP_CONFLICT", "DEVICE_NEW", "DEVICE_OFFLINE",
                    "SUBNET_BUSY", "CERT_EXPIRING",
-                   "SSH_KEY_CHANGED"],
+                   "SSH_KEY_CHANGED", "API_KEY_EXPIRING"],
         # Окно дедупликации событий, часы: повторное то же состояние
         # не создаёт новое событие чаще, чем раз в окно.
         "dedup_window_hours": 24,
@@ -335,6 +353,9 @@ def _apply_env(cfg):
         ),
         "NCHECK_SERVER_AGENT_TOKEN_TTL_DAYS": (
             ("server", "agent_token_ttl_days"), int
+        ),
+        "NCHECK_SERVER_SESSION_TTL_HOURS": (
+            ("server", "session_ttl_hours"), int
         ),
 
         "NCHECK_RETENTION_DAYS": (("retention", "known_retention_days"), int),

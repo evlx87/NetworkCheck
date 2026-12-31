@@ -12,6 +12,7 @@ scheduler``) без дублирования со сканом внутри се
 import logging
 import threading
 
+from ncheck import backup as backup_mod
 from ncheck.server import lease
 
 
@@ -108,3 +109,99 @@ class NetworkScanScheduler(threading.Thread):
             # принять скан без ожидания истечения срока.
             lease.release(self.db_path, self.lease_owner,
                           name=self.lease_name)
+
+
+class BackupScheduler(threading.Thread):
+    """Периодическое резервное копирование базы данных (секция [backup]).
+
+    Копия создаётся модулем ``ncheck/backup.py`` (SQLite backup API,
+    проверка ``PRAGMA integrity_check`` до и после копии, ротация
+    ``keep`` последних копий). При ``db_path`` перед копированием
+    захватывается аренда ``db-backup``: при нескольких процессах
+    сервера над одной базой копия создаётся только одним из них.
+    Ошибки копируются в лог и не роняют поток.
+    """
+
+    LEASE_NAME_BACKUP = "db-backup"
+
+    # Аренда не должна истекать между тиками при малых интервалах.
+    _LEASE_MIN_TTL_SECONDS = 60.0
+
+    def __init__(self, interval_seconds, backup_func=None,
+                 run_immediately=False, name="networkcheck-backup",
+                 db_path=None, lease_owner=None, lease_ttl_seconds=None):
+        if interval_seconds <= 0:
+            raise ValueError("interval_seconds должен быть больше нуля")
+        super().__init__(name=name, daemon=True)
+        self.interval_seconds = float(interval_seconds)
+        self.db_path = db_path
+        if backup_func is None:
+            self.backup_func = lambda: backup_mod.make_backup(db_path=db_path)
+        else:
+            self.backup_func = backup_func
+        self.run_immediately = run_immediately
+        self.lease_owner = lease_owner or lease.default_owner()
+        if lease_ttl_seconds is None:
+            self.lease_ttl_seconds = max(
+                3.0 * self.interval_seconds, self._LEASE_MIN_TTL_SECONDS)
+        else:
+            self.lease_ttl_seconds = float(lease_ttl_seconds)
+        self._stop_event = threading.Event()
+        self._backup_lock = threading.Lock()
+
+    def _acquire_lease(self):
+        """Захватывает/продлевает аренду. True, если db_path не задан."""
+        if self.db_path is None:
+            return True
+        return lease.acquire(
+            self.db_path, self.lease_owner, name=self.LEASE_NAME_BACKUP,
+            ttl_seconds=self.lease_ttl_seconds,
+        )
+
+    def run_once(self):
+        """Одна копия базы. True при успехе, False при ошибке/занятости."""
+        if not self._backup_lock.acquire(blocking=False):
+            logger.warning(
+                "Предыдущее резервное копирование ещё выполняется — пропуск")
+            return False
+        try:
+            if not self._acquire_lease():
+                logger.warning(
+                    "Аренду резервного копирования держит другой процесс — "
+                    "копия пропускается (дубли исключены)")
+                return False
+            logger.info("Резервное копирование базы начато (планировщик %s)",
+                        self.name)
+            try:
+                result = self.backup_func()
+            except Exception:
+                logger.exception(
+                    "Фоновое резервное копирование базы завершилось ошибкой")
+                return False
+            if result is None:
+                logger.warning(
+                    "Резервная копия не создана (см. сообщения выше)")
+            else:
+                logger.info("Резервная копия базы создана: %s", result)
+            return True
+        finally:
+            self._backup_lock.release()
+
+    def run(self):
+        logger.info(
+            "Планировщик резервного копирования запущен: интервал %s с",
+            self.interval_seconds)
+        if self.run_immediately and not self._stop_event.is_set():
+            self.run_once()
+        while not self._stop_event.wait(self.interval_seconds):
+            logger.debug("Планировщик %s: тик резервного копирования",
+                         self.name)
+            self.run_once()
+
+    def stop(self, timeout=5.0):
+        logger.info(
+            "Планировщик резервного копирования останавливается: %s",
+            self.name)
+        self._stop_event.set()
+        if self.is_alive() and threading.current_thread() is not self:
+            self.join(timeout=timeout)

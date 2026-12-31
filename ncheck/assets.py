@@ -68,8 +68,8 @@ def find_device(conn, target):
         logger.debug("Поиск устройства: пустой запрос — пропущен")
         return None
 
-    # Поиск по id
-    if target.isdigit():
+    # Поиск по id: только ASCII-цифры («²» проходит isdigit(), но не int())
+    if target.isascii() and target.isdigit():
         row = conn.execute(
             "SELECT * FROM devices WHERE id = ?",
             (int(target),),

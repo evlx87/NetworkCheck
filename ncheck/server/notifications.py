@@ -3,8 +3,8 @@
 """Доставка уведомлений о сетевых событиях (этап 3.3, риск R24).
 
 Читает таблицу ``events`` (IP_CONFLICT, DEVICE_NEW, DEVICE_OFFLINE,
-DEVICE_ONLINE, SUBNET_BUSY, CERT_EXPIRING) и рассылает новые события
-по настроенным
+DEVICE_ONLINE, SUBNET_BUSY, CERT_EXPIRING, API_KEY_EXPIRING) и
+рассылает новые события по настроенным
 каналам:
 
 • webhook — POST JSON на URL из ``notifications.webhook_url``;
@@ -30,7 +30,7 @@ import urllib.request
 from email.message import EmailMessage
 from urllib.parse import urlparse
 
-from ncheck import db, settings
+from ncheck import db, metrics, settings
 from ncheck.timeutil import now_iso
 
 
@@ -39,7 +39,7 @@ logger = logging.getLogger(__name__)
 # Типы событий, о которых уведомляем по умолчанию.
 DEFAULT_EVENT_TYPES = ("IP_CONFLICT", "DEVICE_NEW", "DEVICE_OFFLINE",
                        "SUBNET_BUSY", "CERT_EXPIRING",
-                       "SSH_KEY_CHANGED")
+                       "SSH_KEY_CHANGED", "API_KEY_EXPIRING")
 
 EVENT_TITLES = {
     "IP_CONFLICT": "Конфликт IP-адреса",
@@ -49,6 +49,7 @@ EVENT_TITLES = {
     "SUBNET_BUSY": "Подсеть заполнена",
     "CERT_EXPIRING": "Истекает TLS-сертификат",
     "SSH_KEY_CHANGED": "Сменился SSH host-key устройства",
+    "API_KEY_EXPIRING": "Истекает API-ключ",
 }
 
 TELEGRAM_API = "https://api.telegram.org"
@@ -169,6 +170,23 @@ def build_message(event):
         f"Время: {event.get('created_at') or '—'}",
     ]
     details = event.get("details") or ""
+    if event_type == "API_KEY_EXPIRING":
+        # Пункт 4.4: в ip-поле события служебный идентификатор ключа
+        # («api-key:<id>») — наружу отдаём только метку и срок, сырого
+        # токена в событии нет.
+        key_info = _api_key_event_details(details)
+        key_name = str(key_info.get("label") or "").strip() or (
+            f"ключ #{key_info.get('key_id', '—')}"
+        )
+        lines.append(f"Ключ: {key_name}")
+        if key_info.get("role"):
+            lines.append(f"Роль: {key_info['role']}")
+        lines.append(f"Действует до: {key_info.get('expires_at') or '—'}")
+        days_left = key_info.get("days_left")
+        lines.append(
+            f"Осталось дней: {days_left if days_left is not None else '—'}"
+        )
+        return title, "\n".join(line for line in lines if line)
     if event_type == "SUBNET_BUSY":
         # В ip-поле события — CIDR подсети; детали — проценты.
         lines.append(f"Подсеть: {event.get('ip') or '—'}")
@@ -181,6 +199,15 @@ def build_message(event):
     if details:
         lines.append(f"Детали: {details}")
     return title, "\n".join(lines)
+
+
+def _api_key_event_details(details):
+    """Детали API_KEY_EXPIRING (JSON) в словарь; фолбэк — пустой словарь."""
+    try:
+        parsed = json.loads(details) if details else {}
+    except (TypeError, ValueError):
+        parsed = {}
+    return parsed if isinstance(parsed, dict) else {}
 
 
 def _subnet_busy_details_text(details):
@@ -369,6 +396,8 @@ def notify_pending_events(db_path=None, cfg=None, limit=200):
                     sender(event, subject, text)
                 except Exception as exc:
                     stats["failed"] += 1
+                    metrics.NOTIFICATION_DELIVERIES.inc(
+                        channel=channel, status="error")
                     logger.warning(
                         "Не удалось доставить событие %s (%s) через %s: %s",
                         event["id"], event["event_type"], channel, exc,
@@ -383,6 +412,8 @@ def notify_pending_events(db_path=None, cfg=None, limit=200):
                     (event["id"], channel, now_iso()),
                 )
                 stats["delivered"] += 1
+                metrics.NOTIFICATION_DELIVERIES.inc(
+                    channel=channel, status="success")
                 logger.info(
                     "Уведомление доставлено: событие %s (%s) -> %s",
                     event["id"], event["event_type"], channel,

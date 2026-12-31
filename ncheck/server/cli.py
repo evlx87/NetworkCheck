@@ -11,7 +11,7 @@ import signal
 import sys
 import threading
 
-from ncheck import __version__
+from ncheck import __version__, audit_chain
 from ncheck import settings
 from ncheck.logging_config import configure_logging
 from ncheck.server import auth, store
@@ -20,7 +20,7 @@ from ncheck.server.app import (
     create_app,
     make_agents_only_app,
 )
-from ncheck.server.scheduler import NetworkScanScheduler
+from ncheck.server.scheduler import BackupScheduler, NetworkScanScheduler
 from ncheck.server.scan_service import (
     report_path_for_subnet,
     run_network_scan,
@@ -107,6 +107,17 @@ def build_parser():
 
     key_revoke = key_sub.add_parser("revoke", help="Отозвать API-ключ")
     key_revoke.add_argument("key_id", type=int, help="Id ключа из key list")
+
+    audit = sub.add_parser(
+        "audit",
+        help="Журнал аудита: проверка целостности хеш-цепочки",
+    )
+    audit_sub = audit.add_subparsers(dest="audit_command", required=True)
+    audit_sub.add_parser(
+        "verify-chain",
+        help="Проверить хеш-цепочку журнала аудита "
+             "(exit code 1 при нарушениях)",
+    )
 
     agent = sub.add_parser(
         "agent", help="Управление агентами: заявки на регистрацию "
@@ -484,6 +495,21 @@ def main(argv=None):
         finally:
             conn.close()
 
+    if args.command == "audit":
+        store.init_server_db()
+        conn = store.get_server_connection()
+        try:
+            ok, problems = audit_chain.verify_chain(conn)
+        finally:
+            conn.close()
+        if ok:
+            print("[+] OK: хеш-цепочка журнала аудита цела")
+            return 0
+        for problem in problems:
+            print(f"[!] запись id={problem['id']}: {problem['reason']}")
+        print(f"[!] Нарушений хеш-цепочки: {len(problems)}")
+        return 1
+
     if args.command == "agent":
         store.init_server_db()
         conn = store.get_server_connection()
@@ -817,6 +843,19 @@ def main(argv=None):
             )
             scheduler.start()
 
+        # Направление 3, п. 3.3: периодическое резервное копирование БД
+        # (секция [backup]); аренда db-backup защищает от дублей между
+        # процессами сервера.
+        backup_scheduler = None
+        if settings.get("backup.enabled"):
+            backup_scheduler = BackupScheduler(
+                interval_seconds=(
+                    float(settings.get("backup.interval_hours")) * 3600.0),
+                run_immediately=False,
+                db_path=settings.get("storage.database"),
+            )
+            backup_scheduler.start()
+
         scheme = "https" if args.cert else "http"
         print(f"[*] NetworkCheck {__version__}")
         if include_dashboard:
@@ -834,6 +873,11 @@ def main(argv=None):
                   f"{settings.get('server.scan_interval_seconds')} с")
         else:
             print("[i] Фоновый сетевой скан отключён")
+        if backup_scheduler is not None:
+            print("[*] Резервное копирование БД каждые "
+                  f"{settings.get('backup.interval_hours')} ч "
+                  "(хранится копий: "
+                  f"{settings.get('backup.keep')})")
         ssl_context = (args.cert, args.key) if args.cert else None
         scan_state = (
             f"каждые {settings.get('server.scan_interval_seconds')} с"
@@ -903,6 +947,9 @@ def main(argv=None):
         if scheduler is not None:
             scheduler.stop()
             logger.info("Фоновый планировщик остановлен")
+        if backup_scheduler is not None:
+            backup_scheduler.stop()
+            logger.info("Планировщик резервного копирования остановлен")
         return 0
 
     parser.print_help()

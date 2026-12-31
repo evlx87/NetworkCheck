@@ -14,11 +14,16 @@ from urllib.parse import urlparse
 
 from flask import Flask, Response, g, jsonify, request, send_file
 
-from ncheck import __version__, db, freeips, reports
+from ncheck import __version__, db, freeips, metrics, reports
 from ncheck.agent_schema import ReportValidationError
 from ncheck import settings
 from ncheck.server import auth, notifications, store
 from ncheck.server.ratelimit import SlidingWindowLimiter
+from ncheck.server.session import (
+    SESSION_COOKIE_NAME,
+    LoginFailureGuard,
+    SessionStore,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -31,7 +36,15 @@ _SLOW_REQUEST_SECONDS = 1.0
 # остаётся публичной оболочкой — данные она берёт из защищённых /api/*.
 # Пути агентов (/api/v1/agents/*) аутентифицируются собственными
 # токенами агентов (enroll/report), ключи RBAC к ним не относятся.
-PUBLIC_API_PATHS = frozenset({"/api/health"})
+# Пункт 4.8: /api/login аутентифицируется сам (API-ключ в теле
+# запроса), /api/session и /api/logout идемпотентны и без ключа
+# (отвечают «не аутентифицирован», а не 401).
+PUBLIC_API_PATHS = frozenset({
+    "/api/health",
+    "/api/login",
+    "/api/logout",
+    "/api/session",
+})
 AGENT_API_PREFIX = "/api/v1/agents/"
 
 # Минимальная роль для префиксов путей (иначе — viewer). Экспорт,
@@ -99,14 +112,17 @@ def create_app(db_path=None, stale_after_seconds=None,
                api_rate_limit_per_minute=None, enroll_attempts=None,
                enroll_window_minutes=None, agent_token_ttl_days=None,
                enroll_request_ttl_hours=None, include_dashboard=None,
-               agent_report_interval_seconds=None):
+               agent_report_interval_seconds=None,
+               session_ttl_hours=None):
     """Создаёт приложение. Для тестов можно передать временный путь БД.
 
     ``auth_required`` — обязательна ли аутентификация /api/* ключами RBAC
     (этап 4.1). None — брать из конфигурации ``server.auth_required``.
-    Параметры rate-limit, ``agent_token_ttl_days`` (этап 4.2) и
-    ``enroll_request_ttl_hours`` (срок жизни заявки на регистрацию)
-    аналогично берутся из конфигурации ``server.*`` при None.
+    Параметры rate-limit, ``agent_token_ttl_days`` (этап 4.2),
+    ``enroll_request_ttl_hours`` (срок жизни заявки на регистрацию) и
+    ``session_ttl_hours`` (срок жизни серверной сессии дашборда,
+    пункт 4.8) аналогично берутся из конфигурации ``server.*`` при
+    None.
     ``include_dashboard``
     — отдавать ли веб-дашборд («/»); при None берётся из
     ``server.dashboard_enabled`` (False — режим «только API»).
@@ -137,6 +153,8 @@ def create_app(db_path=None, stale_after_seconds=None,
         agent_report_interval_seconds = settings.get(
             "server.agent_report_interval_seconds"
         )
+    if session_ttl_hours is None:
+        session_ttl_hours = settings.get("server.session_ttl_hours")
     if include_dashboard is None:
         include_dashboard = bool(settings.get("server.dashboard_enabled"))
     if not include_dashboard:
@@ -162,6 +180,18 @@ def create_app(db_path=None, stale_after_seconds=None,
             auth.prune_audit(_conn, retention_days)
         finally:
             _conn.close()
+
+    # Предупреждение об истечении API-ключей (пункт 4.4): при старте
+    # сервера фиксируем события API_KEY_EXPIRING для ключей с TTL в
+    # пределах API_KEY_EXPIRY_WARN_DAYS и доставляем накопившиеся
+    # уведомления. Ошибка не мешает старту приложения.
+    try:
+        auth.record_expiring_api_key_events(db_path=store_path)
+        notifications.notify_pending_events(store_path)
+    except Exception:
+        logger.exception(
+            "Не удалось проверить срок действия API-ключей при старте"
+        )
     dashboard_file = Path(dashboard_path or _DASHBOARD_FILE)
 
     # Rate limiting (этап 4.2): внутрипроцессный, на IP клиента.
@@ -176,6 +206,13 @@ def create_app(db_path=None, stale_after_seconds=None,
         if rate_limit_enabled else None
     )
 
+    # Серверные сессии дашборда (пункт 4.8): внутрипроцессное
+    # хранилище (TTL продлевается по активности) и счётчик неудачных
+    # входов /api/login (brute-force защита по IP).
+    sessions = SessionStore(ttl_hours=session_ttl_hours)
+    login_guard = LoginFailureGuard()
+    app.extensions["ncheck_sessions"] = sessions
+
     def _rate_limited(retry_after):
         """429 с заголовком Retry-After (секунды до освобождения окна)."""
         response = jsonify({
@@ -185,6 +222,32 @@ def create_app(db_path=None, stale_after_seconds=None,
         })
         response.headers["Retry-After"] = str(int(retry_after))
         return response, 429
+
+    def _set_session_cookie(response, session_id, max_age):
+        """Cookie-сессии: httpOnly, SameSite=Lax, Secure при TLS (п. 4.8)."""
+        response.set_cookie(
+            SESSION_COOKIE_NAME,
+            session_id,
+            max_age=max_age,
+            httponly=True,
+            samesite="Lax",
+            secure=request.is_secure,
+            path="/",
+        )
+        return response
+
+    def _clear_session_cookie(response):
+        """Гасит cookie-сессию (logout): пустое значение, max_age=0."""
+        response.set_cookie(
+            SESSION_COOKIE_NAME,
+            "",
+            max_age=0,
+            httponly=True,
+            samesite="Lax",
+            secure=request.is_secure,
+            path="/",
+        )
+        return response
 
     def connect():
         return store.get_server_connection(store_path)
@@ -341,6 +404,23 @@ def create_app(db_path=None, stale_after_seconds=None,
         conn = connect()
         try:
             key_row = auth.authenticate_api_key(conn, token)
+            if key_row is None:
+                # Пункт 4.8: cookie-сессия дашборда — дополнительный
+                # канал аутентификации (заголовочный ключ продолжает
+                # работать: обратная совместимость для API-клиентов и
+                # скриптов). Сессия хранит только id ключа: отзыв или
+                # истечение ключа в БД немедленно делает сессию
+                # недействительной.
+                session_row = sessions.get(
+                    request.cookies.get(SESSION_COOKIE_NAME, "")
+                )
+                if session_row is not None:
+                    key_row = auth.key_row_active(
+                        conn, session_row["key_id"]
+                    )
+                    if key_row is not None:
+                        g.session = session_row
+                        sessions.touch(session_row)
         finally:
             conn.close()
         if key_row is None:
@@ -410,6 +490,143 @@ def create_app(db_path=None, stale_after_seconds=None,
             "version": __version__,
             "time": store.iso_utc(store.utc_now()),
         })
+
+    @app.post("/api/login")
+    def login():
+        """Вход по API-ключу: создаёт серверную сессию (пункт 4.8).
+
+        Тело: ``{"api_key": "nk_..."}``. При успехе — httpOnly-cookie
+        сессия и состояние роли/метки; при ошибке — 401. Неудачи
+        учитываются счётчиком по IP (LoginFailureGuard): после
+        ``LOGIN_MAX_FAILURES`` неудач за окно — 429 с Retry-After.
+        Сырой ключ в сессию не сохраняется.
+        """
+        ip = request.remote_addr or ""
+        retry_after = login_guard.blocked(ip)
+        if retry_after:
+            logger.warning(
+                "Превышен лимит неудачных входов /api/login с IP %s: "
+                "повтор через ~%s с", ip, retry_after,
+            )
+            return _rate_limited(retry_after)
+        data = request.get_json(silent=True)
+        raw_key = str((data or {}).get("api_key") or "")
+        conn = connect()
+        try:
+            key_row = auth.authenticate_api_key(conn, raw_key)
+        finally:
+            conn.close()
+        if key_row is None:
+            login_guard.register_failure(ip)
+            _audit(actor=(raw_key[:16] or "?"), action="login_failed",
+                   details="POST /api/login", ip=ip)
+            logger.warning(
+                "Неудачный вход: POST /api/login с IP %s — ключ "
+                "отсутствует, неизвестен или недействителен", ip,
+            )
+            return _error("Неверный API-ключ", 401)
+        login_guard.reset(ip)
+        session_row = sessions.create(key_row, ip=ip)
+        _audit(actor=key_row["label"] or key_row["role"], action="login",
+               details=f"role={key_row['role']}", ip=ip)
+        response = jsonify({
+            "ok": True,
+            "authenticated": True,
+            "role": key_row["role"],
+            "label": key_row["label"] or "",
+            "expires_at": session_row["expires_at"],
+            "auth_required": bool(auth_required),
+        })
+        return _set_session_cookie(
+            response, session_row["id"], sessions.ttl_seconds
+        )
+
+    @app.post("/api/logout")
+    def logout():
+        """Завершение серверной сессии (пункт 4.8). Идемпотентно: без
+        сессии просто гасит cookie и отвечает ``authenticated: false``.
+        """
+        session_id = request.cookies.get(SESSION_COOKIE_NAME, "")
+        session_row = sessions.get(session_id)
+        if session_row is not None:
+            _audit(actor=session_row["label"] or session_row["role"],
+                   action="logout",
+                   details=f"key_id={session_row['key_id']}",
+                   ip=request.remote_addr or "")
+        sessions.destroy(session_id)
+        response = jsonify({"ok": True, "authenticated": False})
+        return _clear_session_cookie(response)
+
+    @app.get("/api/session")
+    def session_state():
+        """Состояние текущей сессии для дашборда (пункт 4.8).
+
+        Публичный эндпоинт: без валидной сессии отвечает
+        ``authenticated: false`` (не 401), чтобы дашборд мог отрисовать
+        форму входа. При ``auth_required = false`` — ``auth_required:
+        false`` (вход не нужен).
+        """
+        session_row = sessions.get(
+            request.cookies.get(SESSION_COOKIE_NAME, "")
+        )
+        if session_row is not None:
+            conn = connect()
+            try:
+                key_row = auth.key_row_active(conn, session_row["key_id"])
+            finally:
+                conn.close()
+            if key_row is not None:
+                sessions.touch(session_row)
+                return jsonify({
+                    "ok": True,
+                    "authenticated": True,
+                    "role": key_row["role"],
+                    "label": key_row["label"] or "",
+                    "expires_at": session_row["expires_at"],
+                    "auth_required": bool(auth_required),
+                })
+        return jsonify({
+            "ok": True,
+            "authenticated": False,
+            "role": "",
+            "label": "",
+            "expires_at": None,
+            "auth_required": bool(auth_required),
+        })
+    @app.get("/metrics")
+    def prometheus_metrics():
+        """Публичные агрегированные метрики Prometheus (направление 3, п. 3.2).
+
+        Эндпоинт намеренно публичный (как ``/api/health``): Prometheus
+        скрапит его без API-ключа. Метрики — только агрегированные
+        счётчики (числа сканов/ошибок/доставок, аптайм, число устройств):
+        ни IP, ни имён хостов, ни ключей в них нет. Формат — text
+        exposition 0.0.4 (см. ``ncheck/metrics.py``); решение по
+        аутентификации задокументировано в ``docs/api.md``.
+        """
+        conn = connect()
+        try:
+            metrics.DEVICES_TOTAL.set(store.count_devices(conn))
+        except Exception:
+            logger.debug("Не удалось прочитать число устройств для /metrics",
+                         exc_info=True)
+        finally:
+            conn.close()
+        return Response(metrics.render(), mimetype=metrics.CONTENT_TYPE)
+
+    @app.get("/api/health-stats")
+    def health_stats():
+        """JSON-сводка метрик для виджета «Здоровье сервера» (п. 3.2).
+
+        Читается дашбордом наряду с ``/api/overview``; требует
+        аутентификацию как обычный ``/api/*`` (достаточно роли viewer).
+        """
+        conn = connect()
+        try:
+            devices_total = store.count_devices(conn)
+        finally:
+            conn.close()
+        return jsonify(metrics.snapshot(devices_total=devices_total))
 
     @app.get("/api/overview")
     def overview():
@@ -657,6 +874,32 @@ def create_app(db_path=None, stale_after_seconds=None,
                 field=request.args.get("field") or None,
                 limit=limit,
                 offset=offset,
+            )
+            return jsonify({"items": items, "total": total,
+                            "limit": limit, "offset": offset})
+        finally:
+            conn.close()
+
+    @app.get("/api/dedup-suggestions")
+    def dedup_suggestions():
+        """Предложения дедупликации (план развития, п. 2.8).
+
+        Группы записей реестра, которые «возможно, одно устройство»:
+        общий hostname, пересечение открытых портов, совпадение SSH
+        host key. DHCP учтён: IP сигналом не является. Пагинация в
+        общем контракте ``{items,total,limit,offset}``.
+        """
+        conn = connect()
+        try:
+            try:
+                limit, offset = store.clamp_page_limit(
+                    request.args.get("limit") or store.DEFAULT_PAGE_LIMIT,
+                    request.args.get("offset") or 0,
+                )
+            except ValueError as exc:
+                return _error(str(exc), 400)
+            items, total = store.query_dedup_suggestions(
+                conn, limit=limit, offset=offset
             )
             return jsonify({"items": items, "total": total,
                             "limit": limit, "offset": offset})

@@ -215,8 +215,10 @@ API отвечает 401, с недостаточной ролью — 403. Не
 аудита; срок хранения — `server.audit_retention_days` (по умолчанию
 90 дней, 0 — не удалять).
 
-В веб-дашборде ключ указывается в поле сверху (хранится в
-localStorage браузера этого компьютера). Токены агентов (`agnt_`, выдаются
+В веб-дашборде ключ вводится в форме входа сверху: сервер создаёт
+серверную сессию (httpOnly-cookie `ncheck_session`, TTL —
+`server.session_ttl_hours`), ключ в браузере не хранится (п. 4.8).
+Токены агентов (`agnt_`, выдаются
 при одобрении заявки регистрации) — отдельный контур отчётов,
 к ключам RBAC не относятся.
 
@@ -515,6 +517,27 @@ database = "ncheck.db"
 # Отчёт Excel по умолчанию
 default_excel = "network_report.xlsx"
 
+[backup]
+# Периодическое резервное копирование базы данных
+# (направление 3, п. 3.3): копия через SQLite backup API в
+# каталог backup.dir с проверкой PRAGMA integrity_check до и
+# после копии и ротацией (хранится keep последних копий).
+# Запускается вместе с сервером (serve); ручной запуск —
+# ncheck db backup (пригодится и для cron).
+enabled = false
+# Периодичность резервных копий, часы.
+interval_hours = 24
+# Сколько последних копий хранить; старые при ротации
+# удаляются (сортировка по времени в имени файла).
+keep = 7
+# Каталог резервных копий; пусто — каталог backups рядом с
+# файлом базы (storage.database).
+dir = ""
+# Проверка PRAGMA integrity_check перед копированием и после
+# создания копии: при проблеме исходной базы копия не
+# создаётся, неудачная копия удаляется.
+integrity_check = true
+
 [server]
 # Адрес и порт встроенного HTTP-сервера.
 # 127.0.0.1 — только локально; 0.0.0.0 — принимать агентов из сети.
@@ -557,9 +580,10 @@ dashboard_enabled = true
 report_history_limit = 100
 # Требовать ли API-ключ (RBAC) для чтения /api/* (этап 4.1).
 # Ключи выпускаются командой ncheck-server key create; дашборд
-# спрашивает ключ в поле сверху (хранит в localStorage браузера).
-# Токены агентов (/api/v1/agents/*) — отдельный контур, к ним не
-# относится. false — открытая модель, только для доверенной сети.
+# спрашивает ключ в форме входа (п. 4.8: серверная сессия,
+# ключ в браузере не хранится). Токены агентов
+# (/api/v1/agents/*) — отдельный контур, к ним не относится.
+# false — открытая модель, только для доверенной сети.
 auth_required = true
 # Срок хранения журнала аудита в днях: неудачные аутентификации,
 # выпуск/отзыв ключей, экспорты данных. 0 — записи не удалять.
@@ -574,6 +598,10 @@ enroll_request_ttl_hours = 24
 # Срок жизни постоянного токена агента в днях; 0 — бессрочно (этап 4.2).
 # Ротация и отзыв: ncheck-server agent rotate/revoke.
 agent_token_ttl_days = 0
+# Срок жизни серверной сессии дашборда в часах (пункт 4.8):
+# вход по API-ключу (POST /api/login) создаёт сессию с
+# httpOnly-cookie; срок продлевается по активности.
+session_ttl_hours = 12
 
 [retention]
 # Сколько дней хранить запись об устройстве, если оно не появлялось
@@ -609,7 +637,7 @@ enabled = true
 # Типы событий, о которых уведомляем; SUBNET_BUSY —
 # заполнение подсети выше free_ips.notify_threshold,
 # CERT_EXPIRING — истекающие TLS-сертификаты.
-events = ["IP_CONFLICT", "DEVICE_NEW", "DEVICE_OFFLINE", "SUBNET_BUSY", "CERT_EXPIRING", "SSH_KEY_CHANGED"]
+events = ["IP_CONFLICT", "DEVICE_NEW", "DEVICE_OFFLINE", "SUBNET_BUSY", "CERT_EXPIRING", "SSH_KEY_CHANGED", "API_KEY_EXPIRING"]
 # Окно дедупликации событий, часы: повторное то же состояние не создаёт
 # новое событие чаще, чем раз в окно.
 dedup_window_hours = 24
@@ -770,7 +798,17 @@ Excel — основной отчёт, создаётся всегда при о
 .venv/bin/ncheck db upgrade
 .venv/bin/ncheck db migrate --known-file known_devices.json
 .venv/bin/ncheck db fix-time
+.venv/bin/ncheck db backup            # резервная копия БД
+.venv/bin/ncheck db backup --list     # список копий
 ```
+
+`db backup` создаёт копию базы через SQLite backup API в каталог
+`backups` рядом с файлом БД (настраивается секцией `[backup]`:
+`backup.dir`, `backup.keep` — сколько последних копий хранить,
+`backup.integrity_check` — проверка `PRAGMA integrity_check` до и
+после копии). Те же копии автоматически создаёт сервер при
+`backup.enabled = true` и `backup.interval_hours` (см. `config.toml.example`);
+команду удобно использовать и из cron.
 
 `db migrate` переносит устройства из JSON-реестра в SQLite и создаёт для них пустые карточки активов. При инициализации базы (`db init` и первый скан) из legacy-файлов автоматически переносятся и история сканов, и реестр, если таблицы пусты.
 
@@ -922,8 +960,9 @@ docker compose exec ncheck-server ncheck-server key create --role admin
 ### Релизы
 
 Workflow `.github/workflows/release.yml` по тегу `v*`: тесты, сборка
-wheel + sdist, smoke-установка wheel в чистый venv и GitHub Release
-с артефактами. Текущий релиз — `v2.2.1`.
+wheel + sdist, smoke-установка wheel в чистый venv, генерация SBOM
+(CycloneDX JSON) и GitHub Release с артефактами (включая
+`ncheck-<версия>-sbom.cdx.json`). Текущий релиз — `v2.2.1`.
 
 ## Разработка и тесты
 

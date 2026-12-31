@@ -16,7 +16,7 @@ import shutil
 import time
 from datetime import timedelta
 
-from ncheck import __version__, db
+from ncheck import __version__, audit_chain, db, dedup
 from ncheck.completeness import (
     completeness_from_row,
     device_completeness,
@@ -202,6 +202,17 @@ ALTER TABLE agents ADD COLUMN update_detail TEXT NOT NULL DEFAULT '';
 ALTER TABLE agents ADD COLUMN update_reported_at TEXT;
 """
 
+# Пункт 4.1 «Hash-chain журнал аудита»: хеш-цепочка записей audit_log.
+# Каждая запись хранит prev_hash (хеш предыдущей записи; у первой —
+# genesis-константа) и hash (SHA256 канонического представления записи
+# — порядок полей задокументирован в ncheck/audit_chain.py). Колонки
+# nullable: старые записи дозаполняются бэкфиллом
+# (audit_chain.backfill_audit_chain) сразу после применения миграций.
+AUDIT_CHAIN_SCHEMA = """
+ALTER TABLE audit_log ADD COLUMN prev_hash TEXT;
+ALTER TABLE audit_log ADD COLUMN hash TEXT;
+"""
+
 SERVER_MIGRATIONS = (
     (1, SERVER_SCHEMA),
     (2, auth.AUTH_SCHEMA),
@@ -211,6 +222,7 @@ SERVER_MIGRATIONS = (
     (6, ENROLL_REQUEST_SCHEMA),
     (7, AGENT_SETTINGS_SCHEMA),
     (8, AGENT_BUILDS_SCHEMA),
+    (9, AUDIT_CHAIN_SCHEMA),
 )
 
 # Актуальная версия серверной схемы.
@@ -282,6 +294,10 @@ def migrate_server_schema(conn, db_path=None, backup=True):
     pending = pending_server_migrations(conn)
 
     if not pending:
+        # Бэкфилл хеш-цепочки идемпотентен и дёшев: подстраховка для
+        # баз, где колонки уже есть, а записи не заполнены (например,
+        # вставка в обход record_audit).
+        audit_chain.backfill_audit_chain(conn)
         conn.commit()
         return []
 
@@ -313,6 +329,10 @@ def migrate_server_schema(conn, db_path=None, backup=True):
             raise
         applied.append(version)
 
+    # Миграция v9 добавляет колонки хеш-цепочки журнала аудита:
+    # дозаполняем хеши старых записей (для новых баз — no-op).
+    audit_chain.backfill_audit_chain(conn)
+    conn.commit()
     return applied
 
 
@@ -325,13 +345,97 @@ def _token_hash(token):
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
+# Пункт 4.5 плана развития: безопасные права на файлы БД.
+# Платформенная ветка — через flag модуля: глобальный os.name патчить
+# нельзя (pathlib выбирает класс пути по нему, и monkeypatch os.name
+# ломает pathlib/machinery pytest во всём процессе). В тестах flag
+# подменяется точечно: monkeypatch.setattr(store, "_IS_POSIX", ...).
+_IS_POSIX = os.name != "nt"
+_DB_FILE_MODE = 0o600   # файл БД — чтение/запись только владельцем
+_DB_DIR_MODE = 0o700    # каталог БД — доступ только владельцу
+
+
+def _db_file_targets(path):
+    """Файл БД и существующие спутники WAL-режима (-wal/-shm)."""
+    targets = [path]
+    for suffix in ("-wal", "-shm"):
+        sidecar = path.with_name(path.name + suffix)
+        if sidecar.exists():
+            targets.append(sidecar)
+    return targets
+
+
+def _chmod_db_file_best_effort(path):
+    """Выставляет 0600 на один файл БД; ошибка — только предупреждение."""
+    try:
+        mode = path.stat().st_mode & 0o777
+        if mode & 0o077:
+            logger.warning(
+                "Чрезмерно широкие права на файл БД %s: %04o \u2192 %04o",
+                path, mode, _DB_FILE_MODE,
+            )
+        if mode != _DB_FILE_MODE:
+            os.chmod(path, _DB_FILE_MODE)
+    except OSError as exc:
+        logger.warning(
+            "Не удалось выставить права на файл БД %s: %s", path, exc)
+
+
+def ensure_db_file_permissions(db_path=None):
+    """Безопасные права на файл БД при старте сервера (пункт 4.5).
+
+    POSIX (os.name != "nt"): 0600 на файл ncheck.db и его WAL-спутники
+    (-wal/-shm); при чрезмерно широких правах (биты группы/остальных)
+    логируется предупреждение. Отсутствие файла или ошибка chmod не
+    фатальны — только предупреждение в журнал, без исключения.
+
+    Windows: POSIX-права не выставляются автоматически — логируется
+    информационное сообщение с рекомендацией ограничить доступ ACL.
+
+    Возвращает True, если файл найден и права обрабатывались.
+    """
+    path = db.get_db_path(db_path)
+    if not _IS_POSIX:
+        logger.info(
+            "Права файла БД на Windows не выставляются автоматически: "
+            "ограничьте доступ к %s (ACL только для текущего "
+            "пользователя).", path,
+        )
+        return False
+    if not path.exists():
+        return False
+    for target in _db_file_targets(path):
+        _chmod_db_file_best_effort(target)
+    return True
+
+
+def _chmod_db_dir_best_effort(directory):
+    """0700 на каталог БД, только если он создан этим запуском."""
+    if not _IS_POSIX:
+        return
+    try:
+        os.chmod(directory, _DB_DIR_MODE)
+        logger.debug(
+            "Права каталога БД %s: %04o", directory, _DB_DIR_MODE)
+    except OSError as exc:
+        logger.warning(
+            "Не удалось выставить права на каталог БД %s: %s",
+            directory, exc)
+
+
 def init_server_db(db_path=None):
     """Создаёт базовую схему и обновляет серверные таблицы.
 
     Сначала применяются клиентские миграции (PRAGMA user_version),
     затем серверные (schema_meta). Возвращает словарь с применёнными
     версиями: {"client": [...], "server": [...]}.
+
+    После инициализации выставляет безопасные права на файлы БД
+    (пункт 4.5): 0600 на файл (POSIX), 0700 на каталог, если он
+    создан этим запуском.
     """
+    path = db.get_db_path(db_path)
+    dir_created = not path.parent.exists()
     client_applied = db.init_db(db_path)
     conn = db.get_connection(db_path)
     try:
@@ -340,6 +444,9 @@ def init_server_db(db_path=None):
         conn.commit()
     finally:
         conn.close()
+    ensure_db_file_permissions(db_path)
+    if dir_created:
+        _chmod_db_dir_best_effort(path.parent)
     logger.info(
         "Серверная схема готова: клиентские миграции %s, серверные %s",
         client_applied or "без изменений",
@@ -1717,6 +1824,85 @@ def query_devices(conn, status=None, q=None, sort=None,
     return items, int(total)
 
 
+# --- Предложения дедупликации (план развития, п. 2.8) ---
+
+def dedup_registry_records(conn):
+    """Записи реестра для предложений дедупликации (план, п. 2.8).
+
+    Для каждого устройства собирает hostname, все наблюдавшиеся MAC
+    (primary + mac_addresses), текущий IP, открытые порты
+    (device_ports) и отпечатки SSH host keys (device_ssh_keys).
+    Формат записей — вход для ``dedup.find_dedup_suggestions``.
+    """
+    rows = conn.execute(
+        "SELECT d.id, d.hostname, d.primary_mac AS mac,"
+        " d.current_ip AS ip, d.status"
+        " FROM devices d ORDER BY d.id"
+    ).fetchall()
+    devices = []
+    for row in rows:
+        device = dict(row)
+        device["macs"] = [device.pop("mac")] if device.get("mac") else []
+        device["ports"] = []
+        device["ssh_keys"] = []
+        devices.append(device)
+    if not devices:
+        return devices
+
+    mac_rows = conn.execute(
+        "SELECT device_id, mac FROM mac_addresses ORDER BY device_id, id"
+    ).fetchall()
+    extra_macs = {}
+    for row in mac_rows:
+        extra_macs.setdefault(row["device_id"], []).append(row["mac"])
+
+    ports_rows = conn.execute(
+        "SELECT device_id, open_ports FROM device_ports"
+    ).fetchall()
+    ports_map = {
+        row["device_id"]: _parse_open_ports(row["open_ports"])
+        for row in ports_rows
+    }
+
+    key_rows = conn.execute(
+        "SELECT device_id, fingerprint FROM device_ssh_keys"
+        " WHERE fingerprint != '' ORDER BY device_id, port"
+    ).fetchall()
+    keys_map = {}
+    for row in key_rows:
+        keys_map.setdefault(row["device_id"], []).append(row["fingerprint"])
+
+    for device in devices:
+        # primary_mac дублируется в mac_addresses: убираем повторы,
+        # сохраняя исходный порядок (первый MAC — primary).
+        macs, seen = [], set()
+        for value in device["macs"] + extra_macs.get(device["id"], []):
+            key = str(value or "").strip().upper()
+            if key and key not in seen:
+                seen.add(key)
+                macs.append(value)
+        device["macs"] = macs
+        device["ports"] = sorted(_port_numbers(
+            {"open_ports": ports_map.get(device["id"], [])}
+        ))
+        device["ssh_keys"] = keys_map.get(device["id"], [])
+    return devices
+
+
+def query_dedup_suggestions(conn, limit=None, offset=0):
+    """Предложения дедупликации с пагинацией (план, п. 2.8).
+
+    Возвращает (items, total): items — запрошенная страница предложений
+    (отсортированы по уверенности: high раньше medium), total — полное
+    число предложений. ``limit=None`` — все предложения без пагинации.
+    Число записей реестра невелико, поэтому сравнение пар и пагинация
+    выполняются в Python (``dedup.find_dedup_suggestions``).
+    """
+    suggestions = dedup.find_dedup_suggestions(dedup_registry_records(conn))
+    total = len(suggestions)
+    if limit is None:
+        return suggestions[offset:], total
+    return suggestions[offset:offset + limit], total
 def enrichment_gaps(conn, status=None):
     """Отчёт «пробелы обогащения» по сети (пункт 2.7).
 
@@ -1818,7 +2004,8 @@ def _ip_sort_key(ip):
     """Ключ сортировки: IPv4 по октетам, остальное — лексикой в конец."""
     text = str(ip or "")
     parts = text.split(".")
-    if len(parts) == 4 and all(part.isdigit() for part in parts):
+    if len(parts) == 4 and all(part.isascii() and part.isdigit()
+                               for part in parts):
         return (0, tuple(int(part) for part in parts), "")
     return (1, text)
 
@@ -2018,6 +2205,20 @@ def query_events(conn, event_type=None, limit=DEFAULT_PAGE_LIMIT, offset=0,
     return items, int(total)
 
 
+def count_devices(conn):
+    """Всего устройств в базе (метрика ``ncheck_devices_total``, п. 3.2).
+
+    При недоступной таблице (старая БД без миграций) возвращает 0 —
+    счётчик метрик не должен ронять ``/metrics``.
+    """
+    try:
+        return int(conn.execute("SELECT COUNT(*) FROM devices").fetchone()[0])
+    except Exception:
+        logger.debug("Таблица devices недоступна для счётчика метрик",
+                     exc_info=True)
+        return 0
+
+
 def build_overview(conn, stale_after_seconds=900, now=None):
     """Сводка для KPI-карточек дашборда."""
     now_dt = parse_time(now) if now is not None else utc_now()
@@ -2041,6 +2242,11 @@ def build_overview(conn, stale_after_seconds=900, now=None):
     ).fetchone()
     last_scan = dict(last_scan_row) if last_scan_row else None
 
+    # Предупреждение об истечении API-ключей (пункт 4.4): число активных
+    # ключей с TTL, истекающих в ближайшие API_KEY_EXPIRY_WARN_DAYS дней
+    # (баннер дашборда).
+    expiring_keys = auth.list_expiring_api_keys(conn, now=now_dt)
+
     return {
         "time": iso_utc(now_dt),
         "version": __version__,
@@ -2054,6 +2260,10 @@ def build_overview(conn, stale_after_seconds=900, now=None):
         "scans": {
             "total": scan_total,
             "last": last_scan,
+        },
+        "api_keys": {
+            "expiring_soon": len(expiring_keys),
+            "warn_days": auth.API_KEY_EXPIRY_WARN_DAYS,
         },
     }
 
