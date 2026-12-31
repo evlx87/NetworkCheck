@@ -68,6 +68,21 @@
   при нескольких процессах); команда `ncheck db backup` (ручной запуск
   и `--list`/`--keep`/`--dir`, подходит для cron); тесты
   `tests/test_backup.py`.
+- **Метрики Prometheus и виджет «Здоровье сервера» (направление 3,
+  п. 3.2)**: модуль `ncheck/metrics.py` — потокобезопасные
+  счётчики/гистограммы в памяти, рендер формата Prometheus text
+  exposition 0.0.4 вручную (без внешних зависимостей); публичный
+  эндпоинт `GET /metrics` (решение по аутентификации задокументировано
+  в `docs/api.md` и `docs/deployment.md`: метрики — агрегированные
+  счётчики без IP, имён хостов и ключей); инструментированы длительность
+  и результаты сканов (`ncheck_scan_duration_seconds`,
+  `ncheck_scans_total`), ошибки обогащения
+  (`ncheck_enrichment_errors_total`), доставки уведомлений
+  (`ncheck_notification_delivery_total`), события аренды планировщика
+  (`ncheck_agent_lease_events_total`), аптайм (`ncheck_uptime_seconds`)
+  и число устройств (`ncheck_devices_total`); `GET /api/health-stats`
+  (ключ, viewer) — JSON-сводка для KPI-виджета «Здоровье сервера» на
+  дашборде. Покрытие: `tests/test_metrics.py`.
 - **Индикатор полноты карточки устройств (направление 2, п. 2.7)**:
   модуль `ncheck/completeness.py` — 12 полей карточки с источником
   заполнения (сканер/агент/вручную); `completeness` (X из 12, пробелы

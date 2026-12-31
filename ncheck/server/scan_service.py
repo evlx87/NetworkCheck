@@ -3,9 +3,10 @@
 """Фоновый сетевой скан, сохраняющий результат в общую базу и историю."""
 
 import logging
+import time
 from pathlib import Path
 
-from ncheck import settings
+from ncheck import metrics, settings
 from ncheck.db import (
     load_known_devices_from_db,
     load_previous_snapshot_from_db,
@@ -22,6 +23,51 @@ logger = logging.getLogger(__name__)
 
 
 def run_network_scan(
+    subnet=None,
+    db_path=None,
+    known_file=None,
+    history_file=None,
+    enrich_mode=None,
+    passive_timeout=None,
+    interface=None,
+    enable_ports=False,
+    ports_range=None,
+    nmap_args=None,
+    report_path=None,
+):
+    """Выполняет полный скан и измеряет его метриками (пункт 3.2).
+
+    Длительность и результат (успех/ошибка) записываются в
+    ``ncheck_scan_duration_seconds`` / ``ncheck_scans_total``;
+    исключения пробрасываются вызывающему коду как прежде.
+    """
+    started = time.monotonic()
+    try:
+        snapshot = _run_network_scan(
+            subnet=subnet,
+            db_path=db_path,
+            known_file=known_file,
+            history_file=history_file,
+            enrich_mode=enrich_mode,
+            passive_timeout=passive_timeout,
+            interface=interface,
+            enable_ports=enable_ports,
+            ports_range=ports_range,
+            nmap_args=nmap_args,
+            report_path=report_path,
+        )
+    except BaseException:
+        metrics.SCAN_DURATION.observe(
+            time.monotonic() - started, result="error")
+        metrics.SCANS_TOTAL.inc(result="error")
+        raise
+    metrics.SCAN_DURATION.observe(
+        time.monotonic() - started, result="success")
+    metrics.SCANS_TOTAL.inc(result="success")
+    return snapshot
+
+
+def _run_network_scan(
     subnet=None,
     db_path=None,
     known_file=None,

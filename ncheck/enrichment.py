@@ -38,7 +38,7 @@ import ssl
 import subprocess
 import threading
 
-from ncheck import settings
+from ncheck import metrics, settings
 from ncheck.utils import _safe_attr, is_wsl
 
 logger = logging.getLogger(__name__)
@@ -205,6 +205,9 @@ def _apply_oui_fallback(profile, macs):
         else:
             logger.debug("OUI %s: производитель не найден", macs[0])
     except Exception as e:
+        # Пункт 3.2: сбой OUI-lookup — ошибка обогащения в метриках.
+        # (Отказ reverse DNS обычен и ошибкой не считается.)
+        metrics.ENRICHMENT_ERRORS.inc(reason="oui")
         logger.debug("OUI-поиск по %s не удался: %s", macs[0], e)
 
 
@@ -232,6 +235,8 @@ def enrich_device(ip, macs, mode="fast"):
                          ip, profile["hostname"],
                          profile["device_type"])
         except Exception as e:
+            # Пункт 3.2: сбой hostlens — ошибка обогащения в метриках.
+            metrics.ENRICHMENT_ERRORS.inc(reason="hostlens")
             logger.debug("hostlens identify(%s) не удался: %s",
                          ip, e)
     else:
@@ -265,6 +270,8 @@ def enrich_devices(ips, macs_by_ip=None, mode="fast", max_concurrent=None):
                 ips, mode=mode, max_concurrent=max_concurrent
             )
         except Exception as e:
+            # Пункт 3.2: сбой батч-обогащения hostlens — в метриках.
+            metrics.ENRICHMENT_ERRORS.inc(reason="hostlens")
             logger.warning("hostlens batch-обогащение не удалось: %s", e)
             hl_results = {}
         for ip in ips:
