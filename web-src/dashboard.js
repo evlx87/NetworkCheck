@@ -117,6 +117,7 @@ const EVENT_TYPES = {
   DEVICE_OFFLINE: { text: 'Ушло из сети', kind: 'warn' },
   DEVICE_ONLINE: { text: 'Вернулось в сеть', kind: 'ok' },
   CERT_EXPIRING: { text: 'Истекает сертификат', kind: 'warn' },
+  API_KEY_EXPIRING: { text: 'Истекает API-ключ', kind: 'warn' },
   CHANGE: { text: 'Изменение', kind: 'muted' },
 };
 function eventBadge(type) {
@@ -432,6 +433,28 @@ function updateTabCounts() {
 }
 
 // --- Рендер вкладок --------------------------------------------------------
+function pluralKeys(n) {
+  const mod10 = n % 10;
+  const mod100 = n % 100;
+  if (mod10 === 1 && mod100 !== 11) return 'ключ';
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return 'ключа';
+  return 'ключей';
+}
+
+function renderApiKeysBanner(overview) {
+  const banner = $('api-keys-banner');
+  if (!banner) return;
+  const apiKeys = overview.api_keys || {};
+  const count = Number(apiKeys.expiring_soon) || 0;
+  if (count > 0) {
+    const warnDays = Number(apiKeys.warn_days) || 7;
+    banner.textContent = count + ' ' + pluralKeys(count) + ' истека' + (count === 1 ? 'ет' : 'ют') + ' в ближайшие ' + warnDays + ' дней. Перевыпустите ключ: ncheck-server key create.';
+    banner.classList.remove('hidden');
+  } else {
+    banner.classList.add('hidden');
+  }
+}
+
 function renderOverview(overview) {
   $('kpi-devices').textContent = formatNumber(overview.devices.total);
   $('kpi-devices-sub').textContent = 'В сети: ' + formatNumber(overview.devices.online) + ' · не в сети: ' + formatNumber(overview.devices.offline);
@@ -442,6 +465,7 @@ function renderOverview(overview) {
   const last = overview.scans.last;
   $('kpi-last-scan').textContent = last ? formatTime(last.finished_at || last.started_at) : 'Ещё не было';
   $('kpi-last-scan-sub').textContent = last ? ('Всего запусков: ' + formatNumber(overview.scans.total) + ' · онлайн: ' + formatNumber(last.online_count)) : 'Запустите скан или включите auto_scan';
+  renderApiKeysBanner(overview);
 }
 
 function renderDevices() {
