@@ -87,6 +87,10 @@
 
 ## Направление 3. Стабильность и наблюдаемость (v2.2.x)
 
+> **Статус (п. 3.6 выполнено):** pip-audit в CI (job `security-audit`)
+> и dependabot (pip + github-actions); заодно закрыты CVE fpdf2
+> (2.8.3 → 2.9.0).
+
 - **3.1. Nightly smoke e2e** — реальный `ncheck --no-save` в тестовом
   сегменте + контейнерная цепочка `init-db → key create → serve → agent
   enroll → run`. Ловит регрессии, невидимые юнит-тестам с моками.
@@ -101,8 +105,11 @@
   расти бесконечно на многолетних инсталляциях.
 - **3.5. Фаззинг парсеров** — hypothesis-тесты на IP/MAC/CIDR и JSON
   payload'ы агента (мусор из сети не должен ронять сканер/сервер).
-- **3.6. Пайплайн безопасности зависимостей** — `pip-audit` в CI +
-  dependabot (pip + github-actions).
+- **3.6. Пайплайн безопасности зависимостей** — ✅ выполнено: job
+  `security-audit` в CI (`pip-audit`, база OSV; исключение
+  GHSA-rr9w-vmjp-9cg9 — pillow ImageMath, фикс не выпущен) +
+  `.github/dependabot.yml` (pip + github-actions, еженедельно);
+  fpdf2 обновлён до 2.9.0 (CVE-2026-114609/114610).
 
 ## Направление 4. Безопасность (v2.3.x)
 

@@ -10,7 +10,8 @@ scapy==2.8.0
 openpyxl==3.1.5
 # PDF-отчёты (reports.build_pdf_report_bytes, /api/reports/download?format=pdf);
 # кириллицу обеспечивает встроенный DejaVu Sans (ncheck/fonts/).
-fpdf2==2.8.3
+# 2.9.0: закрывает CVE-2026-114609/CVE-2026-114610 (фикс в 2.8.8, п. 3.6).
+fpdf2==2.9.0
 cryptography==51.0.1
 hostlens==0.2.0
 impacket==0.13.1
