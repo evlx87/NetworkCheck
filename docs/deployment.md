@@ -155,6 +155,146 @@ agents_port = 8081   # только эндпоинты агентов
 - занятой порт диагностируется до старта сервера понятным
   сообщением (вместо traceback) — для обоих портов.
 
+### mTLS для агентов (пункт 4.2)
+
+По умолчанию агент аутентифицируется на сервере постоянным Bearer-токеном,
+а TLS опционален: агент может проверять сервер собственным ЦС
+(`enroll --ca-cert`), продакшен-TLS терминирует reverse proxy. Пункт 4.2
+плана развития добавляет **опциональный mutual TLS**: агент проверяет
+сервер сертификатом ЦС, а сервер — агента клиентским сертификатом,
+выпущенным клиентским ЦС.
+
+#### Где терминируется TLS (важно)
+
+Промышленный WSGI-сервер waitress **вообще не поддерживает TLS**
+(ограничение самого waitress): `serve --cert/--key` и mTLS-настройки
+работают только со встроенным сервером Flask — когда waitress не
+установлен (например, `pip uninstall waitress` или установка без
+extras `[server]`). При старте с waitress и TLS-опциями сервер печатает
+предупреждение, что они проигнорированы. Итого:
+
+- **встроенный сервер** (без waitress) — полный mTLS «из коробки»:
+  `serve --cert/--key --client-ca/--require-client-cert`;
+- **waitress (продакшен)** — TLS и проверку клиентских сертификатов
+  делегируйте reverse proxy (пример nginx ниже).
+
+#### Генерация сертификатов (openssl)
+
+```bash
+# 1. Клиентский ЦС (один на установку; ca.key держать в секрете)
+openssl genrsa -out agent-ca.key 4096
+openssl req -x509 -new -nodes -key agent-ca.key -sha256 -days 3650 \
+    -out agent-ca.pem -subj "/CN=NetworkCheck Agent CA"
+
+# 2. Сертификат сервера (подписан ЦС; SAN — адреса, по которым
+#    агенты подключаются)
+openssl genrsa -out server.key 4096
+openssl req -new -key server.key -out server.csr -subj "/CN=ncheck-server"
+printf "subjectAltName=DNS:ncheck.local,IP:192.168.1.10\n" > server.ext
+openssl x509 -req -in server.csr -CA agent-ca.pem -CAkey agent-ca.key \
+    -CAcreateserial -days 825 -out server.pem -sha256 -extfile server.ext
+
+# 3. Клиентский сертификат каждого агента (CN — идентификатор агента)
+openssl genrsa -out agent-pc-01.key 4096
+openssl req -new -key agent-pc-01.key -out agent-pc-01.csr \
+    -subj "/CN=agent-pc-01"
+openssl x509 -req -in agent-pc-01.csr -CA agent-ca.pem -CAkey agent-ca.key \
+    -CAcreateserial -days 825 -out agent-pc-01.pem -sha256
+```
+
+Серверный TLS-сертификат можно выпустить тем же ЦС (как выше) либо любым
+другим ЦС, которому доверяют агенты (`--ca-cert` на стороне агента).
+
+#### Настройка сервера
+
+`config.toml`:
+
+```toml
+[server]
+# ... остальные настройки сервера ...
+
+[server.ssl]
+client_ca_file = "/etc/ncheck/agent-ca.pem"
+require_client_cert = true
+```
+
+либо флаги (переопределяют конфигурацию):
+
+```bash
+ncheck-server serve --cert server.pem --key server.key \
+    --client-ca /etc/ncheck/agent-ca.pem --require-client-cert
+```
+
+Режимы проверки (`ssl.SSLContext.verify_mode`):
+
+| Настройка | Режим | Поведение |
+|---|---|---|
+| без `client_ca_file` | — | клиентские сертификаты не запрашиваются (как раньше) |
+| `client_ca_file` + `require_client_cert = false` | `CERT_OPTIONAL` | переходный режим: сервер проверяет предъявленный сертификат, но не блокирует агентов без него |
+| `client_ca_file` + `require_client_cert = true` | `CERT_REQUIRED` | строгий mTLS: агенты без действительного сертификата отклоняются на рукопожатии |
+
+`require_client_cert = true` без `client_ca_file` — ошибка конфигурации:
+сервер не стартует (проверять нечем). Строгий режим выбран осознанно:
+`CERT_OPTIONAL` позволял бы обходить проверку, просто не предъявляя
+сертификат.
+
+#### Настройка агента
+
+```bash
+ncheck-agent enroll --server-url https://ncheck.local:8443 \
+    --ca-cert agent-ca.pem \
+    --client-cert agent-pc-01.pem --client-key agent-pc-01.key
+```
+
+Пара сертификата и ключа проверяется до подключения (задаются вместе,
+файлы должны существовать), сохраняется в файл состояния агента и
+далее используется **во всех** запросах к серверу: регистрация и опрос
+заявки, `GET /api/v1/agents/config`, отчёты, статус обновлений и
+скачивание сборок. `--ca-cert`/`--insecure` действуют на те же запросы.
+Чтобы изменить TLS-параметры, повторите `ncheck-agent enroll --force`.
+
+#### mTLS через reverse proxy (waitress, продакшен)
+
+nginx терминирует TLS и проверяет клиентские сертификаты тем же ЦС:
+
+```nginx
+server {
+    listen 8443 ssl;
+    ssl_certificate     /etc/ncheck/server.pem;
+    ssl_certificate_key /etc/ncheck/server.key;
+
+    ssl_client_certificate /etc/ncheck/agent-ca.pem;
+    ssl_verify_client on;
+
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host $host;
+    }
+}
+```
+
+Агент в этом случае подключается к `https://ncheck.local:8443` с
+`--ca-cert` и `--client-cert/--client-key` как обычно — для него схема
+защиты не меняется.
+
+#### Рекомендации
+
+- **Отдельный клиентский сертификат на каждого агента** (CN — имя
+  компьютера/идентификатор): упрощает аудит и отзыв отдельных агентов.
+- **Отзыв**: CRL/OCSP не поддерживаются — отзыв отдельного агента
+  означает ротацию клиентского ЦС (перевыпустить `agent-ca.pem`,
+  раздать серверу и агентам) и повторную регистрацию; планируйте
+  короткий срок жизни клиентских сертификатов (`-days`) заранее.
+- **Защита ключей**: `agent-*.key` и `server.key` — права `0600`,
+  владелец — пользователь службы; не коммитить в репозиторий
+  (в репозитории есть только `config.toml.example`).
+- **Постепенное включение**: сначала `client_ca_file` без
+  `require_client_cert` (`CERT_OPTIONAL`), убедиться, что все агенты
+  отчитываются, затем включить `require_client_cert = true`.
+- Проверка рукопожатия:
+  `openssl s_client -connect ncheck.local:8443 -CAfile agent-ca.pem \
+   -cert agent-pc-01.pem -key agent-pc-01.key`.
+
 ### Мониторинг: /metrics (Prometheus)
 
 Сервер отдаёт агрегированные метрики на `GET /metrics` (text exposition

@@ -19,6 +19,7 @@ import requests
 from ncheck import __version__
 from ncheck.agent import updater
 from ncheck.agent.collector import build_report
+from ncheck.agent.tls import normalize_client_cert, tls_request_options
 from ncheck.agent_schema import (
     REPORT_INTERVAL_MAX_SECONDS,
     REPORT_INTERVAL_MIN_SECONDS,
@@ -125,7 +126,8 @@ def _default_os_info():
 
 def enroll(server_url, state_file, name=None, os_info=None, timeout=15,
            verify=True, force=False, wait=300, interval=3.0,
-           post=None, get=None, sleep=time.sleep, stream=None):
+           post=None, get=None, sleep=time.sleep, stream=None,
+           client_cert=None, client_key=None):
     """Регистрирует агента через заявку с одобрением на сервере.
 
     Отправляет заявку (request_id, имя компьютера, ОС) и опрашивает её
@@ -133,12 +135,19 @@ def enroll(server_url, state_file, name=None, os_info=None, timeout=15,
     (``ncheck-server agent approve``) или заявка не будет отклонена/истечь.
     При одобрении постоянный токен сохраняется в файл состояния.
     ``wait`` — предел ожидания в секундах, ``interval`` — интервал
-    опроса. Для тестов можно передать post/get/sleep/stream.
+    опроса. ``client_cert``/``client_key`` — клиентская пара для mTLS
+    (п. 4.2): сохраняется в файл состояния и используется всеми
+    последующими запросами агента. Для тестов можно передать
+    post/get/sleep/stream.
     """
     if wait <= 0:
         raise ValueError("wait должен быть больше нуля")
     if interval <= 0:
         raise ValueError("interval должен быть больше нуля")
+    # mTLS (п. 4.2): пара клиентского сертификата валидируется до сети —
+    # сервер может требовать сертификат уже на эндпоинте enroll.
+    cert_pair = normalize_client_cert(client_cert, client_key)
+    cert_kwarg = {"cert": cert_pair} if cert_pair else {}
     path = Path(state_file).expanduser()
     if path.exists() and not force:
         logger.warning("файл состояния уже существует: %s", path)
@@ -168,6 +177,7 @@ def enroll(server_url, state_file, name=None, os_info=None, timeout=15,
             timeout=timeout,
             verify=verify,
             headers=headers,
+            **cert_kwarg,
         )
     except requests.RequestException as exc:
         logger.error("сервер недоступен при регистрации: %s", exc)
@@ -208,6 +218,7 @@ def enroll(server_url, state_file, name=None, os_info=None, timeout=15,
                 timeout=timeout,
                 verify=verify,
                 headers=headers,
+                **cert_kwarg,
             )
         except requests.RequestException as exc:
             logger.warning("сервер недоступен при опросе, повторим: %s", exc)
@@ -264,6 +275,9 @@ def enroll(server_url, state_file, name=None, os_info=None, timeout=15,
                 ),
                 "verify": verify,
             }
+            if cert_pair:
+                state["client_cert"] = cert_pair[0]
+                state["client_key"] = cert_pair[1]
             save_state(path, state)
             print(f"[+] Агент зарегистрирован: {state['agent_id']}",
                   file=out, flush=True)
@@ -299,7 +313,7 @@ def fetch_agent_config(state, timeout=15, get=None):
             url,
             headers=headers,
             timeout=timeout,
-            verify=state.get("verify", True),
+            **tls_request_options(state),
         )
     except requests.RequestException as exc:
         logger.warning("сервер недоступен при запросе конфигурации: %s", exc)
@@ -373,7 +387,7 @@ def send_inventory_once(state, report=None, timeout=15, post=None,
             json=payload,
             headers=headers,
             timeout=timeout,
-            verify=state.get("verify", True),
+            **tls_request_options(state),
         )
     except requests.RequestException as exc:
         logger.error("не удалось отправить отчёт на %s: %s", url, exc)

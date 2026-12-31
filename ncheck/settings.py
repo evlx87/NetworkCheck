@@ -115,6 +115,14 @@ DEFAULT_CONFIG = {
         "enroll_request_ttl_hours": 24,
         # Срок жизни постоянного токена агента в днях; 0 — бессрочно.
         "agent_token_ttl_days": 0,
+        # mTLS для агентов (направление 4, п. 4.2): клиентский ЦС,
+        # которым сервер проверяет сертификаты агентов. Применяется
+        # встроенным TLS-сервером (waitress TLS не терминирует — см.
+        # docs/deployment.md, раздел «mTLS для агентов»).
+        "ssl": {
+            "client_ca_file": "",
+            "require_client_cert": False,
+        },
         # Срок жизни серверной сессии дашборда в часах (пункт 4.8):
         # вход по API-ключу (POST /api/login) создаёт сессию с
         # httpOnly-cookie; срок продлевается по активности.
@@ -353,6 +361,12 @@ def _apply_env(cfg):
         ),
         "NCHECK_SERVER_AGENT_TOKEN_TTL_DAYS": (
             ("server", "agent_token_ttl_days"), int
+        ),
+        "NCHECK_SERVER_CLIENT_CA": (
+            ("server", "ssl", "client_ca_file"), str
+        ),
+        "NCHECK_SERVER_REQUIRE_CLIENT_CERT": (
+            ("server", "ssl", "require_client_cert"), _to_bool
         ),
         "NCHECK_SERVER_SESSION_TTL_HOURS": (
             ("server", "session_ttl_hours"), int
