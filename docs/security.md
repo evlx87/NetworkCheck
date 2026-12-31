@@ -146,6 +146,11 @@ stderr. Установочный скрипт `deploy/setup_ubuntu.sh` (сете
 - `X-Content-Type-Options: nosniff`;
 - `X-Frame-Options: DENY`;
 - `Referrer-Policy: no-referrer`;
+- `Permissions-Policy: geolocation=(), camera=(), microphone=(),
+  interest-cohort=()`;
+- `Strict-Transport-Security: max-age=31536000; includeSubDomains` —
+  только при TLS-соединении (пункт 4.3; по HTTP браузерами
+  игнорируется).
 - `Cache-Control: no-store` для `/api/*` (иначе `no-cache`).
 
 Дополнительно: размер тела запроса ограничен 1 МБ

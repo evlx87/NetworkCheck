@@ -122,7 +122,7 @@ Version пакета `ncheck`: **2.2.1** (`ncheck/__init__.py`). Три точк
 
 - `create_app()` инициализирует базу (`store.init_server_db()`), чистит журнал аудита по `server.audit_retention_days` и ставит два лимитера: общий `SlidingWindowLimiter(api_rate_limit_per_minute, 60)` для `/api/*` и усиленный `SlidingWindowLimiter(enroll_attempts, enroll_window_minutes*60)` для регистрации.
 - Аутентификация (`before_request`): `/api/health` публичный; пути агентов `/api/v1/agents/*` аутентифицируются собственными токенами; остальные `/api/*` требуют `Authorization: Bearer <API-ключ>` с ролью не ниже требуемой (`/api/audit` → admin, `/api/notifications`, `/api/reports/`, `/api/export/`, `/api/scans/compare/export` → operator, иначе viewer). Неудачи пишутся в `audit_log`.
-- Безопасность ответов: `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, строгий CSP без `unsafe-inline` (инлайн-стиль/скрипт дашборда — одноразовый nonce), `Cache-Control`. Лимит тела запроса — 1 МБ (413 на большем отчёте агента).
+- Безопасность ответов: `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, строгий CSP без `unsafe-inline` (инлайн-стиль/скрипт дашборда — одноразовый nonce), `Cache-Control`, `Permissions-Policy` и HSTS только при TLS (пункт 4.3). Лимит тела запроса — 1 МБ (413 на большем отчёте агента).
 - Дашборд (`/`) отдаёт тот же файл `ncheck/web/dashboard.html`, подменяя `__CSP_NONCE__`.
 
 ### Планировщик и серверный скан

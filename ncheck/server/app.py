@@ -194,6 +194,19 @@ def create_app(db_path=None, stale_after_seconds=None,
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "no-referrer")
+        # Пункт 4.3: Permissions-Policy — дашборду не нужны геолокация,
+        # камера/микрофон и FLoC; всё запрещено явно.
+        response.headers.setdefault(
+            "Permissions-Policy",
+            "geolocation=(), camera=(), microphone=(), interest-cohort=()",
+        )
+        # HSTS отправляется только при TLS: браузеры игнорируют его по
+        # HTTP, а политика includeSubDomains действует на поддомены.
+        if request.is_secure:
+            response.headers.setdefault(
+                "Strict-Transport-Security",
+                "max-age=31536000; includeSubDomains",
+            )
         if request.path.startswith("/api/"):
             response.headers.setdefault("Cache-Control", "no-store")
         else:
