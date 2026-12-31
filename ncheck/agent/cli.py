@@ -175,6 +175,13 @@ def build_parser():
                                help="PEM CA для проверки HTTPS-сертификата")
     enroll_parser.add_argument("--insecure", action="store_true",
                                help="Не проверять TLS-сертификат (не для production)")
+    enroll_parser.add_argument("--client-cert", default=None,
+                               help="PEM клиентского сертификата агента (mTLS, "
+                                    "п. 4.2): сервер сверяет его с клиентским "
+                                    "ЦС; задаётся вместе с --client-key")
+    enroll_parser.add_argument("--client-key", default=None,
+                               help="Приватный ключ клиентского сертификата "
+                                    "(задаётся вместе с --client-cert)")
     enroll_parser.add_argument("--force", action="store_true",
                                help="Перезаписать существующий файл состояния")
 
@@ -241,6 +248,8 @@ def main(argv=None):
                 name=args.name, timeout=args.timeout, verify=verify,
                 force=args.force, wait=args.wait,
                 interval=args.interval,
+                client_cert=args.client_cert,
+                client_key=args.client_key,
             )
         except AgentClientError as exc:
             logger.error("ошибка регистрации агента: %s", exc)

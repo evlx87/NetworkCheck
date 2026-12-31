@@ -206,6 +206,42 @@ COMMENTS = {
             ],
             "post": [],
         },
+        "ssl": {
+            "pre": [
+                "mTLS для агентов (направление 4, п. 4.2): клиентский ЦС,",
+                "которым сервер проверяет сертификаты агентов. Применяется",
+                "встроенным TLS-сервером: waitress TLS не терминирует —",
+                "в продакшене TLS можно терминировать reverse proxy",
+                "(пример с ssl_verify_client — docs/deployment.md,",
+                "раздел «mTLS для агентов»).",
+            ],
+            "keys": {
+                "client_ca_file": {
+                    "pre": [
+                        "PEM-файл клиентского ЦС (проверка сертификатов",
+                        "агентов). Пустая строка — проверка выключена.",
+                        "Флаг: serve --client-ca FILE; окружение:",
+                        "NCHECK_SERVER_CLIENT_CA.",
+                    ],
+                    "post": [
+                        'client_ca_file = "/etc/ncheck/agent-ca.pem"'
+                        " (абсолютный путь на машине сервера)",
+                    ],
+                },
+                "require_client_cert": {
+                    "pre": [
+                        "true — клиентский сертификат агента обязателен",
+                        "(строгий mTLS, CERT_REQUIRED; без client_ca_file",
+                        "сервер не стартует). false + client_ca_file —",
+                        "переходный режим: проверяем предъявленный",
+                        "сертификат, но не блокируем агентов без него.",
+                        "Флаг: serve --require-client-cert; окружение:",
+                        "NCHECK_SERVER_REQUIRE_CLIENT_CERT.",
+                    ],
+                    "post": [],
+                },
+            },
+        },
     },
     "retention": {
         "known_retention_days": {
@@ -336,7 +372,12 @@ def _render_value(value):
 
 
 def render_example_body():
-    """Тело config.toml: секции и ключи в порядке DEFAULT_CONFIG."""
+    """Тело config.toml: секции и ключи в порядке DEFAULT_CONFIG.
+
+    Вложенные словари рендерятся под-таблицами ``[секция.ключ]`` после
+    скалярных ключей своей секции — иначе последующие TOML-ключи попали
+    бы в под-таблицу. Комментарии под-таблиц: ``pre``/``keys``.
+    """
     lines = []
 
     for section, values in DEFAULT_CONFIG.items():
@@ -344,12 +385,30 @@ def render_example_body():
         lines.append(f"[{section}]")
 
         for key, value in values.items():
+            if isinstance(value, dict):
+                continue  # под-таблицы рендерим после скалярных ключей
             entry = section_comments.get(key, {"pre": [], "post": []})
             for comment in entry["pre"]:
                 lines.append(f"# {comment}")
             lines.append(f"{key} = {_render_value(value)}")
             for comment in entry["post"]:
                 lines.append(f"# {comment}")
+
+        for key, value in values.items():
+            if not isinstance(value, dict):
+                continue
+            table_comments = section_comments.get(key, {})
+            for comment in table_comments.get("pre", []):
+                lines.append(f"# {comment}")
+            lines.append(f"[{section}.{key}]")
+            key_comments = table_comments.get("keys", {})
+            for subkey, subvalue in value.items():
+                entry = key_comments.get(subkey, {"pre": [], "post": []})
+                for comment in entry["pre"]:
+                    lines.append(f"# {comment}")
+                lines.append(f"{subkey} = {_render_value(subvalue)}")
+                for comment in entry["post"]:
+                    lines.append(f"# {comment}")
 
         lines.append("")
 

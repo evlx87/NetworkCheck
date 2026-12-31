@@ -8,6 +8,24 @@
 
 ### Security
 
+- **mTLS для агентов (направление 4, п. 4.2)**: опциональный mutual
+  TLS. Сервер: `server.ssl.client_ca_file` / `serve --client-ca` —
+  клиентский ЦС для проверки сертификатов агентов;
+  `server.ssl.require_client_cert` / `serve --require-client-cert` —
+  строгий режим (`CERT_REQUIRED`; без клиентского ЦС сервер не
+  стартует), с ЦС без require — переходный режим (`CERT_OPTIONAL`).
+  TLS/mTLS терминирует встроенный сервер: waitress не поддерживает
+  TLS — при старте с waitress печатается предупреждение, продакшен-
+  вариант — reverse proxy с проверкой клиентских сертификатов (пример
+  nginx: `docs/deployment.md`, раздел «mTLS для агентов»). Агент:
+  `enroll --client-cert/--client-key` — пара проверяется до
+  подключения, сохраняется в файл состояния и используется во всех
+  запросах к серверу (enroll, конфигурация, отчёты, статус обновлений,
+  скачивание сборок); `--ca-cert`/`--insecure` теперь действуют и на
+  запросы обновлений. Покрытие: `tests/test_server_tls.py` (включая
+  реальное TLS-рукопожатие; сертификаты генерирует `cryptography`,
+  закреплённая в requirements.txt — openssl CLI не требуется),
+  `tests/test_agent_mtls.py`.
 - **Права на файл БД при старте сервера (направление 4, п. 4.5)**:
   при инициализации хранилища сервера (`ncheck-server`) на Unix
   (POSIX) файл `ncheck.db` (и его WAL-спутники `-wal`/`-shm`)
