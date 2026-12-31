@@ -97,3 +97,30 @@ jobs:
           python -m ncheck --version
           ncheck-server --version
           ncheck-agent --version
+
+  security-audit:
+    name: pip-audit (аудит зависимостей)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            pyproject.toml
+
+      - name: Install package and dev tools
+        run: python -m pip install --upgrade pip && python -m pip install -e ".[dev,server,agent]"
+
+      # Пункт 3.6: еженедельный аудит установленного окружения по базе
+      # OSV/PyPA. Единственное исключение — GHSA-rr9w-vmjp-9cg9
+      # (CVE-2026-137940, pillow ImageMath): исправление не выпущено,
+      # pillow 13.0.0 — последняя версия; ImageMath проектом не
+      # используется (fpdf2 применяет pillow только для встраивания
+      # изображений в PDF). Снять исключение с выходом исправленной
+      # версии pillow.
+      - name: Dependency security audit (pip-audit)
+        run: pip-audit --ignore-vuln GHSA-rr9w-vmjp-9cg9

@@ -1,0 +1,27 @@
+# Dependabot: еженедельные обновления закреплённых зависимостей и
+# используемых GitHub Actions (план развития, пункт 3.6).
+version: 2
+updates:
+  # pip — requirements.txt (основные) и pyproject.toml (extras).
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Moscow
+    open-pull-requests-limit: 5
+    labels:
+      - dependencies
+
+  # github-actions — .github/workflows/*.yml (ci, release).
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Moscow
+    labels:
+      - dependencies
+      - ci
