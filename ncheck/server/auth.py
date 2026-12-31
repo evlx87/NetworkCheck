@@ -190,6 +190,32 @@ def authenticate_api_key(conn, raw_key, now=None):
     return row
 
 
+def key_row_active(conn, key_id, now=None):
+    """Строка ключа по id, если ключ активен (не отозван, не истёк).
+
+    Используется серверными сессиями дашборда (пункт 4.8): сессия
+    хранит только id ключа, а его актуальное состояние проверяется в
+    БД при каждом запросе — отзыв или истечение ключа немедленно
+    делает сессию недействительной. Возвращает строку ``api_keys``
+    или None.
+    """
+    row = conn.execute(
+        "SELECT * FROM api_keys WHERE id = ?", (int(key_id),)
+    ).fetchone()
+    if row is None:
+        return None
+    now_dt = parse_time(now) if now is not None else utc_now()
+    if row["revoked_at"]:
+        return None
+    if row["expires_at"]:
+        try:
+            if parse_time(row["expires_at"]) <= now_dt:
+                return None
+        except (TypeError, ValueError, OverflowError):
+            return None
+    return row
+
+
 def revoke_api_key(conn, key_id, now=None):
     """Отзывает ключ по id. True, если ключ найден и не был отозван ранее."""
     now_dt = parse_time(now) if now is not None else utc_now()

@@ -221,6 +221,13 @@
   }
   .api-key:focus { border-color: var(--accent-2); box-shadow: 0 0 0 3px rgba(56, 189, 248, .11); }
   .api-key::placeholder { color: #6e829f; }
+  /* Пункт 4.8: форма входа (серверная сессия) и индикатор «вошли как». */
+  .login-controls { display: inline-flex; align-items: center; gap: 6px; }
+  .session-info {
+    font-size: 13px; opacity: .9; white-space: nowrap;
+    border: 1px solid var(--border); border-radius: 9px; padding: 7px 12px;
+  }
+  .session-info b { font-weight: 700; color: var(--accent); }
   .select {
     border: 1px solid var(--border); border-radius: 9px; background: var(--bg-soft);
     color: var(--text); padding: 9px 10px; outline: none; cursor: pointer;
