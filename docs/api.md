@@ -187,7 +187,7 @@ ncheck-server serve --cert server.pem --key server.key  # встроенный H
 | `/api/devices` | `availability_days` | окно доступности в днях (1–365, по умолчанию 30); некорректное значение → **400** |
 | `/api/agents` | `status` | `online`, `offline`, `pending`, `revoked` (вычисляется; `online` — отчёт свежее `server.agent_stale_after_seconds`, по умолчанию 900 с) |
 | `/api/scans` | — | только `limit`/`offset` |
-| `/api/events` | `event_type` | точное совпадение: `IP_CONFLICT`, `DEVICE_NEW`, `DEVICE_OFFLINE`, `DEVICE_ONLINE`, `SUBNET_BUSY`, `CERT_EXPIRING`, `SSH_KEY_CHANGED` |
+| `/api/events` | `event_type` | точное совпадение: `IP_CONFLICT`, `DEVICE_NEW`, `DEVICE_OFFLINE`, `DEVICE_ONLINE`, `SUBNET_BUSY`, `CERT_EXPIRING`, `SSH_KEY_CHANGED`, `API_KEY_EXPIRING` |
 | `/api/events` | `state` | `open` (включая события без записи в `event_states`), `ack`, `resolved` |
 | `/api/device-changes` | `device_id` | точное совпадение с id устройства реестра; нецелое значение → **400** |
 | `/api/device-changes` | `field` | точное совпадение: `ip`, `hostname`, `friendly_name`, `macs`, `status`, `os`, `ports` |
@@ -585,7 +585,9 @@ push-триггер обновлений, отчёты и события. См. 
 
 ### API-ключи
 
-- `GET /api/admin/v1/keys` — список (хеши никогда не возвращаются).
+- `GET /api/admin/v1/keys` — список (хеши никогда не возвращаются);
+  каждый ключ содержит `expires_in_days` — число дней до истечения срока
+  (пункт 4.4; `null` у бессрочных ключей, отрицательное — у уже истёкших).
 - `POST /api/admin/v1/keys` — тело `{"role": "viewer|operator|admin",
   "label", "ttl_days"?}`; ответ **201** с сырым ключом (один раз) и
   `expires_at`. Неизвестная роль / нецелый `ttl_days` — **400**.

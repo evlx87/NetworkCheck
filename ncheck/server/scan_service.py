@@ -81,6 +81,16 @@ def run_network_scan(
         subnet, snapshot.get("online_count"), snapshot.get("offline_count"),
     )
 
+    # Предупреждение об истечении API-ключей (пункт 4.4): события
+    # API_KEY_EXPIRING фиксируются до доставки; дедупликация окна
+    # notifications.dedup_window_hours не даёт спамить чаще одного
+    # уведомления на ключ в сутки. Ошибка не роняет скан.
+    try:
+        from ncheck.server import auth
+        auth.record_expiring_api_key_events(db_path=db_path)
+    except Exception:
+        logger.exception("Не удалось проверить срок действия API-ключей")
+
     # Уведомления по событиям (этап 3.3, R24): ошибки доставки не должны
     # ронять скан — notify_pending_events их глотает и логирует.
     try:

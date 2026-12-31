@@ -2041,6 +2041,11 @@ def build_overview(conn, stale_after_seconds=900, now=None):
     ).fetchone()
     last_scan = dict(last_scan_row) if last_scan_row else None
 
+    # Предупреждение об истечении API-ключей (пункт 4.4): число активных
+    # ключей с TTL, истекающих в ближайшие API_KEY_EXPIRY_WARN_DAYS дней
+    # (баннер дашборда).
+    expiring_keys = auth.list_expiring_api_keys(conn, now=now_dt)
+
     return {
         "time": iso_utc(now_dt),
         "version": __version__,
@@ -2054,6 +2059,10 @@ def build_overview(conn, stale_after_seconds=900, now=None):
         "scans": {
             "total": scan_total,
             "last": last_scan,
+        },
+        "api_keys": {
+            "expiring_soon": len(expiring_keys),
+            "warn_days": auth.API_KEY_EXPIRY_WARN_DAYS,
         },
     }
 
