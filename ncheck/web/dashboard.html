@@ -415,6 +415,11 @@ try {
       <div class="kpi-value small" id="kpi-last-scan">—</div>
       <div class="kpi-sub" id="kpi-last-scan-sub">нет данных</div>
     </article>
+    <article class="kpi ok">
+      <div class="kpi-label">Здоровье сервера</div>
+      <div class="kpi-value small" id="kpi-health">—</div>
+      <div class="kpi-sub" id="kpi-health-sub">нет данных</div>
+    </article>
   </section>
 
   <nav class="tabs" aria-label="Разделы">
@@ -1309,6 +1314,7 @@ async function loadOverview() {
   if (STATIC_MODE) {
     if (EMBEDDED.overview) renderOverview(EMBEDDED.overview);
     if (EMBEDDED.version) $('app-version').textContent = 'v' + EMBEDDED.version;
+    renderHealthStats(null);
     return;
   }
   renderOverview(await getJSON('/api/overview'));
@@ -1331,6 +1337,13 @@ async function loadAll(silent) {
     const [overview, health] = await Promise.all([getJSON('/api/overview'), getJSON('/api/health')]);
     renderOverview(overview);
     $('app-version').textContent = health.version ? 'v' + health.version : '';
+    try {
+      renderHealthStats(await getJSON('/api/health-stats'));
+    } catch (statsError) {
+      // Виджет опционален: старый сервер без /api/health-stats не должен
+      // ронять обновление дашборда.
+      renderHealthStats(null);
+    }
     await loadTab(state.tab);
     updateTabCounts();
     hideError();
@@ -1371,6 +1384,44 @@ function renderApiKeysBanner(overview) {
   } else {
     banner.classList.add('hidden');
   }
+}
+
+function formatUptime(seconds) {
+  const total = Math.max(0, Math.floor(Number(seconds) || 0));
+  const days = Math.floor(total / 86400);
+  const hours = Math.floor((total % 86400) / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const secs = total % 60;
+  if (days) return days + 'д ' + hours + 'ч';
+  if (hours) return hours + 'ч ' + minutes + 'м';
+  if (minutes) return minutes + 'м ' + secs + 'с';
+  return secs + 'с';
+}
+
+// Виджет «Здоровье сервера» (пункт 3.2): аптайм процесса, число сканов и
+// доставок уведомлений из /api/health-stats (метрики Prometheus, публичный
+// /metrics — для скрейпинга; дашборду удобнее JSON). Статический снимок
+// и старый сервер метрик не имеют — виджет показывает «нет данных».
+function renderHealthStats(stats) {
+  const value = $('kpi-health');
+  const sub = $('kpi-health-sub');
+  if (!value || !sub) return;
+  if (!stats) {
+    value.textContent = '—';
+    sub.textContent = 'нет данных';
+    return;
+  }
+  value.textContent = formatUptime(stats.uptime_seconds);
+  const scans = stats.scans || {};
+  const notes = stats.notifications || {};
+  sub.textContent =
+    'Сканов: ' + formatNumber(scans.total || 0) +
+    ' (ошибок ' + formatNumber(scans.error || 0) + ')' +
+    ' · уведомлений: ' + formatNumber(notes.total || 0) +
+    ' (ошибок ' + formatNumber(notes.error || 0) + ')' +
+    (stats.devices_total == null
+      ? ''
+      : ' · устройств: ' + formatNumber(stats.devices_total));
 }
 
 function renderOverview(overview) {

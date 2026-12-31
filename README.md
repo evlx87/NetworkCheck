@@ -517,6 +517,27 @@ database = "ncheck.db"
 # Отчёт Excel по умолчанию
 default_excel = "network_report.xlsx"
 
+[backup]
+# Периодическое резервное копирование базы данных
+# (направление 3, п. 3.3): копия через SQLite backup API в
+# каталог backup.dir с проверкой PRAGMA integrity_check до и
+# после копии и ротацией (хранится keep последних копий).
+# Запускается вместе с сервером (serve); ручной запуск —
+# ncheck db backup (пригодится и для cron).
+enabled = false
+# Периодичность резервных копий, часы.
+interval_hours = 24
+# Сколько последних копий хранить; старые при ротации
+# удаляются (сортировка по времени в имени файла).
+keep = 7
+# Каталог резервных копий; пусто — каталог backups рядом с
+# файлом базы (storage.database).
+dir = ""
+# Проверка PRAGMA integrity_check перед копированием и после
+# создания копии: при проблеме исходной базы копия не
+# создаётся, неудачная копия удаляется.
+integrity_check = true
+
 [server]
 # Адрес и порт встроенного HTTP-сервера.
 # 127.0.0.1 — только локально; 0.0.0.0 — принимать агентов из сети.
@@ -777,7 +798,17 @@ Excel — основной отчёт, создаётся всегда при о
 .venv/bin/ncheck db upgrade
 .venv/bin/ncheck db migrate --known-file known_devices.json
 .venv/bin/ncheck db fix-time
+.venv/bin/ncheck db backup            # резервная копия БД
+.venv/bin/ncheck db backup --list     # список копий
 ```
+
+`db backup` создаёт копию базы через SQLite backup API в каталог
+`backups` рядом с файлом БД (настраивается секцией `[backup]`:
+`backup.dir`, `backup.keep` — сколько последних копий хранить,
+`backup.integrity_check` — проверка `PRAGMA integrity_check` до и
+после копии). Те же копии автоматически создаёт сервер при
+`backup.enabled = true` и `backup.interval_hours` (см. `config.toml.example`);
+команду удобно использовать и из cron.
 
 `db migrate` переносит устройства из JSON-реестра в SQLite и создаёт для них пустые карточки активов. При инициализации базы (`db init` и первый скан) из legacy-файлов автоматически переносятся и история сканов, и реестр, если таблицы пусты.
 

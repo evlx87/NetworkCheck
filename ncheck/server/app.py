@@ -14,7 +14,7 @@ from urllib.parse import urlparse
 
 from flask import Flask, Response, g, jsonify, request, send_file
 
-from ncheck import __version__, db, freeips, reports
+from ncheck import __version__, db, freeips, metrics, reports
 from ncheck.agent_schema import ReportValidationError
 from ncheck import settings
 from ncheck.server import auth, notifications, store
@@ -593,6 +593,40 @@ def create_app(db_path=None, stale_after_seconds=None,
             "expires_at": None,
             "auth_required": bool(auth_required),
         })
+    @app.get("/metrics")
+    def prometheus_metrics():
+        """Публичные агрегированные метрики Prometheus (направление 3, п. 3.2).
+
+        Эндпоинт намеренно публичный (как ``/api/health``): Prometheus
+        скрапит его без API-ключа. Метрики — только агрегированные
+        счётчики (числа сканов/ошибок/доставок, аптайм, число устройств):
+        ни IP, ни имён хостов, ни ключей в них нет. Формат — text
+        exposition 0.0.4 (см. ``ncheck/metrics.py``); решение по
+        аутентификации задокументировано в ``docs/api.md``.
+        """
+        conn = connect()
+        try:
+            metrics.DEVICES_TOTAL.set(store.count_devices(conn))
+        except Exception:
+            logger.debug("Не удалось прочитать число устройств для /metrics",
+                         exc_info=True)
+        finally:
+            conn.close()
+        return Response(metrics.render(), mimetype=metrics.CONTENT_TYPE)
+
+    @app.get("/api/health-stats")
+    def health_stats():
+        """JSON-сводка метрик для виджета «Здоровье сервера» (п. 3.2).
+
+        Читается дашбордом наряду с ``/api/overview``; требует
+        аутентификацию как обычный ``/api/*`` (достаточно роли viewer).
+        """
+        conn = connect()
+        try:
+            devices_total = store.count_devices(conn)
+        finally:
+            conn.close()
+        return jsonify(metrics.snapshot(devices_total=devices_total))
 
     @app.get("/api/overview")
     def overview():

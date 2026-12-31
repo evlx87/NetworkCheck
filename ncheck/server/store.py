@@ -1984,7 +1984,8 @@ def _ip_sort_key(ip):
     """Ключ сортировки: IPv4 по октетам, остальное — лексикой в конец."""
     text = str(ip or "")
     parts = text.split(".")
-    if len(parts) == 4 and all(part.isdigit() for part in parts):
+    if len(parts) == 4 and all(part.isascii() and part.isdigit()
+                               for part in parts):
         return (0, tuple(int(part) for part in parts), "")
     return (1, text)
 
@@ -2182,6 +2183,20 @@ def query_events(conn, event_type=None, limit=DEFAULT_PAGE_LIMIT, offset=0,
         item["ack_state"] = item.get("ack_state") or "open"
         items.append(item)
     return items, int(total)
+
+
+def count_devices(conn):
+    """Всего устройств в базе (метрика ``ncheck_devices_total``, п. 3.2).
+
+    При недоступной таблице (старая БД без миграций) возвращает 0 —
+    счётчик метрик не должен ронять ``/metrics``.
+    """
+    try:
+        return int(conn.execute("SELECT COUNT(*) FROM devices").fetchone()[0])
+    except Exception:
+        logger.debug("Таблица devices недоступна для счётчика метрик",
+                     exc_info=True)
+        return 0
 
 
 def build_overview(conn, stale_after_seconds=900, now=None):

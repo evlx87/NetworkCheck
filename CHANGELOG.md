@@ -58,6 +58,45 @@
   проект `ncheck`, версия — из имени собранного колеса) и прикрепляет
   `ncheck-<версия>-sbom.cdx.json` к GitHub Release наряду с колесом,
   sdist и автономным агентом Windows.
+- **Nightly smoke e2e (направление 3, п. 3.1)**: сквозная цепочка на
+  реальном окружении — `scripts/e2e_nightly.py`: изолированный
+  временный каталог/БД, `init-db` → API-ключ → `serve` (waitress,
+  loopback) → `enroll` агента с одобрением заявки через admin-API →
+  разовый отчёт агента (`run --once`) → проверки через API с ключом
+  (`/api/agents`, `/api/devices`, `/api/scans`) → реальный скан
+  `ncheck --no-save` по безопасному сегменту 127.0.0.0/30 →
+  `scan-once` с записью снимка в БД → graceful stop; при сбое —
+  ненулевой код возврата, дамп логов и сохранение рабочего каталога.
+  Workflow `.github/workflows/nightly.yml` (cron 03:17 UTC +
+  workflow_dispatch, ubuntu-latest, артефакт логов при failure);
+  юнит-тесты хелперов — `tests/test_e2e_nightly.py`.
+- **Планировщик backup БД (направление 3, п. 3.3)**: модуль
+  `ncheck/backup.py` — резервная копия SQLite через backup API в
+  `<каталог БД>/backups/ncheck-<UTC-timestamp>.db` с проверкой
+  `PRAGMA integrity_check` до и после копии (при проблеме исходной
+  базы копия не создаётся, неудачная копия удаляется) и ротацией
+  `keep` последних копий; новая секция конфигурации `[backup]`
+  (`enabled`, `interval_hours`, `keep`, `dir`, `integrity_check`);
+  `BackupScheduler` в `ncheck/server/scheduler.py` — периодическое
+  копирование вместе с сервером (аренда `db-backup` исключает дубли
+  при нескольких процессах); команда `ncheck db backup` (ручной запуск
+  и `--list`/`--keep`/`--dir`, подходит для cron); тесты
+  `tests/test_backup.py`.
+- **Метрики Prometheus и виджет «Здоровье сервера» (направление 3,
+  п. 3.2)**: модуль `ncheck/metrics.py` — потокобезопасные
+  счётчики/гистограммы в памяти, рендер формата Prometheus text
+  exposition 0.0.4 вручную (без внешних зависимостей); публичный
+  эндпоинт `GET /metrics` (решение по аутентификации задокументировано
+  в `docs/api.md` и `docs/deployment.md`: метрики — агрегированные
+  счётчики без IP, имён хостов и ключей); инструментированы длительность
+  и результаты сканов (`ncheck_scan_duration_seconds`,
+  `ncheck_scans_total`), ошибки обогащения
+  (`ncheck_enrichment_errors_total`), доставки уведомлений
+  (`ncheck_notification_delivery_total`), события аренды планировщика
+  (`ncheck_agent_lease_events_total`), аптайм (`ncheck_uptime_seconds`)
+  и число устройств (`ncheck_devices_total`); `GET /api/health-stats`
+  (ключ, viewer) — JSON-сводка для KPI-виджета «Здоровье сервера» на
+  дашборде. Покрытие: `tests/test_metrics.py`.
 - **Индикатор полноты карточки устройств (направление 2, п. 2.7)**:
   модуль `ncheck/completeness.py` — 12 полей карточки с источником
   заполнения (сканер/агент/вручную); `completeness` (X из 12, пробелы
@@ -77,6 +116,20 @@
   `expires_in_days` (`null` у бессрочных ключей), `/api/overview` —
   блоком `api_keys`, на дашборде — баннер «N ключей истекают в
   ближайшие 7 дней».
+- **Фаззинг-тесты парсеров IP/MAC/CIDR и payload'ов агента
+  (направление 3, п. 3.5)**: `tests/test_fuzz.py` на hypothesis —
+  произвольные строки/байты и JSON-структуры подаются в валидаторы
+  (`store._valid_ipv4`, `collector._normalize_mac`, `db._normalize_macs`,
+  регулярки `assets`, `freeips.ReservedRanges.parse`,
+  `utils.check_subnet_matches`, `settings.get_scan_subnets`,
+  `updater.parse_version`, `agent_schema.validate_report_payload`) и в
+  endpoint `/api/v1/agents/report`: мусор не роняет сканер/сервер и не
+  принимается за валидный ввод (accepted-значения перепроверяются
+  каноническим парсером; сервер отвечает только 200/400, никогда 500).
+  Покрыты граничные случаи: `0.0.0.0`, `255.255.255.255`,
+  `::ffff:1.2.3.4`, MAC с разными разделителями и регистром. Бюджет —
+  200 примеров на тест, `hypothesis==6.179.0` в dev-зависимостях.
+
 - **Пайплайн безопасности зависимостей (направление 3, п. 3.6)**:
   job `security-audit` в CI (`pip-audit==2.10.1` в dev-зависимостях,
   аудит установленного окружения по базе OSV; единственное исключение
@@ -264,6 +317,15 @@
   решение задокументировано в `docs/api.md` (раздел «Документация API
   (OpenAPI)»), поведение закреплено регрессионными тестами
   `tests/test_api.py`.
+
+### Fixed
+
+- **Парсеры не падают на unicode-цифрах (найдено фаззингом, п. 3.5)**:
+  `updater.parse_version`, `store._ip_sort_key` и `assets.find_device`
+  опирались на `str.isdigit()`, который истинен и для «²»/«１», а `int()`
+  принимает только ASCII-цифры — на таких значениях поднимался
+  `ValueError`. Теперь требуется ещё и `str.isascii()`; регрессионные
+  тесты — в `tests/test_fuzz.py`.
 
 ## [2.2.1] - 2026-12-30
 
