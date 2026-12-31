@@ -10,6 +10,9 @@
 
 Ответственность контроллера:
 
+* сводные данные вкладки «Обзор»: :meth:`AdminController.overview` и
+  :meth:`AdminController.health_stats`, нормализация карточек —
+  :func:`overview_cards` (план развития 5.4);
 * нормализация и проверка ввода перед запросом (идентификаторы, роли,
   непустые ключи настроек) — ошибки ввода поднимаются как ``ValueError``;
 * единая точка для операций экранов: заявки на регистрацию, агенты
@@ -83,6 +86,31 @@ class AdminController:
         """
         payload = self.api.health()
         logger.info("Подключение к серверу выполнено: %s", self.api.base_url)
+        return payload
+
+    # --- сводка (вкладка «Обзор», план развития 5.4) --------------------------
+
+    def overview(self):
+        """Сводка KPI сервера: ``GET /api/overview``.
+
+        Payload используется для построения карточек дашборда
+        (:func:`overview_cards`); ошибки сервера прокидываются как
+        :class:`~ncheck.apiclient.ApiClientError`.
+        """
+        payload = self.api.overview()
+        if not isinstance(payload, dict):
+            raise ValueError(
+                f"сервер вернул неожиданный формат overview: {payload!r}"
+            )
+        return payload
+
+    def health_stats(self):
+        """Снимок метрик здоровья сервера: ``GET /api/health-stats``."""
+        payload = self.api.health_stats()
+        if not isinstance(payload, dict):
+            raise ValueError(
+                f"сервер вернул неожиданный формат health-stats: {payload!r}"
+            )
         return payload
 
     # --- заявки на регистрацию -----------------------------------------------
@@ -299,4 +327,124 @@ def rows_for_table(payload, columns, fields):
     return headers, rows
 
 
+#: Значение-заполнитель для отсутствующих полей карточек «Обзора».
+CARD_PLACEHOLDER = "—"
+
+
+def _format_uptime(seconds):
+    """Аптайм в секундах → человекочитаемая строка («1 день 1 час»)."""
+    try:
+        total = int(float(seconds))
+    except (TypeError, ValueError):
+        return CARD_PLACEHOLDER
+    if total <= 0:
+        return CARD_PLACEHOLDER
+    if total < 60:
+        return f"{total} сек"
+    days, rem = divmod(total, 86400)
+    hours, rem = divmod(rem, 3600)
+    minutes = rem // 60
+    parts = []
+    if days:
+        parts.append(f"{days} дн")
+    if hours:
+        parts.append(f"{hours} час")
+    if minutes or not parts:
+        parts.append(f"{minutes} мин")
+    return " ".join(parts)
+
+
+def overview_cards(overview, health_stats=None, builds=None):
+    """Нормализация данных вкладки «Обзор» в карточки (план развития 5.4).
+
+    Функция терпима к неполным данным: отсутствующие поля отображаются
+    как ``—`` и не приводят к исключению.
+
+    :param overview: ответ ``GET /api/overview`` (сводка KPI сервера).
+    :param health_stats: ответ ``GET /api/health-stats`` или None —
+        без него карточка «Сервер» показывает аптайм как ``—``.
+    :param builds: список сборок агентов или None; карточка «Целевая
+        сборка» показывает сборку с ``is_target``.
+    :returns: список словарей ``{key, title, value, detail, tab}``, где
+        ``tab`` — ключ вкладки для перехода по клику (``None`` — карточка
+        не кликабельна).
+    """
+    overview = overview if isinstance(overview, dict) else {}
+    health_stats = health_stats if isinstance(health_stats, dict) else {}
+    agents = overview.get("agents") or {}
+    devices = overview.get("devices") or {}
+    scans = overview.get("scans") or {}
+    api_keys = overview.get("api_keys") or {}
+
+    last_scan = scans.get("last") or {}
+    if last_scan:
+        scan_detail = (
+            "последний: {started_at} · {subnet} · {online}/{total} хостов"
+            .format(
+                started_at=last_scan.get("started_at") or "—",
+                subnet=last_scan.get("subnet") or "—",
+                online=last_scan.get("online_count", "—"),
+                total=last_scan.get("total_hosts", "—"),
+            )
+        )
+    else:
+        scan_detail = "сканов ещё не было"
+
+    expiring = api_keys.get("expiring_soon")
+    if expiring:
+        keys_detail = f"истекают в ближайшие {api_keys.get('warn_days', '?')} дн"
+    else:
+        keys_detail = "скоро истекающих нет"
+
+    target = None
+    for build in builds or []:
+        if isinstance(build, dict) and build.get("is_target"):
+            target = build
+            break
+    if target:
+        build_detail = f"загружена: {target.get('uploaded_at') or '—'}"
+    else:
+        build_detail = "целевая сборка не назначена"
+
+    uptime = _format_uptime(health_stats.get("uptime_seconds"))
+
+    return [
+        {"key": "agents", "title": "Агенты",
+         "value": agents.get("total", CARD_PLACEHOLDER),
+         "detail": "онлайн {online} · офлайн {offline} · "
+                   "ожидают регистрации {pending}".format(
+                       online=agents.get("online", "—"),
+                       offline=agents.get("offline", "—"),
+                       pending=agents.get("pending", "—"),
+                   ),
+         "tab": "agents"},
+        {"key": "devices", "title": "Устройства",
+         "value": devices.get("total", CARD_PLACEHOLDER),
+         "detail": "онлайн {online} · офлайн {offline} · "
+                   "конфликты {conflict}".format(
+                       online=devices.get("online", "—"),
+                       offline=devices.get("offline", "—"),
+                       conflict=devices.get("conflict", "—"),
+                   ),
+         "tab": None},
+        {"key": "scans", "title": "Сканы",
+         "value": scans.get("total", CARD_PLACEHOLDER),
+         "detail": scan_detail,
+         "tab": "reports"},
+        {"key": "keys", "title": "Ключи истекают",
+         "value": expiring if expiring is not None else CARD_PLACEHOLDER,
+         "detail": keys_detail,
+         "tab": "keys"},
+        {"key": "build", "title": "Целевая сборка",
+         "value": (target or {}).get("version", CARD_PLACEHOLDER),
+         "detail": build_detail,
+         "tab": None},
+        {"key": "server", "title": "Сервер",
+         "value": overview.get("version", CARD_PLACEHOLDER),
+         "detail": f"аптайм: {uptime}",
+         "tab": None},
+    ]
+
+
 __all__.append("rows_for_table")
+__all__.append("overview_cards")
