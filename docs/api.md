@@ -591,4 +591,4 @@ curl -s -OJ 'http://127.0.0.1:8080/api/export/devices?format=xlsx&status=occupie
 
 ## Служебные заголовки
 
-На все ответы (`@app.after_request` в `app.py`) ставятся: `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store` для `/api/*` (`no-cache` для остального) и строгий **Content-Security-Policy** без `unsafe-inline` (инлайн-стили/скрипты дашборда разрешены одноразовым nonce; у API-ответов nonce нет).
+На все ответы (`@app.after_request` в `app.py`) ставятся: `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store` для `/api/*` (`no-cache` для остального) и строгий **Content-Security-Policy** без `unsafe-inline` (инлайн-стили/скрипты дашборда разрешены одноразовым nonce; у API-ответов nonce нет). Также ставятся `Permissions-Policy` (геолокация/камера/микрофон/FLoC запрещены) и, только при TLS, `Strict-Transport-Security: max-age=31536000; includeSubDomains` (пункт 4.3).

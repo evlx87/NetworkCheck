@@ -8,6 +8,12 @@
 
 ### Added
 
+- **Полный набор защитных заголовков (направление 4, п. 4.3)**:
+  `Permissions-Policy: geolocation=(), camera=(), microphone=(),
+  interest-cohort=()` на все ответы и
+  `Strict-Transport-Security: max-age=31536000; includeSubDomains`
+  только при TLS-соединении (по HTTP HSTS браузерами игнорируется);
+  проверки в `tests/test_api.py`.
 - **Расширения агентского инвентаря (направление 2, п. 2.6)**:
   - `listening_ports` — порты прослушивания на хосте агента
     (`{port, protocol}`; Linux: `/proc/net/{tcp,tcp6,udp,udp6}` без

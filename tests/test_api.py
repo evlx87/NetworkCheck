@@ -255,3 +255,16 @@ def test_security_headers_present_on_api(api_client):
     assert resp.headers.get("Content-Security-Policy")
     assert resp.headers.get("Cache-Control") == "no-store"
     assert resp.headers.get("X-Content-Type-Options") == "nosniff"
+    # Пункт 4.3: Permissions-Policy запрещает всё, что дашборду не нужно.
+    assert resp.headers.get("Permissions-Policy") == (
+        "geolocation=(), camera=(), microphone=(), interest-cohort=()"
+    )
+    # HSTS по plaintext HTTP не отправляется.
+    assert "Strict-Transport-Security" not in resp.headers
+
+
+def test_hsts_sent_only_over_tls(api_client):
+    resp = api_client.get("/api/devices", base_url="https://localhost")
+    assert resp.headers.get("Strict-Transport-Security") == (
+        "max-age=31536000; includeSubDomains"
+    )
