@@ -1984,7 +1984,8 @@ def _ip_sort_key(ip):
     """Ключ сортировки: IPv4 по октетам, остальное — лексикой в конец."""
     text = str(ip or "")
     parts = text.split(".")
-    if len(parts) == 4 and all(part.isdigit() for part in parts):
+    if len(parts) == 4 and all(part.isascii() and part.isdigit()
+                               for part in parts):
         return (0, tuple(int(part) for part in parts), "")
     return (1, text)
 

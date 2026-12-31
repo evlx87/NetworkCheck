@@ -63,6 +63,20 @@
   `expires_in_days` (`null` у бессрочных ключей), `/api/overview` —
   блоком `api_keys`, на дашборде — баннер «N ключей истекают в
   ближайшие 7 дней».
+- **Фаззинг-тесты парсеров IP/MAC/CIDR и payload'ов агента
+  (направление 3, п. 3.5)**: `tests/test_fuzz.py` на hypothesis —
+  произвольные строки/байты и JSON-структуры подаются в валидаторы
+  (`store._valid_ipv4`, `collector._normalize_mac`, `db._normalize_macs`,
+  регулярки `assets`, `freeips.ReservedRanges.parse`,
+  `utils.check_subnet_matches`, `settings.get_scan_subnets`,
+  `updater.parse_version`, `agent_schema.validate_report_payload`) и в
+  endpoint `/api/v1/agents/report`: мусор не роняет сканер/сервер и не
+  принимается за валидный ввод (accepted-значения перепроверяются
+  каноническим парсером; сервер отвечает только 200/400, никогда 500).
+  Покрыты граничные случаи: `0.0.0.0`, `255.255.255.255`,
+  `::ffff:1.2.3.4`, MAC с разными разделителями и регистром. Бюджет —
+  200 примеров на тест, `hypothesis==6.179.0` в dev-зависимостях.
+
 - **Пайплайн безопасности зависимостей (направление 3, п. 3.6)**:
   job `security-audit` в CI (`pip-audit==2.10.1` в dev-зависимостях,
   аудит установленного окружения по базе OSV; единственное исключение
@@ -250,6 +264,15 @@
   решение задокументировано в `docs/api.md` (раздел «Документация API
   (OpenAPI)»), поведение закреплено регрессионными тестами
   `tests/test_api.py`.
+
+### Fixed
+
+- **Парсеры не падают на unicode-цифрах (найдено фаззингом, п. 3.5)**:
+  `updater.parse_version`, `store._ip_sort_key` и `assets.find_device`
+  опирались на `str.isdigit()`, который истинен и для «²»/«１», а `int()`
+  принимает только ASCII-цифры — на таких значениях поднимался
+  `ValueError`. Теперь требуется ещё и `str.isascii()`; регрессионные
+  тесты — в `tests/test_fuzz.py`.
 
 ## [2.2.1] - 2026-12-30
 
