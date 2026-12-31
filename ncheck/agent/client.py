@@ -431,9 +431,29 @@ def _process_server_update_quietly(config, state, state_file, get=None,
         logger.debug("сбой логики обновления агента: %s", exc)
 
 
+def _process_scan_dispatch_quietly(state, timeout=15, get=None, post=None):
+    """Распределённый скан (пункт 5.1) выполняется по возможности.
+
+    Ошибки отдельных сегментов ``dispatch.process_scan_dispatch`` уже
+    глотает; отклонённый токен пробрасывается — цикл агента должен
+    остановиться с инструкцией повторной регистрации.
+    """
+    from ncheck.agent import dispatch
+
+    try:
+        dispatch.process_scan_dispatch(
+            state, timeout=timeout, get=get, post=post
+        )
+    except AgentTokenRejected:
+        raise
+    except Exception as exc:  # pragma: no cover — страховка
+        logger.debug("сбой распределённого скана: %s", exc)
+
+
 def run_agent(state_file, interval=300, once=False, timeout=15, post=None,
               report_builder=build_report, stop_event=None, stream=None,
-              get=None, fetch_config=True, manage_updates=True):
+              get=None, fetch_config=True, manage_updates=True,
+              manage_dispatch=True):
     """Цикл периодической отправки. При once возвращает успех одного запуска.
 
     Направление 6.2: при ``fetch_config`` каждый цикл агент запрашивает
@@ -447,6 +467,13 @@ def run_agent(state_file, interval=300, once=False, timeout=15, post=None,
     проверяет целевую сборку на сервере (план/подготовка/helper —
     ncheck/agent/updater.py) и отправляет на сервер результат предыдущего
     обновления. Ошибки обновлений на цикл отчётов не влияют.
+
+    Пункт 5.1: при ``manage_dispatch`` каждый цикл агент также
+    забирает назначенные сервером сегменты (GET
+    /api/v1/agents/scan-tasks), сканирует их (ncheck.scanner) и
+    отправляет результаты (POST /api/v1/agents/scan-results) —
+    ncheck/agent/dispatch.py. Ошибки сканирования не рвут цикл
+    отчётов; отклонённый токен останавливает агента, как обычно.
     """
     if interval <= 0:
         raise ValueError("interval должен быть больше нуля")
@@ -485,6 +512,10 @@ def run_agent(state_file, interval=300, once=False, timeout=15, post=None,
                   f"device_id={result.get('device_id')}", file=out, flush=True)
             logger.info("отчёт отправлен: agent_id=%s, device_id=%s",
                         state["agent_id"], result.get("device_id"))
+            if manage_dispatch:
+                _process_scan_dispatch_quietly(
+                    state, timeout=timeout, get=get, post=post
+                )
         except AgentTokenRejected as exc:
             ok = False
             logger.error("токен агента отклонён сервером, требуется повторная "

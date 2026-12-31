@@ -80,6 +80,23 @@
 |---|---|---|---|
 | `default_excel` | str | `"network_report.xlsx"` | Имя Excel-отчёта по умолчанию (`ncheck -o`) |
 
+### [scan_dispatch]
+
+Распределённое сканирование агентами (пункт 5.1 плана развития): сервер
+назначает подсети (CIDR) enrolled-агентам, агенты сканируют свои сегменты
+за NAT и отправляют результаты на сервер. Функция выключена по умолчанию.
+
+| Ключ | Тип | По умолчанию | Семантика |
+|---|---|---|---|
+| `enabled` | bool | `false` | Главный переключатель. `false` — сервер не выдаёт агентам сегменты (`GET /api/v1/agents/scan-tasks` отвечает пустым списком задач); назначения можно создавать и через CLI/API |
+| `claim_ttl_seconds` | int | `3600` | Время жизни заявки сегмента на агента, секунды: если результат не пришёл за этот срок, назначение может быть выдано снова (агент мог упасть между получением задачи и отправкой отчёта) |
+
+Назначения создаются командой `ncheck-server scan-dispatch assign` или
+API `POST /api/admin/v1/scan-dispatch/assignments` (роль admin); статусы
+и история — `ncheck-server scan-dispatch list`, `GET /api/scan-dispatch`
+(роль viewer+). Результаты сканов сохраняются как скан-снимки с
+источником (`mode='agent_scan'`, `scan_runs.source_agent_id`).
+
 ### [server]
 
 | Ключ | Тип | По умолчанию | Семантика |
@@ -173,6 +190,8 @@
 | `NCHECK_LOGS_DIR` | `storage.logs_dir` | str |
 | `NCHECK_DB` | `storage.database` | str |
 | `NCHECK_DEFAULT_REPORT` | `reports.default_excel` | str |
+| `NCHECK_SCAN_DISPATCH_ENABLED` | `scan_dispatch.enabled` | bool |
+| `NCHECK_SCAN_DISPATCH_CLAIM_TTL` | `scan_dispatch.claim_ttl_seconds` | int |
 | `NCHECK_SERVER_HOST` | `server.host` | str |
 | `NCHECK_SERVER_PORT` | `server.port` | int |
 | `NCHECK_SERVER_AGENTS_PORT` | `server.agents_port` | int |

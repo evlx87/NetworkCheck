@@ -13,6 +13,7 @@ import zipfile
 
 import pytest
 
+from ncheck import db
 from ncheck.server import cli as server_cli
 from ncheck.server import store
 
@@ -60,6 +61,10 @@ class TestMigrationV8:
         conn = sqlite3.connect(db_file)
         conn.row_factory = sqlite3.Row
         try:
+            # Клиентская схема (scan_runs и прочие) создаётся до серверных
+            # миграций в любом реальном сценарии (store.init_server_db):
+            # миграция v10 добавляет колонку в scan_runs.
+            db.init_db(db_file)
             # Схема как на v7: миграции 1..7 по порядку + schema_meta v7.
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS schema_meta ("

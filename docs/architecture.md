@@ -88,7 +88,7 @@ Version пакета `ncheck`: **2.2.1** (`ncheck/__init__.py`). Три точк
 | `notifications.py` | Конвейер уведомлений: выборка необслуженных событий из `events`, каналы webhook/SMTP/Telegram, дедупликация доставки через `notification_log`, ретрай по каналам при частичном сбое; валидация секции `[notifications]` |
 | `scan_service.py` | Серверный сетевой скан: `run_network_scan` (реестр и предыдущий снимок из БД, сохранение снимка, уведомления, опциональный Excel-отчёт) и `run_network_scans` для списка подсетей |
 | `scheduler.py` | `NetworkScanScheduler(threading.Thread)`: периодический скан в том же процессе, блокировка от перекрывающихся запусков, запуск сразу при старте, graceful `stop()` |
-| `cli.py` | `ncheck-server`: команды `init-db`, `notify-test`, `key`, `token`, `agent`, `serve` (waitress либо Flask dev-сервер), `scan-once` |
+| `cli.py` | `ncheck-server`: команды `init-db`, `notify-test`, `key`, `token`, `agent`, `scan-dispatch` (назначения сегментов агентам, п. 5.1), `serve` (waitress либо Flask dev-сервер), `scan-once` |
 
 ### Агент (`ncheck/agent/`)
 
@@ -96,8 +96,9 @@ Version пакета `ncheck`: **2.2.1** (`ncheck/__init__.py`). Три точк
 |---|---|
 | `collector.py` | Кроссплатформенный сбор инвентаря (Windows PowerShell CIM / Linux sysfs, os-release): hostname, fqdn, домен, ОС, CPU, память, uptime, диски, интерфейсы и MAC; сырые серийные идентификаторы не передаются — `hardware_id` это SHA-256 |
 | `client.py` | HTTP-клиент агента: состояние (`agent.json`), `enroll` по токену регистрации, `send_inventory_once` на `/api/v1/agents/report`, цикл `run_agent(interval=300)`; `AgentTokenRejected` — остановка цикла при отозванном/истёкшем токене |
-| `cli.py` | `ncheck-agent`: `collect` (печатать инвентарь), `enroll`, `run`; путь состояния по умолчанию — `user_config_dir("NetworkCheck")/agent.json` |
+| `cli.py` | `ncheck-agent`: `collect` (печатать инвентарь), `enroll`, `run`, `scan` (один проход распределённого скана, п. 5.1); путь состояния по умолчанию — `user_config_dir("NetworkCheck")/agent.json` |
 | `ncheck/agent_schema.py` | Общая схема отчёта агента (`REPORT_SCHEMA_VERSION = 1`) и `validate_report_payload` — валидация на агенте и сервере |
+| `dispatch.py` | Распределённое сканирование (п. 5.1): опрос назначенных сегментов (`GET /api/v1/agents/scan-tasks`), скан подсети `scanner.build_snapshot` и отправка результата (`POST /api/v1/agents/scan-results`); ошибки отдельного сегмента не рвут цикл отчётов |
 
 ## Этапы полного скана
 
@@ -156,15 +157,52 @@ save_snapshot_to_db ──► events (дедуп-окно dedup_window_hours)
 - Ошибки каналов никогда не бросаются наружу: модуль их глотает и логирует; статистика `{events, delivered, failed}` возвращается вызывающему коду.
 - Валидация конфигурации (`validate_config()`) выполняется при старте сервера и командой `ncheck-server notify-test`.
 
+### Распределённое сканирование агентами (пункт 5.1)
+
+Масштабирование сканирования за пределы одной машины и сканирование
+сегментов за NAT: сервер раздаёт подсети enrolled-агентам, каждый
+агент сканирует только свои сегменты в своей сети.
+
+```text
+ncheck-server scan-dispatch assign 10.99.0.0/24 --agent AG-1
+        │  (или POST /api/admin/v1/scan-dispatch/assignments)
+        ▼
+scan_assignments (status=assigned; уникальный частичный индекс
+по subnet WHERE status='assigned' — один активный сегмент у одного агента)
+        │  агентный цикл: GET /api/v1/agents/scan-tasks (Bearer agnt_)
+        ▼
+агент заявляет задачу (claimed_at; TTL — scan_dispatch.claim_ttl_seconds,
+просроченная заявка возвращается в очередь)
+        │  scanner.build_snapshot(subnet, []) на хосте агента
+        ▼
+POST /api/v1/agents/scan-results → store.record_agent_scan_result
+        │  db.save_snapshot_to_db(mode='agent_scan')
+        ▼
+scan_runs.source_agent_id = агент-источник; scan_devices, devices,
+события — общим кодом; назначение → completed (дубль отчёта — 409)
+```
+
+- Выключено по умолчанию (`scan_dispatch.enabled = false`): при
+  выключенной функции `/api/v1/agents/scan-tasks` отвечает пустым
+  списком задач, назначения при этом создавать можно.
+- Статусы/прогресс — `GET /api/scan-dispatch` (viewer+) и
+  `ncheck-server scan-dispatch list`; назначение/отзыв — роль admin.
+- Защита от дублей: один активный сегмент не назначается двум агентам
+  (уникальный индекс), завершённое назначение не принимает повторный
+  отчёт (статус), устройства пишутся общим `upsert_device` (по MAC,
+  затем IP) — пересекающиеся подсети не плодят дубли устройств.
+
 ## Агент
 
-Цепочка: **сбор инвентаря → отчёт на сервер**.
+Цепочка: **сбор инвентаря → отчёт на сервер** (плюс задачи
+распределённого скана, пункт 5.1).
 
 1. `collector.collect_inventory()` — неинтрузивный сбор: на Windows через PowerShell CIM (`Win32_ComputerSystem`, `Win32_OperatingSystem`, `Win32_BIOS`, сетевые адаптеры), на Linux — `/etc/os-release`, DMI, `/proc/cpuinfo`, `/sys/class/net`. Основной IPv4 выбирается по маршруту по умолчанию (`_choose_primary_ip`). Сырые серийники не покидают хост: `hardware_id` — SHA-256 от UUID/machine-id.
 2. `collector.build_report()` формирует payload `schema_version = 1` (`{schema_version, agent_version, collected_at, inventory}`) и валидирует его `agent_schema.validate_report_payload()`.
 3. `client.enroll()` отправляет заявку на регистрацию (UUID `request_id`, имя ПК, ОС) и опрашивает состояние до одобрения администратором; полученный постоянный токен агента (`agnt_…`) сохраняется в `agent.json` (права файла ограничены).
 4. Цикл `client.run_agent(interval=300)` каждые `interval` секунд отправляет свежий отчёт POST'ом на `/api/v1/agents/report` с Bearer-токеном; сервер валидирует payload (`ReportValidationError` → 400), обогащает `devices` (upsert по MAC, затем IP) и хранит отчёты в `agent_reports` с обрезкой до `server.report_history_limit`.
 5. При отозванном/истёкшем токене (`AgentTokenRejected`) цикл останавливается и печатает инструкцию повторной регистрации (`ncheck-agent enroll --force`).
+6. Пункт 5.1: в том же цикле (`manage_dispatch = true`) агент забирает назначенные сервером сегменты (`dispatch.process_scan_dispatch`: `GET /api/v1/agents/scan-tasks`), сканирует их `scanner.build_snapshot` и отправляет результаты `POST /api/v1/agents/scan-results`. Ошибки отдельного сегмента логируются и не рвут цикл отчётов; отозванный токен останавливает агента, как обычно. Ручной один проход — `ncheck-agent scan`.
 
 ## Архитектурные правила зависимостей
 
