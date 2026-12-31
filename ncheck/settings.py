@@ -57,6 +57,19 @@ DEFAULT_CONFIG = {
     "reports": {
         "default_excel": "network_report.xlsx",
     },
+    # Резервное копирование базы данных (направление 3, п. 3.3).
+    "backup": {
+        # Периодическое копирование БД в фоне сервера (serve).
+        "enabled": False,
+        # Периодичность копий, часы.
+        "interval_hours": 24,
+        # Сколько последних копий хранить (ротация старых).
+        "keep": 7,
+        # Каталог копий; пусто — <каталог БД>/backups.
+        "dir": "",
+        # Проверять PRAGMA integrity_check до и после копии.
+        "integrity_check": True,
+    },
     "server": {
         "host": "127.0.0.1",
         "port": 8080,
