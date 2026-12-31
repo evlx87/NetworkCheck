@@ -196,7 +196,11 @@ jobs:
         shell: bash
         env:
           QT_QPA_PLATFORM: offscreen
-        run: python -c "import ncheck.admin_gui.qt_app; print('qt_app import OK')"
+        run: |
+          # Колесо ставится --no-deps, поэтому для импорта пакета
+          # доставляем базовые зависимости из requirements.txt.
+          python -m pip install -r requirements.txt
+          python -c "import ncheck.admin_gui.qt_app; print('qt_app import OK')"
 
       - name: Ensure Inno Setup (для setup.exe)
         shell: bash
