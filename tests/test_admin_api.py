@@ -639,6 +639,13 @@ def test_apiclient_end_to_end(real_client, tmp_db_path, tmp_path):
     health = real_client.health()
     assert health["ok"] is True and health["status"] == "ok"
 
+    # План 5.4: сводные эндпоинты дашборда доступны ApiClient-клиенту.
+    overview = real_client.overview()
+    assert overview["agents"]["total"] >= 0
+    assert "devices" in overview and "scans" in overview
+    health_stats = real_client.health_stats()
+    assert "uptime_seconds" in health_stats
+
     conn = _conn(tmp_db_path)
     try:
         store.create_enroll_request(conn, "req-api", hostname="host-api")

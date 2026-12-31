@@ -17,7 +17,9 @@ from types import SimpleNamespace
 import pytest
 
 from ncheck.admin_gui import ui_qt
-from ncheck.admin_gui.core import ROLES, AdminController, rows_for_table
+from ncheck.admin_gui.core import (ROLES, AdminController,
+                                   _format_uptime, overview_cards,
+                                   rows_for_table)
 from ncheck.apiclient import ApiClientError
 
 GUI_DIR = Path(__file__).resolve().parents[1] / "ncheck" / "admin_gui"
@@ -87,6 +89,22 @@ class FakeApi:
                  "subnet": "192.168.1.0/24"},
             ], "total": 1},
             "download_report": (b"REPORT", "report-scan-4.json"),
+            # План 5.4: сводка дашборда (контракт /api/overview).
+            "overview": {
+                "time": "2026-12-31T00:00:00+00:00", "version": "2.3.1",
+                "devices": {"total": 10, "online": 7, "offline": 2,
+                            "conflict": 1},
+                "agents": {"total": 3, "online": 2, "offline": 1,
+                           "pending": 0},
+                "scans": {
+                    "total": 42,
+                    "last": {"started_at": "2026-12-30T09:00:00+00:00",
+                             "subnet": "192.168.1.0/24",
+                             "online_count": 7, "total_hosts": 254},
+                },
+                "api_keys": {"expiring_soon": 1, "warn_days": 14},
+            },
+            "health_stats": {"uptime_seconds": 90061.0},
         }
 
     def _record(self, name, *args, **kwargs):
@@ -162,6 +180,12 @@ class FakeApi:
 
     def download_report(self, scan_id, fmt="xlsx"):
         return self._record("download_report", scan_id, fmt=fmt)
+
+    def overview(self):
+        return self._record("overview")
+
+    def health_stats(self):
+        return self._record("health_stats")
 
 
 @pytest.fixture
@@ -494,3 +518,86 @@ def test_main_without_pyside6_prints_install_hint(capsys, monkeypatch):
     code = ui_qt.main([])
     assert code == 2
     assert "PySide6" in capsys.readouterr().err
+
+
+# --- сводный дашборд «Обзор» (план развития 5.4) ------------------------------
+
+def test_overview_returns_server_payload(ctrl):
+    controller, api = ctrl
+    payload = controller.overview()
+    assert payload["version"] == "2.3.1"
+    assert payload["agents"]["total"] == 3
+    assert api.calls[0][0] == "overview"
+
+
+def test_overview_rejects_non_dict_payload(ctrl):
+    controller, api = ctrl
+    api.responses["overview"] = ["не", "словарь"]
+    with pytest.raises(ValueError):
+        controller.overview()
+
+
+def test_health_stats_returns_payload(ctrl):
+    controller, api = ctrl
+    payload = controller.health_stats()
+    assert payload["uptime_seconds"] == 90061.0
+    assert api.calls[0][0] == "health_stats"
+
+
+def test_overview_error_propagates(ctrl):
+    controller, api = ctrl
+    api.errors["overview"] = ApiClientError("Сервер недоступен")
+    with pytest.raises(ApiClientError):
+        controller.overview()
+
+
+def test_overview_cards_full_payload(ctrl):
+    controller, _ = ctrl
+    cards = overview_cards(controller.overview(),
+                           health_stats=controller.health_stats(),
+                           builds=controller.builds())
+    by_key = {card["key"]: card for card in cards}
+    assert len(cards) == 6
+    assert by_key["agents"]["value"] == 3
+    assert "ожидают регистрации 0" in by_key["agents"]["detail"]
+    assert by_key["agents"]["tab"] == "agents"
+    assert by_key["devices"]["value"] == 10
+    assert by_key["devices"]["tab"] is None
+    assert by_key["scans"]["value"] == 42
+    assert "192.168.1.0/24" in by_key["scans"]["detail"]
+    assert by_key["scans"]["tab"] == "reports"
+    assert by_key["keys"]["value"] == 1
+    assert "14" in by_key["keys"]["detail"]
+    assert by_key["keys"]["tab"] == "keys"
+    assert by_key["build"]["value"] == "2.2.1"  # целевая сборка FakeApi
+    assert by_key["server"]["value"] == "2.3.1"
+    assert "1 дн 1 час" in by_key["server"]["detail"]  # 90061 секунд
+
+
+def test_overview_cards_empty_payload_tolerated():
+    cards = overview_cards({})
+    by_key = {card["key"]: card for card in cards}
+    assert len(cards) == 6
+    assert by_key["agents"]["value"] == "—"
+    assert by_key["scans"]["detail"] == "сканов ещё не было"
+    assert by_key["keys"]["detail"] == "скоро истекающих нет"
+    assert by_key["build"]["value"] == "—"
+    assert by_key["build"]["detail"] == "целевая сборка не назначена"
+    assert by_key["server"]["detail"] == "аптайм: —"
+
+
+def test_overview_cards_no_target_build():
+    cards = overview_cards({"version": "1.0"},
+                           builds=[{"version": "1.0", "is_target": 0}])
+    by_key = {card["key"]: card for card in cards}
+    assert by_key["build"]["value"] == "—"
+    assert by_key["build"]["detail"] == "целевая сборка не назначена"
+
+
+def test_format_uptime_edge_cases():
+    assert _format_uptime(None) == "—"
+    assert _format_uptime(0) == "—"
+    assert _format_uptime("битое") == "—"
+    assert _format_uptime(45) == "45 сек"
+    assert _format_uptime(3600) == "1 час"
+    assert _format_uptime(90061) == "1 дн 1 час 1 мин"

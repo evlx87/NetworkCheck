@@ -8,7 +8,8 @@
 исполняется в CI без дисплея; вся прикладная логика вынесена в
 безголовый :mod:`ncheck.admin_gui.core` и покрыта тестами.
 
-Экраны: заявки на регистрацию (одобрение/отклонение), агенты
+Экраны: сводный дашборд «Обзор» (KPI-карточки, план развития 5.4),
+заявки на регистрацию (одобрение/отклонение), агенты
 (ротация/отзыв токенов, интервал отчётов, push-триггер обновления),
 API-ключи (выпуск/отзыв), сборки (загрузка по HTTP, promote/delete),
 отчёты (скачивание по сканам), события (журнал с фильтром),
@@ -20,13 +21,14 @@ API-ключи (выпуск/отзыв), сборки (загрузка по HT
 import logging
 import sys
 
-from PySide6.QtCore import QSettings, QTimer
+from PySide6.QtCore import QSettings, QTimer, Qt
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
     QDialog,
     QFileDialog,
     QFormLayout,
+    QGridLayout,
     QHBoxLayout,
     QHeaderView,
     QInputDialog,
@@ -43,7 +45,7 @@ from PySide6.QtWidgets import (
 )
 
 from ncheck.admin_gui.core import (REPORT_FORMATS, ROLES,
-                                   AdminController)
+                                   AdminController, overview_cards)
 from ncheck.apiclient import ApiClient, ApiClientError
 
 logger = logging.getLogger(__name__)
@@ -587,6 +589,118 @@ class SettingsTab(QWidget):
         self.refresh()
 
 
+class _CardButton(QPushButton):
+    """Кликабельная карточка сводки: заголовок, значение, детали.
+
+    Кликабельна только карточка с ключом вкладки (``tab``); клик
+    вызывает ``on_click(key)`` (план развития 5.4).
+    """
+
+    def __init__(self, card, on_click):
+        super().__init__()
+        self.card_key = card.get("key")
+        self.setFocusPolicy(Qt.NoFocus)
+        layout = QVBoxLayout(self)
+        self.title_label = QLabel(_text(card.get("title")))
+        self.value_label = QLabel(_text(card.get("value")))
+        self.detail_label = QLabel(_text(card.get("detail")))
+        self.title_label.setStyleSheet("font-size: 11px; color: #555;")
+        self.value_label.setStyleSheet("font-size: 20px; font-weight: bold;")
+        self.detail_label.setStyleSheet("font-size: 11px; color: #555;")
+        for label in (self.title_label, self.value_label, self.detail_label):
+            label.setWordWrap(True)
+            layout.addWidget(label)
+        self.setMinimumHeight(96)
+        self.setStyleSheet(
+            "QPushButton { border: 1px solid #c8c8c8; border-radius: 6px;"
+            " background: #fbfbfb; }"
+            "QPushButton:hover { border: 1px solid #4a90d9; }"
+        )
+        if card.get("tab"):
+            self.clicked.connect(
+                lambda _checked=False: on_click(self.card_key)
+            )
+
+
+class OverviewTab(QWidget):
+    """Сводный дашборд: KPI-карточки из /api/overview (план развития 5.4).
+
+    Данные берутся с тех же эндпоинтов, что и веб-дашборд
+    (``/api/overview``, ``/api/health-stats``); список сборок даёт
+    контроллер для карточки «Целевая сборка». При недоступном API
+    карточки показывают ``—`` и сообщение об ошибке — GUI не падает.
+    Клик по карточке с ключом вкладки переключает вкладку
+    (``set_navigator``).
+    """
+
+    title_text = "Обзор"
+
+    def __init__(self, controller, on_navigate=None):
+        super().__init__()
+        self.controller = controller
+        self._on_navigate = on_navigate
+        self._card_buttons = {}
+        layout = QVBoxLayout(self)
+        top_row = QHBoxLayout()
+        self.refresh_button = QPushButton(text="Обновить")
+        self.refresh_button.clicked.connect(self.refresh)
+        top_row.addWidget(self.refresh_button)
+        top_row.addStretch(1)
+        layout.addLayout(top_row)
+        self.error_label = QLabel()
+        self.error_label.setWordWrap(True)
+        self.error_label.setStyleSheet("color: #b00020;")
+        self.error_label.hide()
+        layout.addWidget(self.error_label)
+        self.grid = QGridLayout()
+        self.grid.setSpacing(10)
+        layout.addLayout(self.grid)
+        layout.addStretch(1)
+
+    def set_navigator(self, callback):
+        """Задать callback ``navigate(tab_key)`` (главное окно)."""
+        self._on_navigate = callback
+
+    def refresh(self):
+        """Перечитать карточки; при ошибке API — ``—`` и сообщение."""
+        try:
+            overview = self.controller.overview()
+        except (ApiClientError, ValueError) as exc:
+            logger.warning("Не удалось загрузить сводку: %s", exc)
+            self._fill_cards(overview_cards({}))
+            self.error_label.setText(f"Ошибка загрузки данных сервера: {exc}")
+            self.error_label.show()
+            return
+        health = None
+        try:
+            health = self.controller.health_stats()
+        except (ApiClientError, ValueError):
+            health = None  # вторичный источник не ломает карточки
+        builds = None
+        try:
+            builds = self.controller.builds()
+        except (ApiClientError, ValueError):
+            builds = None
+        self.error_label.hide()
+        self._fill_cards(overview_cards(overview, health_stats=health,
+                                        builds=builds))
+
+    def _fill_cards(self, cards):
+        """Пересобрать сетку карточек (число карточек фиксировано)."""
+        for button in self._card_buttons.values():
+            self.grid.removeWidget(button)
+            button.deleteLater()
+        self._card_buttons = {}
+        for index, card in enumerate(cards):
+            button = _CardButton(card, self._navigate)
+            self._card_buttons[card.get("key")] = button
+            self.grid.addWidget(button, index // 3, index % 3)
+
+    def _navigate(self, tab_key):
+        if tab_key and self._on_navigate is not None:
+            self._on_navigate(tab_key)
+
+
 class MainWindow(QMainWindow):
     """Главное окно: вкладки MVP + статусная строка подключения."""
 
@@ -598,6 +712,8 @@ class MainWindow(QMainWindow):
         self.resize(980, 620)
 
         self.tabs = QTabWidget()
+        self.overview_tab = OverviewTab(controller)
+        self.overview_tab.set_navigator(self._navigate_from_overview)
         self.enrollments_tab = EnrollmentsTab(controller, "Заявки")
         self.agents_tab = AgentsTab(controller, "Агенты")
         self.keys_tab = KeysTab(controller, "API-ключи")
@@ -605,9 +721,9 @@ class MainWindow(QMainWindow):
         self.reports_tab = ReportsTab(controller, "Отчёты")
         self.events_tab = EventsTab(controller, "События")
         self.settings_tab = SettingsTab(controller)
-        for tab in (self.enrollments_tab, self.agents_tab, self.keys_tab,
-                    self.builds_tab, self.reports_tab, self.events_tab,
-                    self.settings_tab):
+        for tab in (self.overview_tab, self.enrollments_tab,
+                    self.agents_tab, self.keys_tab, self.builds_tab,
+                    self.reports_tab, self.events_tab, self.settings_tab):
             build = getattr(tab, "build", None)
             if callable(build):
                 build()
@@ -632,6 +748,14 @@ class MainWindow(QMainWindow):
         else:
             detail = "подключено"
         self._status_label.setText(f"{self.base_url} · сервер: {detail}")
+
+    def _navigate_from_overview(self, tab_key):
+        """Переключить вкладку по ключу карточки «Обзора» (план 5.4)."""
+        targets = {"agents": self.agents_tab, "reports": self.reports_tab,
+                   "keys": self.keys_tab}
+        widget = targets.get(str(tab_key or ""))
+        if widget is not None:
+            self.tabs.setCurrentWidget(widget)
 
     def _refresh_current(self):
         widget = self.tabs.currentWidget()

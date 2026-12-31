@@ -131,6 +131,14 @@ class ApiClient:
         """Статус сервера (публичный маршрут /api/health)."""
         return self._request("GET", "/api/health")
 
+    def overview(self):
+        """Сводка KPI сервера (/api/overview; план развития 5.4)."""
+        return self._request("GET", "/api/overview")
+
+    def health_stats(self):
+        """Снимок метрик здоровья сервера (/api/health-stats; план 5.4)."""
+        return self._request("GET", "/api/health-stats")
+
     def list_agents(self, status=None, limit=None, offset=None, **params):
         """Список агентов (существующий дашборд-маршрут /api/agents)."""
         query = dict(params)
