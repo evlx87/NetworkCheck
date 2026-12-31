@@ -22,7 +22,7 @@ import logging
 import secrets
 from datetime import timedelta
 
-from ncheck import db
+from ncheck import audit_chain, db
 from ncheck.timeutil import iso_utc, parse_time, utc_now
 
 
@@ -329,24 +329,50 @@ def record_expiring_api_key_events(conn=None, db_path=None,
 
 
 def record_audit(conn, actor, action, details="", ip="", now=None):
-    """Пишет запись журнала аудита. Ошибки журнала не должны ломать
-    основной запрос: вызывающий код оборачивает вызов в try/except.
+    """Пишет запись журнала аудита (пункт 4.1: хеш-цепочка).
+
+    Ошибки журнала не должны ломать основной запрос: вызывающий код
+    оборачивает вызов в try/except. Каждая запись хранит prev_hash
+    (хеш предыдущей записи; у первой — genesis-константа) и hash —
+    каноническое представление задокументировано в ncheck/audit_chain.py.
     """
     now_dt = parse_time(now) if now is not None else utc_now()
-    conn.execute(
-        """
-        INSERT INTO audit_log (created_at, actor, action, details, ip)
-        VALUES (?, ?, ?, ?, ?)
-        """,
-        (
-            iso_utc(now_dt),
-            str(actor or "")[:128],
-            str(action or "")[:64],
-            str(details or "")[:512],
-            str(ip or "")[:64],
-        ),
+    values = (
+        iso_utc(now_dt),
+        str(actor or "")[:128],
+        str(action or "")[:64],
+        str(details or "")[:512],
+        str(ip or "")[:64],
     )
-    conn.commit()
+    own_transaction = not conn.in_transaction
+    if own_transaction:
+        # BEGIN IMMEDIATE сериализует пару «чтение хвоста цепочки —
+        # запись записи» между процессами: две копии сервера над одной
+        # БД не могут получить один и тот же prev_hash.
+        conn.execute("BEGIN IMMEDIATE")
+    try:
+        tail = conn.execute(
+            "SELECT hash FROM audit_log ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        prev_hash = (
+            tail["hash"]
+            if tail is not None and tail["hash"]
+            else audit_chain.GENESIS_HASH
+        )
+        record_hash = audit_chain.compute_record_hash(prev_hash, *values)
+        conn.execute(
+            """
+            INSERT INTO audit_log (
+                created_at, actor, action, details, ip, prev_hash, hash
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (*values, prev_hash, record_hash),
+        )
+        conn.commit()
+    except Exception:
+        if own_transaction and conn.in_transaction:
+            conn.rollback()
+        raise
 
 
 def prune_audit(conn, retention_days, now=None):
@@ -362,6 +388,12 @@ def prune_audit(conn, retention_days, now=None):
     cur = conn.execute(
         "DELETE FROM audit_log WHERE created_at < ?", (cutoff,)
     )
+    removed = cur.rowcount or 0
+    if removed:
+        # Retention законно удаляет старые записи: перякориваем хеш-
+        # цепочку (пункт 4.1), чтобы verify-chain не сообщал о разрыве
+        # в начале журнала.
+        audit_chain.reanchor_chain(conn)
     conn.commit()
     logger.info(
         "Очистка журнала аудита: удалено %s записей старше %s дней",
