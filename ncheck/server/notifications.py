@@ -30,7 +30,7 @@ import urllib.request
 from email.message import EmailMessage
 from urllib.parse import urlparse
 
-from ncheck import db, settings
+from ncheck import db, metrics, settings
 from ncheck.timeutil import now_iso
 
 
@@ -396,6 +396,8 @@ def notify_pending_events(db_path=None, cfg=None, limit=200):
                     sender(event, subject, text)
                 except Exception as exc:
                     stats["failed"] += 1
+                    metrics.NOTIFICATION_DELIVERIES.inc(
+                        channel=channel, status="error")
                     logger.warning(
                         "Не удалось доставить событие %s (%s) через %s: %s",
                         event["id"], event["event_type"], channel, exc,
@@ -410,6 +412,8 @@ def notify_pending_events(db_path=None, cfg=None, limit=200):
                     (event["id"], channel, now_iso()),
                 )
                 stats["delivered"] += 1
+                metrics.NOTIFICATION_DELIVERIES.inc(
+                    channel=channel, status="success")
                 logger.info(
                     "Уведомление доставлено: событие %s (%s) -> %s",
                     event["id"], event["event_type"], channel,

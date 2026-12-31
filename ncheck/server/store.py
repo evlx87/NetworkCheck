@@ -2185,6 +2185,20 @@ def query_events(conn, event_type=None, limit=DEFAULT_PAGE_LIMIT, offset=0,
     return items, int(total)
 
 
+def count_devices(conn):
+    """Всего устройств в базе (метрика ``ncheck_devices_total``, п. 3.2).
+
+    При недоступной таблице (старая БД без миграций) возвращает 0 —
+    счётчик метрик не должен ронять ``/metrics``.
+    """
+    try:
+        return int(conn.execute("SELECT COUNT(*) FROM devices").fetchone()[0])
+    except Exception:
+        logger.debug("Таблица devices недоступна для счётчика метрик",
+                     exc_info=True)
+        return 0
+
+
 def build_overview(conn, stale_after_seconds=900, now=None):
     """Сводка для KPI-карточек дашборда."""
     now_dt = parse_time(now) if now is not None else utc_now()

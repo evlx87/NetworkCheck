@@ -111,6 +111,8 @@ ncheck-server serve --cert server.pem --key server.key  # встроенный H
 | GET | `/` | не требуется | Веб-дашборд (публичная HTML-оболочка, данные из `/api/*`) |
 | GET | `/favicon.ico` | не требуется | Пустой ответ **204** |
 | GET | `/api/health` | не требуется (публичный) | Проверка работоспособности |
+| GET | `/metrics` | не требуется (публичный) | Метрики Prometheus (text exposition 0.0.4); см. раздел «`/metrics` и `/api/health-stats`» |
+| GET | `/api/health-stats` | ключ, **viewer** | JSON-сводка метрик для виджета «Здоровье сервера» |
 | GET | `/api/overview` | ключ, **viewer** | Сводка KPI: устройства, агенты, сканы |
 | GET | `/api/stats` | ключ, **viewer** | Аналитика: динамика сканов, распределения активов, активность событий |
 | GET | `/api/agents` | ключ, **viewer** | Агенты: статусы и последний инвентарь |
@@ -152,7 +154,7 @@ ncheck-server serve --cert server.pem --key server.key  # встроенный H
 | POST | `/api/admin/v1/builds/<build_id>/promote` | ключ, **admin** | Назначить сборку целевой |
 | DELETE | `/api/admin/v1/builds/<build_id>` | ключ, **admin** | Удалить сборку (файл и запись) |
 
-При `server.auth_required = true` все эндпоинты, кроме `/api/health` и `/api/v1/agents/*`, требуют API-ключ: запрос без ключа получает **401**, с ключом недостаточной роли — **403** (см. «Коды ошибок»).
+При `server.auth_required = true` все эндпоинты, кроме `/api/health` и `/api/v1/agents/*`, требуют API-ключ: запрос без ключа получает **401**, с ключом недостаточной роли — **403** (см. «Коды ошибок»). `/metrics` не относится к `/api/*` и публичен по построению (агрегированные метрики без секретов — см. ниже).
 
 ## Контракт данных: пагинация, фильтры, сортировка
 
@@ -326,6 +328,24 @@ SSH-портом (22/2222) и сохраняет наблюдения в таб�
 ```
 
 `devices.online` — сумма `occupied` + `conflict`; в `agents` добавляется счётчик `revoked`, если есть отозванные; `scans.last` — последняя запись `scan_runs` или `null`.
+
+### `/metrics` и `/api/health-stats` (направление 3, п. 3.2)
+
+`GET /metrics` — метрики Prometheus в формате text exposition **0.0.4** (`Content-Type: text/plain; version=0.0.4; charset=utf-8`). Эндпоинт **публичный** (без API-ключа): Prometheus обычно скрапит без аутентификации, а все метрики — агрегированные счётчики: в них нет ни IP, ни имён хостов, ни API-ключей. Rate лимитинг на `/metrics` не распространяется (он покрывает только `/api/*`); при необходимости ограничьте доступ на уровне фаерволла или reverse-proxy (см. `docs/deployment.md`).
+
+Метрики (модуль `ncheck/metrics.py`, в памяти процесса; обнуляются при перезапуске сервера):
+
+| Метрика | Тип | Метки | Где инструментирована |
+|---|---|---|---|
+| `ncheck_scans_total` | counter | `result` (success/error) | конец скана в `server/scan_service.py` |
+| `ncheck_scan_duration_seconds` | histogram | `result` | там же: длительность `run_network_scan` |
+| `ncheck_enrichment_errors_total` | counter | `reason` (hostlens/oui) | `enrichment.py`: сбой hostlens, сбой OUI-lookup |
+| `ncheck_notification_delivery_total` | counter | `channel`, `status` (success/error) | `server/notifications.py`: доставка по каналам |
+| `ncheck_agent_lease_events_total` | counter | `event` (acquired/extended/skipped/released) | `server/lease.py`: аренды планировщика |
+| `ncheck_uptime_seconds` | gauge | — | время работы процесса (монотонные часы) |
+| `ncheck_devices_total` | gauge | — | число устройств из БД на момент рендера |
+
+`GET /api/health-stats` (ключ, **viewer**) — те же данные в JSON для виджета «Здоровье сервера» на дашборде: `uptime_seconds`, `scans`, `scan_duration_seconds`, `enrichment_errors`, `notifications`, `lease_events`, `devices_total`.
 
 ## Коды ошибок
 
