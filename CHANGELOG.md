@@ -6,6 +6,22 @@
 
 ## [Unreleased]
 
+### Changed
+
+- **Документация актуализирована после закрытия плана v2.2.x**:
+  `UPDATE_PLAN.md` очищен от выполненных пунктов — остались только
+  актуальные задачи (тренд занятости подсетей, DHCP-фингерпринты 2.5)
+  и правила работы; в README обновлены счётчики тестов/покрытия
+  (1928 тестов, 98.5%), список возможностей и состояние плана;
+  `docs/data-model.md` — серверная схема v10 и клиентская v9, хеш-цепочка
+  аудита, таблицы `scheduler_leases`/`event_states`/`agent_settings`/
+  `agent_builds`/`scan_assignments`/`device_ports`/`device_ssh_keys`;
+  `docs/development.md` — job `security-audit`, nightly e2e-Workflow,
+  счётчики тестов; `docs/reports.md` — сборка дашборда из `web-src/`,
+  полный список вкладок, вход по сессии, экспорт free-ips;
+  `docs/mutation-testing.md` и `docs/index.md` — актуальные цифры и
+  описание.
+
 ### Security
 
 - **mTLS для агентов (направление 4, п. 4.2)**: опциональный mutual

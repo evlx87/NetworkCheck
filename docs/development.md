@@ -23,7 +23,7 @@ pip install -e ".[dev,server,agent]"   # ядро + ruff/pytest-cov + серве
 # Быстрая проверка синтаксиса
 .venv/bin/python -m compileall -q ncheck tests
 
-# Тесты с покрытием (сейчас 1128 тестов, покрытие ncheck/ — 100%)
+# Тесты с покрытием (сейчас 1928 тестов, покрытие ncheck/ — 98.5%)
 .venv/bin/python -m pytest --cov=ncheck --cov-report=term-missing
 
 # Статический анализ (ruff: PEP8 E/W/F, длина строки 100)
@@ -135,9 +135,15 @@ done
 |---|---|---|
 | `test` | Ubuntu, Python 3.11 / 3.12 / 3.13 | `pip install -e ".[dev,server,agent]"` → `compileall` → `pytest --cov` (XML-отчёт артефактом на 3.12) → `ruff check` → smoke `--version` всех трёх entrypoint'ов и `python -m ncheck --version` |
 | `windows-smoke` | windows-latest, Python 3.12 | те же шаги без артефакта покрытия |
+| `security-audit` | ubuntu-latest | `pip-audit` по закреплённым зависимостям (база OSV; исключение — GHSA-rr9w-vmjp-9cg9, pillow ImageMath, фикс не выпущен) |
 
 PR мержится только после зелёного CI. Изменения идут через pull request в
 `main`; force-push в защищённую историю не используется.
+
+Ночной workflow `.github/workflows/nightly.yml` (ежедневно в 03:17 UTC,
+режим `workflow_dispatch` также доступен) выполняет сквозную e2e-цепочку:
+`init-db → API-ключ → serve → enroll/одобрение → отчёт агента → реальный
+скан ncheck --no-save → graceful stop` (направление 3, п. 3.1).
 
 ## Релизы
 

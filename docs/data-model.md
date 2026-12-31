@@ -182,6 +182,30 @@ issuer, срок действия и SAN — чтобы карточка отв�
 момент чтения). Offline-записи реестра не обрабатываются: их баннеры
 устарели.
 
+### device_ports — открытые порты устройств
+
+Клиентская миграция v5: `device_id` (PK, FK → `devices(id)` CASCADE) +
+`open_ports` (JSON-список) — «последний профиль» портов для карточки
+устройства.
+
+### device_ssh_keys — SSH host keys (пункт 2.4)
+
+Клиентская миграция v6 (направление 2, п. 2.4): наблюдения host-key на
+SSH-портах — отпечаток как стабильный идентификатор устройства
+(переживает смену сетевой карты и DHCP).
+
+| Колонка | Назначение |
+|---|---|
+| `id` | PK |
+| `device_id` | FK → `devices(id)` ON DELETE CASCADE |
+| `ip`, `port` | Адрес и порт на момент наблюдения; ключ строки — `(device_id, port)` UNIQUE |
+| `key_type`, `fingerprint`, `key_bits`, `server_banner` | Тип ключа, отпечаток (формат ssh-keygen), битность, баннер |
+| `first_seen`, `last_seen` | Время первого/последнего наблюдения |
+
+Индексы: по `device_id` и `fingerprint`. Смена отпечатка фиксируется
+событием `SSH_KEY_CHANGED` (дедупликация — стандартная); отпечатки
+видны в карточке устройства (`ssh_keys` в API).
+
 ### notification_log — журнал доставки уведомлений
 
 Серверная миграция v2 клиентской схемы.
@@ -218,7 +242,9 @@ issuer, срок действия и SAN — чтобы карточка отв�
 
 ## Серверная база (ncheck/server/store.py)
 
-Серверные таблицы версионируются отдельно: версия хранится в таблице `schema_meta` (ключ `'server'`), а не в `PRAGMA user_version` (он один на файл базы). Актуальная версия — `SERVER_SCHEMA_VERSION = 6`.
+Серверные таблицы версионируются отдельно: версия хранится в таблице `schema_meta` (ключ `'server'`), а не в `PRAGMA user_version` (он один на файл базы). Актуальная версия — `SERVER_SCHEMA_VERSION = 10` (миграции v4–v10:
+аренды планировщика, состояния событий, заявки на регистрацию, настройки
+агентов, сборки агентов, хеш-цепочка аудита, распределённое сканирование).
 
 | Таблица | Назначение и ключевые поля |
 |---|---|
@@ -227,8 +253,13 @@ issuer, срок действия и SAN — чтобы карточка отв�
 | `agent_enroll_requests` | Заявки на регистрацию (миграция v6): `request_id` UNIQUE (UUID агента), `hostname`, `os_info`, `remote_ip`, `created_at`, `expires_at`, `status` (`pending`/`approved`/`rejected`), `decided_at`, `decided_by`, `agent_pk` FK → `agents(id)` SET NULL, `issued_token` (передаётся агенту один раз, затем очищается). Индекс по `status`; просроченные заявки удаляются при создании новых |
 | `agent_enrollment_tokens` | Legacy: токены регистрации не используются (переход на одобрение заявок); таблица сохраняется в существующих базах |
 | `agent_reports` | Отчёты агентов: `agent_pk` FK → `agents(id)` CASCADE, `received_at`, `collected_at`, `schema_version`, `payload_json`. Индекс `(agent_pk, id DESC)`; старшие отчёты обрезываются до `server.report_history_limit` |
+| `scheduler_leases` | Аренды фоновых задач (миграция v4): `name` PK, `owner` (`имя-хоста:pid`), `heartbeat_at`, `expires_at` — защита от дублей скана и ретенции между процессами |
+| `event_states` | Состояния событий workflow ack/resolve (миграция v5): `event_id` PK FK → `events(id)` CASCADE, `state`, `actor`, `updated_at`; события без строки считаются открытыми |
+| `agent_settings` | Server-driven конфигурация агентов (миграция v7, пункт 6.2): `agent_id` (`''` — глобальная настройка) + `key` + `value`, UNIQUE(`agent_id`, `key`); выдача агенту — `GET /api/v1/agents/config` |
+| `agent_builds` | Сборки агентов для pull-обновлений (миграция v8, пункт 6.3): `version` UNIQUE, `filename`, `sha256`, `size_bytes`, `notes`, `is_target`, `uploaded_at`; та же миграция добавила в `agents` колонки `update_status`/`update_detail`/`update_reported_at` |
+| `scan_assignments` | Распределённое сканирование (миграция v10, пункт 5.1): `subnet`, `agent_pk` FK → `agents(id)`, `status` (`assigned`/`completed`/`failed`/`revoked`), `assigned_at`/`assigned_by`/`claimed_at`/`completed_at`/`note`; уникальный частичный индекс по активному `subnet` — один сегмент не может быть назначен двум агентам; TTL заявки — `scan_dispatch.claim_ttl_seconds`; миграция добавила `scan_runs.source_agent_id` |
 | `api_keys` | API-ключи RBAC (миграция v2, `auth.AUTH_SCHEMA`): `key_hash` UNIQUE (SHA-256 `nk_…`), `label`, `role` (`viewer`/`operator`/`admin`), `created_at`, `expires_at`, `revoked_at`, `last_used_at` |
-| `audit_log` | Журнал аудита (v2): `created_at`, `actor`, `action`, `details`, `ip`; индекс по `created_at DESC`; очистка `prune_audit()` по `server.audit_retention_days` |
+| `audit_log` | Журнал аудита (v2): `created_at`, `actor`, `action`, `details`, `ip`; индекс по `created_at DESC`; очистка `prune_audit()` по `server.audit_retention_days`. Миграция v9 (пункт 4.1) добавила `prev_hash`/`hash` — хеш-цепочка записей (`ncheck/audit_chain.py`): проверка `ncheck-server audit verify-chain`, бэкфилл старых записей — `audit_chain.backfill_audit_chain` |
 
 Хранятся только хеши: сырые токены агентов и API-ключи не сохраняются. Токен заявки (`issued_token`) хранится в открытом виде недолго — до момента выдачи агенту (после выдачи поле очищается), а просроченные заявки удаляются. Приём отчёта (`record_agent_report`) обогащает общую таблицу `devices` через тот же `db.upsert_device` (по MAC, затем по IP).
 
@@ -238,7 +269,7 @@ issuer, срок действия и SAN — чтобы карточка отв�
 
 ### Клиент: PRAGMA user_version
 
-- `MIGRATIONS = ((1, BASE_SCHEMA), (2, NOTIFICATION_SCHEMA), (3, DEVICE_CHANGES_SCHEMA), (4, TLS_CERTIFICATES_SCHEMA), (5, DEVICE_PORTS_SCHEMA), (6, SSH_KEYS_SCHEMA), (7, ASSET_LIFECYCLE_SCHEMA), (8, MONTHLY_STATS_SCHEMA))`; `SCHEMA_VERSION` = версия последней миграции (**8**).
+- `MIGRATIONS = ((1, BASE_SCHEMA), (2, NOTIFICATION_SCHEMA), (3, DEVICE_CHANGES_SCHEMA), (4, TLS_CERTIFICATES_SCHEMA), (5, DEVICE_PORTS_SCHEMA), (6, SSH_KEYS_SCHEMA), (7, ASSET_LIFECYCLE_SCHEMA), (8, MONTHLY_STATS_SCHEMA), (9, TOPOLOGY_SCHEMA))`; `SCHEMA_VERSION` = версия последней миграции (**9**).
 - Версия читается `PRAGMA user_version` (`current_schema_version`); `pending_migrations()` возвращает недостающие пары (версия, SQL). Операторы миграций идемпотентны (`IF NOT EXISTS`), поэтому база, созданная до появления `user_version`, обновляется без потери данных.
 - Каждая миграция применяется в своей транзакции `BEGIN IMMEDIATE; <SQL>; PRAGMA user_version = N; COMMIT` — прерванное обновление не оставляет базу в промежуточном состоянии.
 - Перед первой миграцией существующей базы создается резервная копия через SQLite backup API: `<имя>.v<текущая версия>.bak` рядом с файлом (`backup_database`).
@@ -254,7 +285,7 @@ ncheck db status    # версии клиентской и серверной с
 
 ### Сервер: schema_meta
 
-Аналогичный механизм для серверных таблиц: `SERVER_MIGRATIONS = ((1, SERVER_SCHEMA), (2, auth.AUTH_SCHEMA), (3, TOKEN_LIFETIME_SCHEMA))`, версия пишется в `schema_meta` Upsert'ом (`ON CONFLICT(key) DO UPDATE`). Резервная копия (`server-v<N>.bak`) создаётся только если серверные таблицы уже были в базе. Клиентский `PRAGMA user_version` серверные миграции не трогают.
+Аналогичный механизм для серверных таблиц: `SERVER_MIGRATIONS = ((1, SERVER_SCHEMA), (2, auth.AUTH_SCHEMA), (3, TOKEN_LIFETIME_SCHEMA), (4, SCHEDULER_LEASE_SCHEMA), (5, EVENT_STATE_SCHEMA), (6, ENROLL_REQUEST_SCHEMA), (7, AGENT_SETTINGS_SCHEMA), (8, AGENT_BUILDS_SCHEMA), (9, AUDIT_CHAIN_SCHEMA), (10, SCAN_DISPATCH_SCHEMA))`, версия пишется в `schema_meta` Upsert'ом (`ON CONFLICT(key) DO UPDATE`). Резервная копия (`server-v<N>.bak`) создаётся только если серверные таблицы уже были в базе. Клиентский `PRAGMA user_version` серверные миграции не трогают.
 
 ## Миграция legacy JSON
 
