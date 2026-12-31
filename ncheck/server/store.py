@@ -16,7 +16,7 @@ import shutil
 import time
 from datetime import timedelta
 
-from ncheck import __version__, db
+from ncheck import __version__, db, dedup
 from ncheck.completeness import (
     completeness_from_row,
     device_completeness,
@@ -1804,6 +1804,85 @@ def query_devices(conn, status=None, q=None, sort=None,
     return items, int(total)
 
 
+# --- Предложения дедупликации (план развития, п. 2.8) ---
+
+def dedup_registry_records(conn):
+    """Записи реестра для предложений дедупликации (план, п. 2.8).
+
+    Для каждого устройства собирает hostname, все наблюдавшиеся MAC
+    (primary + mac_addresses), текущий IP, открытые порты
+    (device_ports) и отпечатки SSH host keys (device_ssh_keys).
+    Формат записей — вход для ``dedup.find_dedup_suggestions``.
+    """
+    rows = conn.execute(
+        "SELECT d.id, d.hostname, d.primary_mac AS mac,"
+        " d.current_ip AS ip, d.status"
+        " FROM devices d ORDER BY d.id"
+    ).fetchall()
+    devices = []
+    for row in rows:
+        device = dict(row)
+        device["macs"] = [device.pop("mac")] if device.get("mac") else []
+        device["ports"] = []
+        device["ssh_keys"] = []
+        devices.append(device)
+    if not devices:
+        return devices
+
+    mac_rows = conn.execute(
+        "SELECT device_id, mac FROM mac_addresses ORDER BY device_id, id"
+    ).fetchall()
+    extra_macs = {}
+    for row in mac_rows:
+        extra_macs.setdefault(row["device_id"], []).append(row["mac"])
+
+    ports_rows = conn.execute(
+        "SELECT device_id, open_ports FROM device_ports"
+    ).fetchall()
+    ports_map = {
+        row["device_id"]: _parse_open_ports(row["open_ports"])
+        for row in ports_rows
+    }
+
+    key_rows = conn.execute(
+        "SELECT device_id, fingerprint FROM device_ssh_keys"
+        " WHERE fingerprint != '' ORDER BY device_id, port"
+    ).fetchall()
+    keys_map = {}
+    for row in key_rows:
+        keys_map.setdefault(row["device_id"], []).append(row["fingerprint"])
+
+    for device in devices:
+        # primary_mac дублируется в mac_addresses: убираем повторы,
+        # сохраняя исходный порядок (первый MAC — primary).
+        macs, seen = [], set()
+        for value in device["macs"] + extra_macs.get(device["id"], []):
+            key = str(value or "").strip().upper()
+            if key and key not in seen:
+                seen.add(key)
+                macs.append(value)
+        device["macs"] = macs
+        device["ports"] = sorted(_port_numbers(
+            {"open_ports": ports_map.get(device["id"], [])}
+        ))
+        device["ssh_keys"] = keys_map.get(device["id"], [])
+    return devices
+
+
+def query_dedup_suggestions(conn, limit=None, offset=0):
+    """Предложения дедупликации с пагинацией (план, п. 2.8).
+
+    Возвращает (items, total): items — запрошенная страница предложений
+    (отсортированы по уверенности: high раньше medium), total — полное
+    число предложений. ``limit=None`` — все предложения без пагинации.
+    Число записей реестра невелико, поэтому сравнение пар и пагинация
+    выполняются в Python (``dedup.find_dedup_suggestions``).
+    """
+    suggestions = dedup.find_dedup_suggestions(dedup_registry_records(conn))
+    total = len(suggestions)
+    if limit is None:
+        return suggestions[offset:], total
+    return suggestions[offset:offset + limit], total
 def enrichment_gaps(conn, status=None):
     """Отчёт «пробелы обогащения» по сети (пункт 2.7).
 
