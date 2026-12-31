@@ -288,6 +288,13 @@
   .freeips-blocks { padding: 4px 22px 18px; }
   .freeips-blocks h3 { margin: 16px 0 6px; font-size: 14px; color: var(--strong-text); }
   .freeips-blocks .small { margin: 0 0 8px; }
+  .enrichment-fields { padding: 4px 22px 12px; }
+  .enrichment-row { display: flex; align-items: center; gap: 10px; margin: 6px 0; }
+  .enrichment-label { flex: 0 0 280px; font-size: 13px; color: var(--strong-text); }
+  .enrichment-bar { flex: 1; height: 10px; background: #e5e7eb; border-radius: 5px; overflow: hidden; }
+  .enrichment-fill { height: 100%; background: #e6a23c; }
+  .enrichment-fill.hi { background: #67c23a; }
+  .enrichment-fill.lo { background: #f56c6c; }
   .bar > div { height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--accent), var(--accent-2)); }
   /* Полоса доступности в карточке устройства (направление 2, п. 2.2):
      одна точка на скан; цвет — статус скана. */
