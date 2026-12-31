@@ -295,6 +295,13 @@
   .freeips-blocks { padding: 4px 22px 18px; }
   .freeips-blocks h3 { margin: 16px 0 6px; font-size: 14px; color: var(--strong-text); }
   .freeips-blocks .small { margin: 0 0 8px; }
+  .enrichment-fields { padding: 4px 22px 12px; }
+  .enrichment-row { display: flex; align-items: center; gap: 10px; margin: 6px 0; }
+  .enrichment-label { flex: 0 0 280px; font-size: 13px; color: var(--strong-text); }
+  .enrichment-bar { flex: 1; height: 10px; background: #e5e7eb; border-radius: 5px; overflow: hidden; }
+  .enrichment-fill { height: 100%; background: #e6a23c; }
+  .enrichment-fill.hi { background: #67c23a; }
+  .enrichment-fill.lo { background: #f56c6c; }
   .bar > div { height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--accent), var(--accent-2)); }
   /* Полоса доступности в карточке устройства (направление 2, п. 2.2):
      одна точка на скан; цвет — статус скана. */
@@ -401,6 +408,7 @@ try {
     <button class="tab-btn" type="button" data-tab="notifications">Уведомления</button>
     <button class="tab-btn" type="button" data-tab="reports">Отчёты</button>
     <button class="tab-btn" type="button" data-tab="freeips">Свободные IP</button>
+    <button class="tab-btn" type="button" data-tab="enrichment">Обогащение</button>
     <button class="tab-btn" type="button" data-tab="stats">Аналитика</button>
     <button class="tab-btn" type="button" data-tab="audit">Аудит</button>
   </nav>
@@ -665,6 +673,26 @@ try {
     </div>
   </section>
 
+  <section class="panel hidden" id="tab-enrichment">
+    <div class="panel-head">
+      <div>
+        <h2>Обогащение карточек устройств</h2>
+        <p>Индикатор полноты: сколько из 12 полей карточки заполнено и чем — сканером, агентом или вручную. Честный отчёт «пробелы обогащения»: что дал сканер, а что нужно дополнить.</p>
+      </div>
+    </div>
+    <div class="toolbar">
+      <div class="small" id="enrichment-summary"></div>
+    </div>
+    <div class="small freeips-note hidden" id="enrichment-note"></div>
+    <div class="enrichment-fields" id="enrichment-fields"></div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Устройство</th><th>IP</th><th>Заполнено</th><th>Пробелы</th></tr></thead>
+        <tbody id="enrichment-worst-body"><tr><td class="empty" colspan="4">Загрузка…</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
   <section class="panel hidden" id="tab-stats">
     <div class="panel-head">
       <div>
@@ -802,6 +830,7 @@ const state = {
   compare: { result: null, error: '' },
   notifications: { data: null, error: '' },
   freeips: { data: null, error: '' },
+  enrichment: { data: null, error: '' },
   reports: { scans: [], error: '' },
 };
 
@@ -1144,6 +1173,22 @@ async function loadTab(tabKey) {
     renderFreeIps();
     return;
   }
+  if (tabKey === 'enrichment') {
+    if (STATIC_MODE) {
+      state.enrichment.data = null;
+      state.enrichment.error = 'Отчёт о обогащении доступен в живом режиме дашборда (API сервера).';
+    } else {
+      try {
+        state.enrichment.data = await getJSON('/api/enrichment-gaps');
+        state.enrichment.error = '';
+      } catch (error) {
+        state.enrichment.data = null;
+        state.enrichment.error = error.message || String(error);
+      }
+    }
+    renderEnrichment();
+    return;
+  }
   if (tabKey === 'audit') {
     if (STATIC_MODE) {
       state.audit.items = [];
@@ -1185,7 +1230,7 @@ async function loadAll(silent) {
   try {
     if (STATIC_MODE) {
       await loadOverview();
-      for (const tabKey of ['devices', 'scans', 'events', 'agents', 'freeips']) await loadTab(tabKey);
+      for (const tabKey of ['devices', 'scans', 'events', 'agents', 'freeips', 'enrichment']) await loadTab(tabKey);
       updateTabCounts();
       hideError();
       $('updated-at').textContent = 'Статический снимок · ' + formatTime((EMBEDDED || {}).time);
@@ -1326,6 +1371,64 @@ function renderScans() {
 
 // --- Свободные IP (направление 1 плана развития) -------------------------------
 const FREEIPS_MAX_ROWS = 200;
+
+// Пробелы обогащения (пункт 2.7): заполненность полей карточки по
+// сети и устройства с наименьшей полнотой.
+function renderEnrichment() {
+  const note = $('enrichment-note');
+  const fieldsBox = $('enrichment-fields');
+  const worstBody = $('enrichment-worst-body');
+  clear(fieldsBox);
+  clear(worstBody);
+  const data = state.enrichment.data;
+  if (state.enrichment.error || !data) {
+    note.textContent = state.enrichment.error || 'Отчёт недоступен';
+    note.classList.remove('hidden');
+    $('enrichment-summary').textContent = '';
+    return;
+  }
+  note.classList.add('hidden');
+  const total = (data.fields || [])[0] ? data.fields[0].total : 12;
+  $('enrichment-summary').textContent =
+    'Устройств: ' + data.devices_total + ' · Средняя полнота: '
+    + data.avg_filled + ' из ' + total + ' полей';
+  (data.fields || []).forEach((field) => {
+    const row = el('div', 'enrichment-row');
+    row.appendChild(el('span', 'enrichment-label',
+      field.label + ' (' + field.source_label + ')'));
+    const bar = el('div', 'enrichment-bar');
+    const cls = field.pct >= 75 ? 'hi' : (field.pct >= 40 ? 'mid' : 'lo');
+    const fill = el('div', 'enrichment-fill ' + cls);
+    fill.style.width = field.pct + '%';
+    bar.appendChild(fill);
+    row.appendChild(bar);
+    row.appendChild(el('span', 'small',
+      field.filled + '/' + field.total + ' (' + field.pct + '%)'));
+    fieldsBox.appendChild(row);
+  });
+  const worst = data.worst || [];
+  if (!worst.length) {
+    const tr = document.createElement('tr');
+    const td = document.createElement('td');
+    td.className = 'empty';
+    td.colSpan = 4;
+    td.textContent = '—';
+    tr.appendChild(td);
+    worstBody.appendChild(tr);
+    return;
+  }
+  worst.forEach((item) => {
+    const tr = document.createElement('tr');
+    const name = item.friendly_name || item.hostname || '—';
+    [name, item.ip || '—', item.filled + ' / ' + total,
+      (item.missing_labels || []).join(', ') || '—'].forEach((text) => {
+      const td = document.createElement('td');
+      td.textContent = text;
+      tr.appendChild(td);
+    });
+    worstBody.appendChild(tr);
+  });
+}
 
 function freeipsEmptyRow(body, colSpan, message) {
   clear(body);
@@ -2164,6 +2267,14 @@ async function openDeviceDialog(device) {
       renderDeviceChangeLog(changeLogBox, data);
       renderDeviceHistory(historyBox, data);
       renderDeviceEvents(eventsBox, data);
+      if (data.completeness) {
+        const comp = data.completeness;
+        details.appendChild(detail('Заполнено карточки',
+          comp.filled + ' из ' + comp.total
+          + (comp.missing_labels.length
+            ? ' · пробелы: ' + comp.missing_labels.join(', ')
+            : '')));
+      }
     } catch (error) {
       changesBox.appendChild(el('div', 'small', 'Не удалось загрузить: ' + (error.message || error)));
     }
@@ -2364,7 +2475,7 @@ function switchTab(tabKey) {
   document.querySelectorAll('.tab-btn').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.tab === tabKey);
   });
-  ['devices', 'scans', 'events', 'agents', 'notifications', 'reports', 'freeips', 'stats', 'audit'].forEach((key) => {
+  ['devices', 'scans', 'events', 'agents', 'notifications', 'reports', 'freeips', 'enrichment', 'stats', 'audit'].forEach((key) => {
     $('tab-' + key).classList.toggle('hidden', key !== tabKey);
   });
 }

@@ -515,6 +515,19 @@ def create_app(db_path=None, stale_after_seconds=None,
         finally:
             conn.close()
 
+    @app.get("/api/enrichment-gaps")
+    def enrichment_gaps():
+        """Пробелы обогащения (пункт 2.7): заполненность полей
+        карточки по сети и устройства с наименьшей полнотой.
+        """
+        conn = connect()
+        try:
+            return jsonify(store.enrichment_gaps(
+                conn, status=request.args.get("status") or None
+            ))
+        finally:
+            conn.close()
+
     @app.get("/api/scans")
     def scans():
         conn = connect()

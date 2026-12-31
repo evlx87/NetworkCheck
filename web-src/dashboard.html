@@ -90,6 +90,7 @@ try {
     <button class="tab-btn" type="button" data-tab="notifications">Уведомления</button>
     <button class="tab-btn" type="button" data-tab="reports">Отчёты</button>
     <button class="tab-btn" type="button" data-tab="freeips">Свободные IP</button>
+    <button class="tab-btn" type="button" data-tab="enrichment">Обогащение</button>
     <button class="tab-btn" type="button" data-tab="stats">Аналитика</button>
     <button class="tab-btn" type="button" data-tab="audit">Аудит</button>
   </nav>
@@ -351,6 +352,26 @@ try {
           <tbody id="freeips-suspects-body"><tr><td class="empty" colspan="3">—</td></tr></tbody>
         </table>
       </div>
+    </div>
+  </section>
+
+  <section class="panel hidden" id="tab-enrichment">
+    <div class="panel-head">
+      <div>
+        <h2>Обогащение карточек устройств</h2>
+        <p>Индикатор полноты: сколько из 12 полей карточки заполнено и чем — сканером, агентом или вручную. Честный отчёт «пробелы обогащения»: что дал сканер, а что нужно дополнить.</p>
+      </div>
+    </div>
+    <div class="toolbar">
+      <div class="small" id="enrichment-summary"></div>
+    </div>
+    <div class="small freeips-note hidden" id="enrichment-note"></div>
+    <div class="enrichment-fields" id="enrichment-fields"></div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Устройство</th><th>IP</th><th>Заполнено</th><th>Пробелы</th></tr></thead>
+        <tbody id="enrichment-worst-body"><tr><td class="empty" colspan="4">Загрузка…</td></tr></tbody>
+      </table>
     </div>
   </section>
 

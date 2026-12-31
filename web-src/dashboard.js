@@ -21,6 +21,7 @@ const state = {
   compare: { result: null, error: '' },
   notifications: { data: null, error: '' },
   freeips: { data: null, error: '' },
+  enrichment: { data: null, error: '' },
   reports: { scans: [], error: '' },
 };
 
@@ -363,6 +364,22 @@ async function loadTab(tabKey) {
     renderFreeIps();
     return;
   }
+  if (tabKey === 'enrichment') {
+    if (STATIC_MODE) {
+      state.enrichment.data = null;
+      state.enrichment.error = 'Отчёт о обогащении доступен в живом режиме дашборда (API сервера).';
+    } else {
+      try {
+        state.enrichment.data = await getJSON('/api/enrichment-gaps');
+        state.enrichment.error = '';
+      } catch (error) {
+        state.enrichment.data = null;
+        state.enrichment.error = error.message || String(error);
+      }
+    }
+    renderEnrichment();
+    return;
+  }
   if (tabKey === 'audit') {
     if (STATIC_MODE) {
       state.audit.items = [];
@@ -404,7 +421,7 @@ async function loadAll(silent) {
   try {
     if (STATIC_MODE) {
       await loadOverview();
-      for (const tabKey of ['devices', 'scans', 'events', 'agents', 'freeips']) await loadTab(tabKey);
+      for (const tabKey of ['devices', 'scans', 'events', 'agents', 'freeips', 'enrichment']) await loadTab(tabKey);
       updateTabCounts();
       hideError();
       $('updated-at').textContent = 'Статический снимок · ' + formatTime((EMBEDDED || {}).time);
@@ -545,6 +562,64 @@ function renderScans() {
 
 // --- Свободные IP (направление 1 плана развития) -------------------------------
 const FREEIPS_MAX_ROWS = 200;
+
+// Пробелы обогащения (пункт 2.7): заполненность полей карточки по
+// сети и устройства с наименьшей полнотой.
+function renderEnrichment() {
+  const note = $('enrichment-note');
+  const fieldsBox = $('enrichment-fields');
+  const worstBody = $('enrichment-worst-body');
+  clear(fieldsBox);
+  clear(worstBody);
+  const data = state.enrichment.data;
+  if (state.enrichment.error || !data) {
+    note.textContent = state.enrichment.error || 'Отчёт недоступен';
+    note.classList.remove('hidden');
+    $('enrichment-summary').textContent = '';
+    return;
+  }
+  note.classList.add('hidden');
+  const total = (data.fields || [])[0] ? data.fields[0].total : 12;
+  $('enrichment-summary').textContent =
+    'Устройств: ' + data.devices_total + ' · Средняя полнота: '
+    + data.avg_filled + ' из ' + total + ' полей';
+  (data.fields || []).forEach((field) => {
+    const row = el('div', 'enrichment-row');
+    row.appendChild(el('span', 'enrichment-label',
+      field.label + ' (' + field.source_label + ')'));
+    const bar = el('div', 'enrichment-bar');
+    const cls = field.pct >= 75 ? 'hi' : (field.pct >= 40 ? 'mid' : 'lo');
+    const fill = el('div', 'enrichment-fill ' + cls);
+    fill.style.width = field.pct + '%';
+    bar.appendChild(fill);
+    row.appendChild(bar);
+    row.appendChild(el('span', 'small',
+      field.filled + '/' + field.total + ' (' + field.pct + '%)'));
+    fieldsBox.appendChild(row);
+  });
+  const worst = data.worst || [];
+  if (!worst.length) {
+    const tr = document.createElement('tr');
+    const td = document.createElement('td');
+    td.className = 'empty';
+    td.colSpan = 4;
+    td.textContent = '—';
+    tr.appendChild(td);
+    worstBody.appendChild(tr);
+    return;
+  }
+  worst.forEach((item) => {
+    const tr = document.createElement('tr');
+    const name = item.friendly_name || item.hostname || '—';
+    [name, item.ip || '—', item.filled + ' / ' + total,
+      (item.missing_labels || []).join(', ') || '—'].forEach((text) => {
+      const td = document.createElement('td');
+      td.textContent = text;
+      tr.appendChild(td);
+    });
+    worstBody.appendChild(tr);
+  });
+}
 
 function freeipsEmptyRow(body, colSpan, message) {
   clear(body);
@@ -1383,6 +1458,14 @@ async function openDeviceDialog(device) {
       renderDeviceChangeLog(changeLogBox, data);
       renderDeviceHistory(historyBox, data);
       renderDeviceEvents(eventsBox, data);
+      if (data.completeness) {
+        const comp = data.completeness;
+        details.appendChild(detail('Заполнено карточки',
+          comp.filled + ' из ' + comp.total
+          + (comp.missing_labels.length
+            ? ' · пробелы: ' + comp.missing_labels.join(', ')
+            : '')));
+      }
     } catch (error) {
       changesBox.appendChild(el('div', 'small', 'Не удалось загрузить: ' + (error.message || error)));
     }
@@ -1583,7 +1666,7 @@ function switchTab(tabKey) {
   document.querySelectorAll('.tab-btn').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.tab === tabKey);
   });
-  ['devices', 'scans', 'events', 'agents', 'notifications', 'reports', 'freeips', 'stats', 'audit'].forEach((key) => {
+  ['devices', 'scans', 'events', 'agents', 'notifications', 'reports', 'freeips', 'enrichment', 'stats', 'audit'].forEach((key) => {
     $('tab-' + key).classList.toggle('hidden', key !== tabKey);
   });
 }
