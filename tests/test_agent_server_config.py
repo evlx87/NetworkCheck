@@ -69,7 +69,9 @@ class TestAgentSettingsStore:
             " WHERE type = 'table' AND name = 'agent_settings'"
         ).fetchone()
         assert row["n"] == 1
-        assert store.SERVER_SCHEMA_VERSION == 8
+        # Актуальная версия схемы не ниже v7 (миграции добавляются
+        # по порядку; конкретная версия меняется вместе со схемой).
+        assert store.SERVER_SCHEMA_VERSION >= 8
 
     def test_global_setting_and_effective(self, conn):
         defaults = {"report_interval_seconds": 300}

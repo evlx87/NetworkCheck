@@ -11,7 +11,7 @@ import signal
 import sys
 import threading
 
-from ncheck import __version__
+from ncheck import __version__, audit_chain
 from ncheck import settings
 from ncheck.logging_config import configure_logging
 from ncheck.server import auth, store
@@ -108,6 +108,17 @@ def build_parser():
 
     key_revoke = key_sub.add_parser("revoke", help="Отозвать API-ключ")
     key_revoke.add_argument("key_id", type=int, help="Id ключа из key list")
+
+    audit = sub.add_parser(
+        "audit",
+        help="Журнал аудита: проверка целостности хеш-цепочки",
+    )
+    audit_sub = audit.add_subparsers(dest="audit_command", required=True)
+    audit_sub.add_parser(
+        "verify-chain",
+        help="Проверить хеш-цепочку журнала аудита "
+             "(exit code 1 при нарушениях)",
+    )
 
     agent = sub.add_parser(
         "agent", help="Управление агентами: заявки на регистрацию "
@@ -494,6 +505,21 @@ def main(argv=None):
             parser.error(str(exc))
         finally:
             conn.close()
+
+    if args.command == "audit":
+        store.init_server_db()
+        conn = store.get_server_connection()
+        try:
+            ok, problems = audit_chain.verify_chain(conn)
+        finally:
+            conn.close()
+        if ok:
+            print("[+] OK: хеш-цепочка журнала аудита цела")
+            return 0
+        for problem in problems:
+            print(f"[!] запись id={problem['id']}: {problem['reason']}")
+        print(f"[!] Нарушений хеш-цепочки: {len(problems)}")
+        return 1
 
     if args.command == "agent":
         store.init_server_db()

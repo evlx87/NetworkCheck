@@ -16,7 +16,7 @@ import shutil
 import time
 from datetime import timedelta
 
-from ncheck import __version__, db, dedup
+from ncheck import __version__, audit_chain, db, dedup
 from ncheck.completeness import (
     completeness_from_row,
     device_completeness,
@@ -202,6 +202,17 @@ ALTER TABLE agents ADD COLUMN update_detail TEXT NOT NULL DEFAULT '';
 ALTER TABLE agents ADD COLUMN update_reported_at TEXT;
 """
 
+# Пункт 4.1 «Hash-chain журнал аудита»: хеш-цепочка записей audit_log.
+# Каждая запись хранит prev_hash (хеш предыдущей записи; у первой —
+# genesis-константа) и hash (SHA256 канонического представления записи
+# — порядок полей задокументирован в ncheck/audit_chain.py). Колонки
+# nullable: старые записи дозаполняются бэкфиллом
+# (audit_chain.backfill_audit_chain) сразу после применения миграций.
+AUDIT_CHAIN_SCHEMA = """
+ALTER TABLE audit_log ADD COLUMN prev_hash TEXT;
+ALTER TABLE audit_log ADD COLUMN hash TEXT;
+"""
+
 SERVER_MIGRATIONS = (
     (1, SERVER_SCHEMA),
     (2, auth.AUTH_SCHEMA),
@@ -211,6 +222,7 @@ SERVER_MIGRATIONS = (
     (6, ENROLL_REQUEST_SCHEMA),
     (7, AGENT_SETTINGS_SCHEMA),
     (8, AGENT_BUILDS_SCHEMA),
+    (9, AUDIT_CHAIN_SCHEMA),
 )
 
 # Актуальная версия серверной схемы.
@@ -282,6 +294,10 @@ def migrate_server_schema(conn, db_path=None, backup=True):
     pending = pending_server_migrations(conn)
 
     if not pending:
+        # Бэкфилл хеш-цепочки идемпотентен и дёшев: подстраховка для
+        # баз, где колонки уже есть, а записи не заполнены (например,
+        # вставка в обход record_audit).
+        audit_chain.backfill_audit_chain(conn)
         conn.commit()
         return []
 
@@ -313,6 +329,10 @@ def migrate_server_schema(conn, db_path=None, backup=True):
             raise
         applied.append(version)
 
+    # Миграция v9 добавляет колонки хеш-цепочки журнала аудита:
+    # дозаполняем хеши старых записей (для новых баз — no-op).
+    audit_chain.backfill_audit_chain(conn)
+    conn.commit()
     return applied
 
 
@@ -2183,6 +2203,20 @@ def query_events(conn, event_type=None, limit=DEFAULT_PAGE_LIMIT, offset=0,
         item["ack_state"] = item.get("ack_state") or "open"
         items.append(item)
     return items, int(total)
+
+
+def count_devices(conn):
+    """Всего устройств в базе (метрика ``ncheck_devices_total``, п. 3.2).
+
+    При недоступной таблице (старая БД без миграций) возвращает 0 —
+    счётчик метрик не должен ронять ``/metrics``.
+    """
+    try:
+        return int(conn.execute("SELECT COUNT(*) FROM devices").fetchone()[0])
+    except Exception:
+        logger.debug("Таблица devices недоступна для счётчика метрик",
+                     exc_info=True)
+        return 0
 
 
 def build_overview(conn, stale_after_seconds=900, now=None):

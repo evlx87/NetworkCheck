@@ -44,7 +44,8 @@
 |---|---|
 | `device_id` | PK, FK → `devices(id)` ON DELETE CASCADE |
 | `inventory_number`, `location`, `room`, `department`, `responsible_person` | Инвентарный номер, расположение, кабинет, отдел, ответственный |
-| `device_category`, `usage_status`, `purchase_date`, `writeoff_date` | Категория, статус эксплуатации, даты покупки/списания |
+| `device_category`, `usage_status`, `purchase_date`, `writeoff_date` | Категория, статус эксплуатации, дата закупки, дата списания |
+| `purchase_price`, `warranty_until`, `decommission_reason` | Цена закупки (REAL), окончание гарантии, причина списания — жизненный цикл активов (миграция v7) |
 | `notes`, `updated_at` | Заметки и время изменения |
 
 При миграции из `known_devices.json` для каждого устройства создаётся пустая карточка актива (`INSERT ... ON CONFLICT(device_id) DO UPDATE SET updated_at`).

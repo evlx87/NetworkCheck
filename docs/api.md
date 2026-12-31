@@ -8,7 +8,7 @@
 
 Поверхность API:
 
-- **Чтение** (`/api/overview`, `/api/stats`, `/api/devices`, `/api/devices/<id>`, `/api/agents`, `/api/scans`, `/api/events`, `/api/device-changes`, `/api/audit`) — защищена API-ключами RBAC;
+- **Чтение** (`/api/overview`, `/api/stats`, `/api/devices`, `/api/devices/<id>`, `/api/assets/inventory`, `/api/agents`, `/api/scans`, `/api/events`, `/api/device-changes`, `/api/audit`) — защищена API-ключами RBAC;
 - **Workflow событий** (`POST /api/events/<id>/state`) — ack/resolve, роль **operator**;
 - **Экспорт** (`/api/export/devices`, `/api/export/events`, `/api/export/free-ips`) — CSV/JSON/XLSX, роль **operator**;
 - **Агенты** (`/api/v1/agents/enroll`, `/api/v1/agents/report`) — отдельный контур токенов `agnt_` (выдаются при одобрении заявки регистрации), ключи RBAC к ним не относятся;
@@ -91,6 +91,18 @@ ncheck-server serve --cert server.pem --key server.key  # встроенный H
 - Неудачная аутентификация (`auth_failed`) и отказ в доступе (`access_denied`) пишутся в журнал аудита.
 - Успешная проверка обновляет `last_used_at` ключа.
 
+### Серверная сессия (дашборд, пункт 4.8)
+
+Помимо заголовка с API-ключом, дашборд использует **серверную сессию**:
+
+- `POST /api/login`, тело `{"api_key": "nk_..."}` — сервер проверяет ключ описанной выше RBAC-механикой; при успехе создаёт сессию и отдаёт httpOnly-cookie `ncheck_session` (SameSite=Lax, Secure при TLS, `Max-Age` = `server.session_ttl_hours`, по умолчанию 12 часов). Сырой ключ в браузере не хранится: серверная сессия держит только id ключа (в памяти процесса).
+- `POST /api/logout` — уничтожает сессию и гасит cookie (идемпотентно: без сессии просто отвечает `authenticated: false`).
+- `GET /api/session` — состояние текущей сессии: `{authenticated, role, label, expires_at, auth_required}`; вместо 401 возвращает `authenticated: false` (дашборд по этому ответу рисует форму входа).
+- TTL продлевается по активности (скользящее окно); **отзыв или истечение API-ключа немедленно делает сессию недействительной** (ключ проверяется в БД при каждом запросе).
+- Все защищённые `/api/*` принимают **либо** заголовок `Authorization: Bearer <ключ>` (обратная совместимость: API-клиенты и скрипты работают как раньше), **либо** cookie-сессию. Дашборд использует только сессию.
+- Защита от подбора: более `LOGIN_MAX_FAILURES` (10) неудачных входов с одного IP за `LOGIN_WINDOW_MINUTES` (15 мин) — `POST /api/login` отвечает 429 с `Retry-After`. Успехи и отказы пишутся в журнал аудита (`login`, `login_failed`, `logout`).
+- Сессия внутрипроцессная: при перезапуске сервера теряется (нужен повторный вход). Модель угроз — в `docs/security.md`.
+
 ### Открытый режим
 
 `server.auth_required = false` (в `config.toml` или `NCHECK_SERVER_AUTH_REQUIRED`) отключает проверку ключей для `/api/*` — прежняя модель «доверенной сети». Rate limiting и контур токенов агентов при этом продолжают работать. По умолчанию `auth_required = true`.
@@ -111,11 +123,17 @@ ncheck-server serve --cert server.pem --key server.key  # встроенный H
 | GET | `/` | не требуется | Веб-дашборд (публичная HTML-оболочка, данные из `/api/*`) |
 | GET | `/favicon.ico` | не требуется | Пустой ответ **204** |
 | GET | `/api/health` | не требуется (публичный) | Проверка работоспособности |
+| POST | `/api/login` | API-ключ в теле (публичный) | Вход дашборда: создаёт серверную сессию (httpOnly-cookie) |
+| POST | `/api/logout` | сессия или ключ (идемпотентно) | Завершает серверную сессию |
+| GET | `/api/session` | не требуется (публичный) | Состояние текущей сессии: `authenticated`, роль, метка, срок |
+| GET | `/metrics` | не требуется (публичный) | Метрики Prometheus (text exposition 0.0.4); см. раздел «`/metrics` и `/api/health-stats`» |
+| GET | `/api/health-stats` | ключ, **viewer** | JSON-сводка метрик для виджета «Здоровье сервера» |
 | GET | `/api/overview` | ключ, **viewer** | Сводка KPI: устройства, агенты, сканы |
 | GET | `/api/stats` | ключ, **viewer** | Аналитика: динамика сканов, распределения активов, активность событий |
 | GET | `/api/agents` | ключ, **viewer** | Агенты: статусы и последний инвентарь |
 | GET | `/api/devices` | ключ, **viewer** | Устройства и активы |
 | GET | `/api/devices/<id>` | ключ, **viewer** | Карточка устройства: данные, история сканов, изменения с прошлого скана, журнал изменений полей (`change_log`), метрики доступности (`availability`), TLS-сертификаты (`certificates`), SSH host keys (`ssh_keys`), индикатор полноты карточки (`completeness`), события |
+| GET | `/api/assets/inventory` | ключ, **viewer** | Инвентаризационный отчёт (п. 5.4): активы, купленные (`kind=purchased`) или списанные (`kind=decommissioned`) за период; `from`/`to` — ISO-даты (границы включительно); `limit`/`offset`; контракт `{items,total,limit,offset}` |
 | GET | `/api/device-changes` | ключ, **viewer** | История изменений полей устройств: материализованные сравнения сканов (фильтры `device_id`, `field`) |
 | GET | `/api/scans` | ключ, **viewer** | История сканирований |
 | GET | `/api/scans/compare` | ключ, **viewer** | Сравнение двух сканов (`?a=<id>&b=<id>`): новые, исчезнувшие и изменившиеся устройства |
@@ -152,7 +170,7 @@ ncheck-server serve --cert server.pem --key server.key  # встроенный H
 | POST | `/api/admin/v1/builds/<build_id>/promote` | ключ, **admin** | Назначить сборку целевой |
 | DELETE | `/api/admin/v1/builds/<build_id>` | ключ, **admin** | Удалить сборку (файл и запись) |
 
-При `server.auth_required = true` все эндпоинты, кроме `/api/health` и `/api/v1/agents/*`, требуют API-ключ: запрос без ключа получает **401**, с ключом недостаточной роли — **403** (см. «Коды ошибок»).
+При `server.auth_required = true` все эндпоинты, кроме `/api/health` и `/api/v1/agents/*`, требуют API-ключ: запрос без ключа получает **401**, с ключом недостаточной роли — **403** (см. «Коды ошибок»). `/metrics` не относится к `/api/*` и публичен по построению (агрегированные метрики без секретов — см. ниже).
 
 ## Контракт данных: пагинация, фильтры, сортировка
 
@@ -326,6 +344,24 @@ SSH-портом (22/2222) и сохраняет наблюдения в таб�
 ```
 
 `devices.online` — сумма `occupied` + `conflict`; в `agents` добавляется счётчик `revoked`, если есть отозванные; `scans.last` — последняя запись `scan_runs` или `null`.
+
+### `/metrics` и `/api/health-stats` (направление 3, п. 3.2)
+
+`GET /metrics` — метрики Prometheus в формате text exposition **0.0.4** (`Content-Type: text/plain; version=0.0.4; charset=utf-8`). Эндпоинт **публичный** (без API-ключа): Prometheus обычно скрапит без аутентификации, а все метрики — агрегированные счётчики: в них нет ни IP, ни имён хостов, ни API-ключей. Rate лимитинг на `/metrics` не распространяется (он покрывает только `/api/*`); при необходимости ограничьте доступ на уровне фаерволла или reverse-proxy (см. `docs/deployment.md`).
+
+Метрики (модуль `ncheck/metrics.py`, в памяти процесса; обнуляются при перезапуске сервера):
+
+| Метрика | Тип | Метки | Где инструментирована |
+|---|---|---|---|
+| `ncheck_scans_total` | counter | `result` (success/error) | конец скана в `server/scan_service.py` |
+| `ncheck_scan_duration_seconds` | histogram | `result` | там же: длительность `run_network_scan` |
+| `ncheck_enrichment_errors_total` | counter | `reason` (hostlens/oui) | `enrichment.py`: сбой hostlens, сбой OUI-lookup |
+| `ncheck_notification_delivery_total` | counter | `channel`, `status` (success/error) | `server/notifications.py`: доставка по каналам |
+| `ncheck_agent_lease_events_total` | counter | `event` (acquired/extended/skipped/released) | `server/lease.py`: аренды планировщика |
+| `ncheck_uptime_seconds` | gauge | — | время работы процесса (монотонные часы) |
+| `ncheck_devices_total` | gauge | — | число устройств из БД на момент рендера |
+
+`GET /api/health-stats` (ключ, **viewer**) — те же данные в JSON для виджета «Здоровье сервера» на дашборде: `uptime_seconds`, `scans`, `scan_duration_seconds`, `enrichment_errors`, `notifications`, `lease_events`, `devices_total`.
 
 ## Коды ошибок
 
